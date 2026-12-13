@@ -49,7 +49,9 @@ impl std::error::Error for DnsParseError {}
 pub fn build_query(id: u16, name: &str) -> Vec<u8> {
     let mut msg = Message::new(id, MessageType::Query, OpCode::Query);
     msg.metadata.recursion_desired = true;
-    let qname = Name::from_ascii(name).unwrap_or_else(|_| Name::root());
+    let parsed = Name::from_ascii(name);
+    debug_assert!(parsed.is_ok(), "unparseable DNS name: {name:?}");
+    let qname = parsed.unwrap_or_else(|_| Name::root());
     msg.add_query(Query::query(qname, RecordType::A));
     msg.to_vec().expect("DNS query serialises")
 }
@@ -115,5 +117,19 @@ mod tests {
         let q = build_query(7, "nope.invalid");
         let resp = test_support::rcode_for(&q, 3);
         assert!(!parse_response(7, &resp).unwrap());
+    }
+
+    #[test]
+    fn malformed_bytes_are_an_error() {
+        assert!(parse_response(1, &[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn every_dns_name_builds_a_parseable_query() {
+        for name in DNS_NAMES {
+            let q = build_query(42, name);
+            let resp = test_support::answer_for(&q, [1, 2, 3, 4]);
+            assert_eq!(parse_response(42, &resp), Ok(true), "{name}");
+        }
     }
 }

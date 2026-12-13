@@ -115,4 +115,24 @@ mod tests {
             ProbeResult::Timeout
         );
     }
+
+    #[test]
+    fn panic_on_call_panics_on_exactly_the_nth_call() {
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let p = FakeProber::new().panic_on_call(2);
+        let t = Duration::from_secs(1);
+        assert_eq!(p.icmp(ip, 64, t), ProbeResult::Timeout);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.icmp(ip, 64, t)));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn panic_on_call_counts_across_methods() {
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let p = FakeProber::new().panic_on_call(2);
+        let t = Duration::from_secs(1);
+        let _ = p.icmp(ip, 64, t);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.dns(ip, "x.com", t)));
+        assert!(r.is_err());
+    }
 }

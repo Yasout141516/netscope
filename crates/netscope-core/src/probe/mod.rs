@@ -6,6 +6,8 @@ use std::time::Duration;
 
 pub mod dns;
 pub mod fake;
+#[cfg(windows)]
+pub mod win;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WinApiError {
