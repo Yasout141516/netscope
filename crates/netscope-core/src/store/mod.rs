@@ -2,6 +2,8 @@
 //! and corruption recovery.
 
 mod migrations;
+mod read;
+mod rollup;
 mod writer;
 
 use std::fmt;
@@ -12,15 +14,39 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode};
 
+use crate::model::Profile;
+
+pub use read::{IncidentRow, LayerRow, Overview, ReadPool, Unit};
+pub use rollup::{prune, rollup_minute};
 pub use writer::{IncidentOp, RetryBuffer, StoreHealth, StoreWriter, WriteBatch};
 
 const NOTE_STOPPED: &str = "monitor stopped";
+
+/// The text stored in `networks.profile`.
+pub fn profile_str(p: Profile) -> &'static str {
+    match p {
+        Profile::Unknown => "unknown",
+        Profile::Home => "home",
+        Profile::NotMine => "not_mine",
+    }
+}
+
+/// Inverse of [`profile_str`]; anything unrecognised is `Unknown`.
+pub fn parse_profile(s: &str) -> Profile {
+    match s {
+        "home" => Profile::Home,
+        "not_mine" => Profile::NotMine,
+        _ => Profile::Unknown,
+    }
+}
 
 #[derive(Debug)]
 pub enum StoreError {
     Sqlite(rusqlite::Error),
     Migration(rusqlite_migration::Error),
     Io(io::Error),
+    /// A read asked for something that is not in the database.
+    NotFound,
 }
 
 impl fmt::Display for StoreError {
@@ -29,6 +55,7 @@ impl fmt::Display for StoreError {
             StoreError::Sqlite(e) => write!(f, "sqlite error: {e}"),
             StoreError::Migration(e) => write!(f, "migration error: {e}"),
             StoreError::Io(e) => write!(f, "io error: {e}"),
+            StoreError::NotFound => write!(f, "not found"),
         }
     }
 }
@@ -191,6 +218,14 @@ mod tests {
 
     fn fail(code: i32) -> rusqlite::Error {
         rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)
+    }
+
+    #[test]
+    fn profile_encoding_round_trips() {
+        for p in [Profile::Unknown, Profile::Home, Profile::NotMine] {
+            assert_eq!(parse_profile(profile_str(p)), p);
+        }
+        assert_eq!(parse_profile("garbage"), Profile::Unknown);
     }
 
     #[test]

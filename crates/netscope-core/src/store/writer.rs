@@ -2,21 +2,30 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::path::PathBuf;
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use rusqlite::{params, Connection};
 use tokio::sync::watch;
 
-use crate::model::{LayerState, NetworkId, Sample, SampleKind};
+use crate::model::{LayerState, NetworkId, Profile, Sample, SampleKind};
 use crate::monitor::detector::CloseReason;
+use crate::monitor::record;
 
-use super::NOTE_STOPPED;
+use super::rollup::{prune, rollup_range};
+use super::{profile_str, NOTE_STOPPED};
 
 const CHANNEL_CAPACITY: usize = 256;
 const RETRY_MAX_AGE_MS: i64 = 600_000;
-/// Same string as serde's encoding of `Profile::Unknown`, lowercased.
-const PROFILE_UNKNOWN: &str = "unknown";
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 3_600_000;
+/// How long the writer waits for a message before checking its schedule.
+#[cfg(not(test))]
+const POLL: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Default)]
 pub struct WriteBatch {
@@ -120,8 +129,29 @@ impl RetryBuffer {
     }
 }
 
+/// Work other than sample batches that must go through the single writer.
+#[derive(Debug, Clone)]
+pub(crate) enum WriterJob {
+    SetProfile {
+        network_id: NetworkId,
+        profile: Profile,
+    },
+    SetSetting {
+        key: String,
+        value: String,
+    },
+    /// Dumps the network's samples in `[from_ms, to_ms]` into `dir`.
+    RecordDump {
+        network_id: NetworkId,
+        from_ms: i64,
+        to_ms: i64,
+        dir: PathBuf,
+    },
+}
+
 enum Msg {
     Batch(WriteBatch),
+    Job(WriterJob),
     Flush(SyncSender<()>),
 }
 
@@ -151,6 +181,8 @@ impl StoreWriter {
             conn,
             health: health_tx,
             buffer: RetryBuffer::new(RETRY_MAX_AGE_MS),
+            last_rollup_minute: 0,
+            last_prune_ms: 0,
             #[cfg(test)]
             fault: std::sync::Arc::clone(&fault),
             #[cfg(test)]
@@ -187,16 +219,56 @@ impl StoreWriter {
 
     /// Non-blocking. A full or dead channel drops the batch with a warning.
     pub fn send(&self, b: WriteBatch) {
+        self.try_send(Msg::Batch(b), "batch");
+    }
+
+    fn try_send(&self, msg: Msg, what: &str) {
         let Some(tx) = &self.tx else { return };
-        match tx.try_send(Msg::Batch(b)) {
+        match tx.try_send(msg) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
-                tracing::warn!("store write queue full; dropping batch");
+                tracing::warn!(what, "store write queue full; dropping");
             }
             Err(TrySendError::Disconnected(_)) => {
-                tracing::warn!("store writer is gone; dropping batch");
+                tracing::warn!(what, "store writer is gone; dropping");
             }
         }
+    }
+
+    /// Non-blocking; applied by the writer in order with the batches.
+    pub fn set_profile(&self, network_id: &str, profile: Profile) {
+        self.try_send(
+            Msg::Job(WriterJob::SetProfile {
+                network_id: network_id.to_string(),
+                profile,
+            }),
+            "set_profile",
+        );
+    }
+
+    /// Non-blocking.
+    pub fn set_setting(&self, key: &str, value: &str) {
+        self.try_send(
+            Msg::Job(WriterJob::SetSetting {
+                key: key.to_string(),
+                value: value.to_string(),
+            }),
+            "set_setting",
+        );
+    }
+
+    /// Non-blocking. Runs after every batch sent before it, so the dump sees
+    /// them. A failure is logged and never affects the writer.
+    pub fn record_dump(&self, network_id: &str, from_ms: i64, to_ms: i64, dir: PathBuf) {
+        self.try_send(
+            Msg::Job(WriterJob::RecordDump {
+                network_id: network_id.to_string(),
+                from_ms,
+                to_ms,
+                dir,
+            }),
+            "record_dump",
+        );
     }
 
     /// Blocks until every batch sent before this call has been processed.
@@ -251,6 +323,9 @@ struct Worker {
     conn: Connection,
     health: watch::Sender<StoreHealth>,
     buffer: RetryBuffer,
+    /// Start of the newest minute the schedule has already handled.
+    last_rollup_minute: i64,
+    last_prune_ms: i64,
     #[cfg(test)]
     fault: std::sync::Arc<std::sync::atomic::AtomicU32>,
     #[cfg(test)]
@@ -270,13 +345,98 @@ impl Worker {
         self.clock.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Rolls the last hour once at start, and prunes.
+    fn startup_maintenance(&mut self) {
+        let now = self.now_ms();
+        let cur = now - now.rem_euclid(MINUTE_MS);
+        self.last_rollup_minute = cur;
+        self.log_rollup(cur - HOUR_MS, cur);
+        self.run_prune(now);
+    }
+
+    fn log_rollup(&self, from: i64, to: i64) {
+        if let Err(e) = rollup_range(&self.conn, from, to) {
+            tracing::warn!(error = %e, "minute rollup failed; will retry next minute");
+        }
+    }
+
+    fn run_prune(&mut self, now: i64) {
+        self.last_prune_ms = now;
+        match prune(&self.conn, now) {
+            Ok((s, r)) if s + r > 0 => tracing::info!(samples = s, rollups = r, "pruned"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "prune failed"),
+        }
+    }
+
+    /// Each new minute rolls the previous two complete minutes (an idempotent
+    /// upsert, so a missed run is repaired); every hour prunes.
+    fn schedule(&mut self) {
+        let now = self.now_ms();
+        let cur = now - now.rem_euclid(MINUTE_MS);
+        if cur > self.last_rollup_minute {
+            self.last_rollup_minute = cur;
+            self.log_rollup(cur - 2 * MINUTE_MS, cur);
+        }
+        if now - self.last_prune_ms >= HOUR_MS {
+            self.run_prune(now);
+        }
+    }
+
+    fn run_job(&mut self, job: WriterJob) {
+        let result = match &job {
+            WriterJob::SetProfile {
+                network_id,
+                profile,
+            } => self
+                .conn
+                .execute(
+                    "UPDATE networks SET profile = ?2 WHERE network_id = ?1",
+                    params![network_id, profile_str(*profile)],
+                )
+                .map(|_| ()),
+            WriterJob::SetSetting { key, value } => self
+                .conn
+                .execute(
+                    "INSERT INTO settings(key, value) VALUES (?1, ?2) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                )
+                .map(|_| ()),
+            WriterJob::RecordDump {
+                network_id,
+                from_ms,
+                to_ms,
+                dir,
+            } => {
+                match record::dump(&self.conn, network_id, *from_ms, *to_ms, dir) {
+                    Ok(p) => tracing::info!(file = %p.display(), "recorded incident fixture"),
+                    Err(e) => tracing::warn!(error = %e, "record dump failed"),
+                }
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            tracing::warn!(error = %e, ?job, "writer job failed");
+        }
+    }
+
     fn run(&mut self, rx: &Receiver<Msg>) {
-        while let Ok(msg) = rx.recv() {
+        self.startup_maintenance();
+        loop {
+            let msg = match rx.recv_timeout(POLL) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            self.schedule();
             match msg {
-                Msg::Batch(b) => self.handle(Some(b)),
-                Msg::Flush(ack) => {
+                Some(Msg::Batch(b)) => self.handle(Some(b)),
+                Some(Msg::Job(j)) => self.run_job(j),
+                Some(Msg::Flush(ack)) => {
                     let _ = ack.send(());
                 }
+                None => {}
             }
         }
         // Channel closed: one last attempt at the buffered tail.
@@ -451,7 +611,7 @@ fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rus
              VALUES (?1, ?2, ?3, ?4, ?4) \
              ON CONFLICT(network_id) DO UPDATE SET \
              label = excluded.label, last_seen_ms = excluded.last_seen_ms",
-            params![id, label, PROFILE_UNKNOWN, ts],
+            params![id, label, profile_str(Profile::Unknown), ts],
         )?;
     }
     tx.commit()
@@ -784,6 +944,83 @@ mod tests {
             )
             .unwrap();
         assert_eq!(first, "n1");
+    }
+
+    #[test]
+    fn rollups_and_prune_run_on_the_writer_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let base = 1_700_000_040_000; // a whole minute
+        let mut b = WriteBatch::default();
+        for i in 0..4 {
+            let mut s = sample("n", base + i * 5000);
+            s.value = Some(i as f64);
+            b.samples.push(s);
+        }
+        // An 8-day-old sample that the hourly prune must remove.
+        b.samples.push(sample("n", base - 8 * 86_400_000));
+        w.set_clock(base + 30_000);
+        w.flush(); // the first schedule pass (an empty prune) happens here
+        w.send(b);
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM rollup_1m"), 0);
+        // The minute completes: the next schedule pass rolls it.
+        w.set_clock(base + 60_000);
+        w.flush();
+        let (n, max): (i64, f64) = c
+            .query_row("SELECT n, max FROM rollup_1m", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((n, max), (4, 3.0));
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 5);
+        // An hour later the old sample is pruned.
+        w.set_clock(base + 30_000 + 3_600_000);
+        w.flush();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 4);
+    }
+
+    #[test]
+    fn profile_setting_and_dump_jobs_run_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.send(WriteBatch {
+            samples: vec![sample("n", 700_000)],
+            network_seen: Some(("n".into(), "Home".into(), 1)),
+            ..Default::default()
+        });
+        w.set_profile("n", Profile::NotMine);
+        w.set_setting("theme", "day");
+        w.set_setting("theme", "night");
+        let out = dir.path().join("fx");
+        w.record_dump("n", 100_000, 900_000, out.clone());
+        // A failing dump (target is a file) must not kill the writer.
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        w.record_dump("n", 0, 1, blocker.join("sub"));
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let p: String = c
+            .query_row("SELECT profile FROM networks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(p, "not_mine");
+        let v: String = c
+            .query_row("SELECT value FROM settings WHERE key='theme'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(v, "night");
+        let t = record::load_fixture(&out.join("700000.json")).unwrap();
+        assert_eq!(t.len(), 1);
+        w.send(batch("after"));
+        w.flush();
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM samples WHERE network_id='after'"),
+            1
+        );
     }
 
     #[test]

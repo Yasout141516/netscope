@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use super::detector::{CloseReason, Detector, DetectorEvent};
+use super::record;
 use super::tick::{outer_limit, run_tick, NetCtx, Probes};
 use super::{Clock, IfaceSource, MonitorConfig, MonitorDeps, MonitorEvent, ProbeExec, TickSummary};
 use crate::model::{MonitorHealth, NetworkId};
@@ -51,6 +52,8 @@ struct Monitor {
     events: mpsc::Sender<MonitorEvent>,
     ctl: RunCtl,
     detector: Detector,
+    /// Start of the incident the detector currently holds open, for record mode.
+    open_start: Option<i64>,
     ctx: Option<NetCtx>,
     last_info: Option<IfaceInfo>,
     generation: u64,
@@ -119,7 +122,29 @@ impl Monitor {
         }
     }
 
-    fn send_incident_events(&self, id: &NetworkId, events: Vec<DetectorEvent>) {
+    /// Record mode: after the batch carrying an `IncidentClosed` was sent,
+    /// asks the writer to dump the incident with 10 minutes either side.
+    fn record_closed(&mut self, id: &NetworkId, events: &[DetectorEvent]) {
+        for e in events {
+            match e {
+                DetectorEvent::IncidentOpened { start_ms, .. } => self.open_start = Some(*start_ms),
+                DetectorEvent::IncidentClosed { end_ms, .. } => {
+                    let start = self.open_start.take().unwrap_or(*end_ms);
+                    if let Some(dir) = &self.cfg.record_dir {
+                        self.store.record_dump(
+                            id,
+                            start - record::PADDING_MS,
+                            end_ms + record::PADDING_MS,
+                            dir.clone(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn send_incident_events(&mut self, id: &NetworkId, events: Vec<DetectorEvent>) {
         let ops = incident_ops(id, &events);
         if !ops.is_empty() {
             self.store.send(WriteBatch {
@@ -127,6 +152,7 @@ impl Monitor {
                 ..WriteBatch::default()
             });
         }
+        self.record_closed(id, &events);
         for e in events {
             self.emit(MonitorEvent::Detector(e));
         }
@@ -178,9 +204,10 @@ impl Monitor {
 
     fn close_for_network_change(&mut self, now: i64) {
         let events = self.detector.close_now(now, CloseReason::NetworkChanged);
-        if let Some(old) = &self.ctx {
-            self.send_incident_events(&old.network_id.clone(), events);
+        if let Some(old) = self.ctx.as_ref().map(|c| c.network_id.clone()) {
+            self.send_incident_events(&old, events);
         }
+        self.open_start = None;
         self.detector.reset();
     }
 
@@ -324,6 +351,7 @@ impl Monitor {
             incidents: incident_ops(&id, &events),
             network_seen: Some((id.clone(), label, now)),
         });
+        self.record_closed(&id, &events);
         for e in events {
             self.emit(MonitorEvent::Detector(e));
         }
@@ -338,8 +366,8 @@ impl Monitor {
     async fn shutdown(&mut self) {
         let now = (self.clock)();
         let events = self.detector.close_now(now, CloseReason::Shutdown);
-        if let Some(ctx) = &self.ctx {
-            self.send_incident_events(&ctx.network_id.clone(), events);
+        if let Some(id) = self.ctx.as_ref().map(|c| c.network_id.clone()) {
+            self.send_incident_events(&id, events);
         }
         let store = Arc::clone(&self.store);
         let _ = self.cfg.probe_exec.run(move || store.flush()).await;
@@ -367,6 +395,7 @@ pub(crate) async fn run(
     let tick_every = cfg.tick.max(Duration::from_millis(1));
     let mut m = Monitor {
         detector: Detector::new(cfg.thresholds),
+        open_start: None,
         #[cfg(test)]
         stall: cfg.stall.clone(),
         cfg,
@@ -628,6 +657,50 @@ mod tests {
             })
             .collect();
         assert_eq!(changes, vec![id_a, id_b]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn record_mode_dumps_a_closed_incident_for_replay() {
+        let fx = Fixture::new();
+        let a = home_iface();
+        let mut b = home_iface();
+        b.gateway_mac = Some([9, 9, 9, 9, 9, 9]);
+        let iface = FakeIface::new(a);
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let (nc_tx, nc_rx) = mpsc::channel(1);
+        let nc_rx = Mutex::new(Some(nc_rx));
+        let rec = tempfile::tempdir().unwrap();
+        let cfg = MonitorConfig {
+            record_dir: Some(rec.path().join("fixtures")),
+            ..test_cfg()
+        };
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            cfg,
+            move || {
+                let p = healthy_prober().script(
+                    ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                    vec![ProbeResult::Timeout],
+                );
+                let rx = nc_rx.lock().unwrap().take().unwrap();
+                fx2.deps_with(p, iface2.clone(), ok_link(), rx)
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await; // router Down: incident open
+        iface.set(b);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(1)).await; // closes it (network changed)
+        fx.store.flush();
+        let files: Vec<_> = std::fs::read_dir(rec.path().join("fixtures"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "one incident, one fixture");
+        let ticks = record::load_fixture(&files[0]).unwrap();
+        assert!(ticks.len() >= 3);
+        assert!(ticks.iter().any(|t| t.router == crate::model::Obs::Timeout));
+        handle.shutdown().await;
     }
 
     #[tokio::test(start_paused = true)]

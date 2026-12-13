@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use crate::probe::Prober;
 use crate::store::StoreWriter;
 
 pub mod detector;
+pub mod record;
 pub(crate) mod runner;
 pub mod supervisor;
 #[cfg(test)]
@@ -63,6 +65,10 @@ pub struct MonitorConfig {
     pub tick: Duration,
     pub probe_timeout: Duration,
     pub probe_exec: ProbeExec,
+    /// When set, every closed incident is dumped here as a JSON fixture.
+    /// The caller decides this (e.g. from `NETSCOPE_RECORD`); core never reads
+    /// the environment.
+    pub record_dir: Option<PathBuf>,
     /// Test hook: the first tick waits on this before probing.
     #[cfg(test)]
     pub(crate) stall: Option<Arc<tokio::sync::Notify>>,
@@ -76,6 +82,7 @@ impl Default for MonitorConfig {
             tick: Duration::from_secs(5),
             probe_timeout: Duration::from_secs(1),
             probe_exec: ProbeExec::Blocking,
+            record_dir: None,
             #[cfg(test)]
             stall: None,
         }
