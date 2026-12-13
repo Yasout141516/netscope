@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+hickory-proto = { workspace = true }
+critical-section = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
