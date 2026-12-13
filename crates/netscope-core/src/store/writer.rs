@@ -58,6 +58,7 @@ pub enum StoreHealth {
 pub struct RetryBuffer {
     max_age_ms: i64,
     entries: VecDeque<(i64, WriteBatch)>,
+    dropped_total: u64,
 }
 
 impl RetryBuffer {
@@ -65,12 +66,29 @@ impl RetryBuffer {
         Self {
             max_age_ms,
             entries: VecDeque::new(),
+            dropped_total: 0,
         }
+    }
+
+    /// Cumulative number of batches dropped for being too old.
+    pub fn dropped_total(&self) -> u64 {
+        self.dropped_total
     }
 
     fn prune(&mut self, now_ms: i64) {
         let max = self.max_age_ms;
+        let before = self.entries.len();
+        let oldest_age = self.entries.front().map(|(at, _)| now_ms - *at);
         self.entries.retain(|(at, _)| now_ms - *at <= max);
+        let dropped = before - self.entries.len();
+        if dropped > 0 {
+            self.dropped_total += dropped as u64;
+            tracing::warn!(
+                dropped,
+                oldest_age_ms = oldest_age.unwrap_or(0),
+                "retry buffer dropped expired batches"
+            );
+        }
     }
 
     pub fn push(&mut self, batch: WriteBatch, now_ms: i64) {
@@ -113,6 +131,10 @@ pub struct StoreWriter {
     health_rx: watch::Receiver<StoreHealth>,
     #[cfg(test)]
     fault: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(test)]
+    fault_mid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(test)]
+    clock: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl StoreWriter {
@@ -121,12 +143,20 @@ impl StoreWriter {
         let (health_tx, health_rx) = watch::channel(StoreHealth::Ok);
         #[cfg(test)]
         let fault = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        #[cfg(test)]
+        let fault_mid = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        #[cfg(test)]
+        let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
         let mut worker = Worker {
             conn,
             health: health_tx,
             buffer: RetryBuffer::new(RETRY_MAX_AGE_MS),
             #[cfg(test)]
             fault: std::sync::Arc::clone(&fault),
+            #[cfg(test)]
+            fault_mid: std::sync::Arc::clone(&fault_mid),
+            #[cfg(test)]
+            clock: std::sync::Arc::clone(&clock),
         };
         let handle = std::thread::Builder::new()
             .name("netscope-store-writer".into())
@@ -148,6 +178,10 @@ impl StoreWriter {
             health_rx,
             #[cfg(test)]
             fault,
+            #[cfg(test)]
+            fault_mid,
+            #[cfg(test)]
+            clock,
         }
     }
 
@@ -194,6 +228,17 @@ impl StoreWriter {
     fn fail_next_n(&self, n: u32) {
         self.fault.store(n, std::sync::atomic::Ordering::SeqCst);
     }
+
+    /// The next `n` writes fail after inserting samples, before commit.
+    #[cfg(test)]
+    fn fail_after_samples_next_n(&self, n: u32) {
+        self.fault_mid.store(n, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn set_clock(&self, ms: i64) {
+        self.clock.store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Drop for StoreWriter {
@@ -208,13 +253,23 @@ struct Worker {
     buffer: RetryBuffer,
     #[cfg(test)]
     fault: std::sync::Arc<std::sync::atomic::AtomicU32>,
-}
-
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    #[cfg(test)]
+    fault_mid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(test)]
+    clock: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl Worker {
+    #[cfg(not(test))]
+    fn now_ms(&self) -> i64 {
+        chrono::Utc::now().timestamp_millis()
+    }
+
+    #[cfg(test)]
+    fn now_ms(&self) -> i64 {
+        self.clock.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn run(&mut self, rx: &Receiver<Msg>) {
         while let Ok(msg) = rx.recv() {
             match msg {
@@ -228,12 +283,19 @@ impl Worker {
         if !self.buffer.is_empty() {
             self.handle(None);
         }
+        if !self.buffer.is_empty() {
+            tracing::error!(
+                unwritten = self.buffer.len(),
+                "store shutting down with unwritten batches; data lost"
+            );
+        }
     }
 
     /// Writes the buffered batches in order, then `new`. On the first failure
     /// that batch and everything after it go back into the buffer.
     fn handle(&mut self, new: Option<WriteBatch>) {
-        let now = now_ms();
+        let now = self.now_ms();
+        self.buffer.prune(now);
         let mut queue = self.buffer.drain_entries();
         if let Some(b) = new {
             queue.push((now, b));
@@ -285,14 +347,26 @@ impl Worker {
                 ));
             }
         }
-        write_batch(&mut self.conn, batch)
+        #[allow(unused_mut)]
+        let mut fail_mid = false;
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering;
+            let n = self.fault_mid.load(Ordering::SeqCst);
+            if n > 0 {
+                self.fault_mid.store(n - 1, Ordering::SeqCst);
+                fail_mid = true;
+            }
+        }
+        write_batch(&mut self.conn, batch, fail_mid)
     }
 }
 
 const NEWEST_OPEN: &str = "id = (SELECT id FROM incidents WHERE network_id = ?1 \
      AND end_ms IS NULL ORDER BY start_ms DESC, id DESC LIMIT 1)";
 
-fn write_batch(conn: &mut Connection, batch: &WriteBatch) -> rusqlite::Result<()> {
+/// `fail_mid` is only ever true under test: fail after samples, before commit.
+fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     {
         let mut ins = tx.prepare_cached(
@@ -308,6 +382,12 @@ fn write_batch(conn: &mut Connection, batch: &WriteBatch) -> rusqlite::Result<()
                 s.ok as i64
             ])?;
         }
+    }
+    if fail_mid {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            Some("injected mid-transaction fault".into()),
+        ));
     }
     if let Some((net, ts, states)) = &batch.state {
         let map: BTreeMap<&str, &LayerState> =
@@ -574,6 +654,99 @@ mod tests {
         assert_eq!(b.len(), 2);
         assert_eq!(ids(b.drain()), vec!["b", "c"]);
         assert_eq!(b.len(), 0);
+    }
+
+    #[test]
+    fn dropped_total_counts_expired_batches() {
+        let mut b = RetryBuffer::new(100);
+        assert_eq!(b.dropped_total(), 0);
+        b.push(batch("a"), 0);
+        b.push(batch("b"), 50);
+        b.push(batch("c"), 160); // drops a (160) only; b is 110 old -> dropped too
+        assert_eq!(b.dropped_total(), 2);
+        b.push(batch("d"), 1000);
+        assert_eq!(b.dropped_total(), 3);
+    }
+
+    #[test]
+    fn failure_mid_transaction_rolls_back_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let health = w.health();
+        w.fail_after_samples_next_n(1);
+        w.send(WriteBatch {
+            samples: vec![sample("n1", 1), sample("n1", 2)],
+            ..Default::default()
+        });
+        w.flush();
+        assert!(matches!(
+            &*health.borrow(),
+            StoreHealth::Failing { buffered: 1, .. }
+        ));
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 0);
+        // The retry then writes it whole.
+        w.send(batch("n2"));
+        w.flush();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 3);
+        assert_eq!(*health.borrow(), StoreHealth::Ok);
+    }
+
+    #[test]
+    fn retry_preserves_write_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.fail_next_n(3);
+        for i in 1..=4 {
+            w.send(WriteBatch {
+                incidents: vec![IncidentOp::Open {
+                    network_id: format!("n{i}"),
+                    start_ms: 100 - i, // descending ts: order must not come from ts
+                    worst: SampleKind::Router,
+                }],
+                ..Default::default()
+            });
+        }
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let order: Vec<String> = c
+            .prepare("SELECT network_id FROM incidents ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(order, vec!["n1", "n2", "n3", "n4"]);
+    }
+
+    #[test]
+    fn writer_prunes_expired_buffered_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let health = w.health();
+        w.fail_next_n(1);
+        w.send(batch("old"));
+        w.flush();
+        assert!(matches!(
+            &*health.borrow(),
+            StoreHealth::Failing { buffered: 1, .. }
+        ));
+        w.set_clock(700_000);
+        w.send(batch("new"));
+        w.flush();
+        assert_eq!(*health.borrow(), StoreHealth::Ok);
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM samples WHERE network_id='old'"),
+            0
+        );
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM samples WHERE network_id='new'"),
+            1
+        );
     }
 
     #[test]

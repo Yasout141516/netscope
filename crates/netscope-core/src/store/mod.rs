@@ -86,7 +86,12 @@ fn try_open(path: &Path) -> Result<Option<Connection>, StoreError> {
 
 /// Returns Ok(false) when quick_check reports damage.
 fn configure_and_check(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.busy_timeout(Duration::from_secs(5))?;
+    let busy = if cfg!(test) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(5)
+    };
+    conn.busy_timeout(busy)?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
     let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     if check != "ok" {
@@ -196,6 +201,26 @@ mod tests {
         assert!(!is_corruption(&fail(ffi::SQLITE_LOCKED)));
         assert!(!is_corruption(&fail(ffi::SQLITE_CANTOPEN)));
         assert!(!is_corruption(&rusqlite::Error::QueryReturnedNoRows));
+    }
+
+    #[test]
+    fn locked_database_errors_without_renaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netscope.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        drop(w);
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let res = open_store(&path, 1_700_000_000_000);
+        assert!(res.is_err());
+        assert!(path.exists());
+        let corrupt = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
+        assert!(!corrupt);
+        holder.execute_batch("ROLLBACK").unwrap();
+        assert!(open_store(&path, 0).is_ok());
     }
 
     #[test]
