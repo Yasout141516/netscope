@@ -338,6 +338,7 @@ dependencies = [
  "hickory-proto",
  "serde",
  "serde_json",
+ "windows",
 ]
 
 [[package]]
