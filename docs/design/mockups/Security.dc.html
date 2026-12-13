@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetScope · Security</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+[data-theme=graphite]{--bg:#1B1B1D;--panel:#18181A;--log:#161618;--line:#2A2A2E;--line2:#3A3A3F;--hover:#202023;--sel:#2A2A2E;--text:#ECECEE;--text2:#C4C4CA;--muted:#A0A0A8;--dim:#8E8E96;--link:#8FC3EA;--ok:#4EBE85;--warn:#E0A060;--bad:#F07B7B;--s1:#3D9BD6;--s2:#D9822B;--pri:#ECECEE;--onpri:#141416}
+[data-theme=paper]{--bg:#F7F6F3;--panel:#EFEDE8;--log:#FBFAF8;--line:#E2DFD8;--line2:#CFCBC2;--hover:#EFEDE8;--sel:#E6E3DC;--text:#1C1B19;--text2:#3F3D39;--muted:#5F5B54;--dim:#66625B;--link:#1F5FA0;--ok:#2B7548;--warn:#8F5300;--bad:#B3261E;--s1:#1F6FB8;--s2:#B95A00;--pri:#1C1B19;--onpri:#F7F6F3}
+[data-theme=midnight]{--bg:#0F1420;--panel:#0C111B;--log:#0B0F18;--line:#1E2636;--line2:#2C3648;--hover:#151B29;--sel:#1C2434;--text:#E6EAF2;--text2:#B8C0D0;--muted:#959FB3;--dim:#8792A8;--link:#8AB4FF;--ok:#5CC08A;--warn:#E6A85C;--bad:#F27F7F;--s1:#3F8CE8;--s2:#D98535;--pri:#E6EAF2;--onpri:#0F1420}
+[data-theme=forest]{--bg:#151A17;--panel:#121614;--log:#101412;--line:#243029;--line2:#33413A;--hover:#1A211D;--sel:#222C26;--text:#E7EEE9;--text2:#BFCBC3;--muted:#98A79E;--dim:#8A998F;--link:#8CD3B0;--ok:#6CCB8F;--warn:#E3AE5C;--bad:#EE8A7A;--s1:#3D9BD6;--s2:#D9822B;--pri:#E7EEE9;--onpri:#151A17}
+[data-theme=dusk]{--bg:#1C1820;--panel:#18151C;--log:#151219;--line:#2D2733;--line2:#3E3646;--hover:#221D27;--sel:#2B2531;--text:#EEEAF2;--text2:#C8C0D0;--muted:#A89FB2;--dim:#998FA4;--link:#C9A7F5;--ok:#63C08E;--warn:#E3A962;--bad:#F28585;--s1:#4A9BDB;--s2:#DB8436;--pri:#EEEAF2;--onpri:#1C1820}
+[data-theme=contrast]{--bg:#000;--panel:#000;--log:#000;--line:#5A5A5A;--line2:#8A8A8A;--hover:#1A1A1A;--sel:#262626;--text:#FFF;--text2:#FFF;--muted:#D6D6D6;--dim:#CCC;--link:#FFE14D;--ok:#5CFF9D;--warn:#FFD24D;--bad:#FF7A7A;--s1:#2E9AE8;--s2:#DA7F08;--pri:#FFE14D;--onpri:#000}
+a{color:var(--link)}a:hover{opacity:.85}
+.sb a{display:flex;align-items:center;gap:10px;min-height:32px;padding:0 10px;border-radius:5px;color:var(--text2);text-decoration:none;font-size:13px}
+.sb a:hover{background:var(--hover);color:var(--text)}.sb a.on{background:var(--sel);color:var(--text)}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+.k{font:500 11px 'JetBrains Mono',monospace;color:var(--muted);border:1px solid var(--line2);border-radius:4px;padding:1px 5px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--line2);background:var(--hover);color:var(--text);font-size:13px;font-family:inherit;cursor:pointer}
+.btn:hover{background:var(--sel)}.btn.w{background:var(--pri);color:var(--onpri);border-color:var(--pri)}
+.lt{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;font-size:13px}
+.lt th,.lt td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.lt thead th{font-size:11px;font-weight:500;color:var(--muted)}.lt tbody tr:hover td,.lt tbody tr:hover th{background:var(--hover)}
+.ti{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--text);font-size:13px;font-family:inherit;text-align:left;cursor:pointer}.ti:hover{background:var(--hover)}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+</style>
+</helmet>
+<div data-theme="{{theme}}" style="min-height: 1000px; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font-family: Inter, 'Segoe UI', system-ui, sans-serif; font-size: 13px; position: relative">
+
+<header style="height: 38px; flex: 0 0 38px; display: flex; align-items: center; gap: 14px; padding-left: 14px; border-bottom: 1px solid var(--line)">
+<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle><circle cx="8" cy="8" r="2" fill="currentColor"></circle></svg>
+<span style="color: var(--muted)">HomeNet <span aria-hidden="true">/</span> <span style="color: var(--text)">Security</span></span>
+<button class="btn" type="button" style="margin-left: auto; min-height: 26px; width: 280px; justify-content: space-between; color: var(--muted)">Search or run a command <span class="k">Ctrl K</span></button>
+<button class="btn" type="button" onClick="{{toggleMenu}}" aria-expanded="{{menuOpen}}" aria-haspopup="true" style="min-height: 26px"><span style="display: flex; gap: 2px"><span style="width: 8px; height: 12px; border-radius: 2px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line2)"></span><span style="width: 8px; height: 12px; border-radius: 2px; background: var(--s1)"></span><span style="width: 8px; height: 12px; border-radius: 2px; background: var(--s2)"></span></span>{{themeName}}</button>
+<div style="display: flex">
+<button type="button" aria-label="Minimise" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">–</button>
+<button type="button" aria-label="Maximise" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">▢</button>
+<button type="button" aria-label="Close" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">✕</button>
+</div>
+</header>
+
+<sc-if value="{{menuOpen}}" hint-placeholder-val="{{ false }}">
+<div role="menu" aria-label="Theme" style="position: absolute; right: 140px; top: 42px; width: 300px; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.35); padding: 8px">
+<div style="font-size: 11px; color: var(--muted); padding: 6px 10px">Installed themes</div>
+<sc-for list="{{themes}}" as="t" hint-placeholder-count="6">
+<button class="ti" type="button" role="menuitemradio" aria-checked="{{t.on}}" onClick="{{t.pick}}">
+<span style="display: flex; gap: 2px; flex: 0 0 auto"><span style="width: 10px; height: 18px; border-radius: 3px; background: {{t.bg}}; box-shadow: inset 0 0 0 1px #8888"></span><span style="width: 10px; height: 18px; border-radius: 3px; background: {{t.a}}"></span><span style="width: 10px; height: 18px; border-radius: 3px; background: {{t.b}}"></span></span>
+<span style="flex: 1 1 auto">{{t.name}} <span style="color: var(--muted); font-size: 12px">· {{t.kind}}</span></span>
+<span aria-hidden="true" style="color: var(--link)">{{t.check}}</span>
+</button>
+</sc-for>
+<div style="border-top: 1px solid var(--line); margin: 6px 0; "></div>
+<a class="ti" href="directions/Appearance.dc.html" style="text-decoration: none">Install a theme from file…</a>
+<a class="ti" href="directions/Appearance.dc.html" style="text-decoration: none">Appearance settings</a>
+</div>
+</sc-if>
+
+<div style="flex: 1 1 auto; display: flex; flex-wrap: wrap">
+<nav class="sb" aria-label="Main" style="flex: 1 1 196px; max-width: 210px; box-sizing: border-box; padding: 12px 8px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 1px">
+<div style="font-size: 11px; color: var(--dim); padding: 6px 10px">Network</div>
+<a href="directions/Graphite.dc.html">Overview<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">G O</span></a>
+<a href="Devices.dc.html">Devices<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">5</span></a>
+<a href="Wifi.dc.html">Wi-Fi<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">ch 149</span></a>
+<a href="Diagnose.dc.html">Diagnose</a>
+<div style="font-size: 11px; color: var(--dim); padding: 14px 10px 6px">History</div>
+<a href="Monitor.dc.html">Monitor<span class="m" style="margin-left: auto; font-size: 11px; color: var(--warn)">2</span></a>
+<a href="Reports.dc.html">Reports</a>
+<div style="font-size: 11px; color: var(--dim); padding: 14px 10px 6px">Protect</div>
+<a class="on" href="Security.dc.html" aria-current="page">Security<span class="m" style="margin-left: auto; font-size: 11px; color: var(--warn)">3</span></a>
+<a href="directions/Appearance.dc.html" style="margin-top: auto">Settings</a>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 22px 28px; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<h1 style="margin: 0; font-size: 20px; font-weight: 600">Security</h1>
+<div style="display: flex; gap: 8px; align-items: center">
+<div role="group" aria-label="Filter by severity" style="display: flex; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden">
+<sc-for list="{{filters}}" as="f" hint-placeholder-count="4"><button type="button" onClick="{{f.pick}}" aria-pressed="{{f.on}}" style="min-height: 30px; padding: 0 12px; border: 0; cursor: pointer; font: 500 12px Inter, sans-serif; background: {{f.bg}}; color: {{f.fg}}">{{f.label}}</button></sc-for>
+</div>
+<button class="btn" type="button">Export <span class="k">E</span></button>
+<button class="btn w" type="button">Re-check <span class="k" style="color: var(--onpri); border-color: var(--onpri); opacity: .7">R</span></button>
+</div>
+</div>
+
+<p style="margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 14px; color: var(--text2)">
+<span style="color: var(--warn)">● {{counts.review}} Review</span><span style="color: var(--muted)">● {{counts.info}} Info</span><span style="color: var(--ok)">● {{counts.ok}} OK</span>
+<span style="color: var(--dim)">·</span>
+Checked 5 devices and your TP-Link router, 2 min ago.
+</p>
+
+<div style="overflow-x: auto; border: 1px solid var(--line); border-radius: 8px">
+<table class="lt" style="min-width: 640px">
+<thead><tr>
+<th scope="col" style="width: 13%">Severity</th>
+<th scope="col" style="width: 44%">Finding</th>
+<th scope="col" style="width: 27%">Where</th>
+<th scope="col" style="width: 16%">Status</th>
+</tr></thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="9">
+<tr aria-selected="{{r.sel}}" onClick="{{r.pick}}" style="cursor: pointer">
+<td style="background: {{r.bg}}"><span style="color: {{r.color}}">● {{r.level}}</span></td>
+<th scope="row" style="font-weight: 500; background: {{r.bg}}"><button type="button" onClick="{{r.pick}}" aria-label="Open details: {{r.title}}" style="min-height: 28px; padding: 0; border: 0; background: none; color: var(--text); font: 500 13px Inter, sans-serif; text-align: left; cursor: pointer">{{r.title}}</button></th>
+<td class="m" style="background: {{r.bg}}">{{r.where}}</td>
+<td style="background: {{r.bg}}; color: var(--text2)">{{r.status}}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+
+<section aria-label="Exposure by device">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><h2 style="margin: 0; font-size: 13px; font-weight: 600">Exposure by device</h2><a href="Devices.dc.html" style="font-size: 12px">Open devices</a></div>
+<div style="margin-top: 10px; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px">
+<table class="lt" style="min-width: 640px">
+<thead><tr>
+<th scope="col" style="width: 24%">Device</th>
+<th scope="col" style="width: 18%">IP</th>
+<th scope="col" style="width: 20%">Open ports</th>
+<th scope="col" style="width: 20%">MAC</th>
+<th scope="col" style="width: 18%">Result</th>
+</tr></thead>
+<tbody>
+<sc-for list="{{devices}}" as="d" hint-placeholder-count="6">
+<tr><th scope="row" style="font-weight: 500">{{d.name}}</th><td class="m">{{d.ip}}</td><td class="m">{{d.ports}}</td><td style="color: var(--text2)">{{d.mac}}</td><td><span style="color: {{d.color}}">● {{d.level}}</span></td></tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</section>
+</main>
+
+<aside style="flex: 1 1 280px; max-width: 340px; box-sizing: border-box; padding: 22px 20px; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 16px">
+<div style="font-size: 11px; color: var(--dim)">Inspector</div>
+<h2 style="margin: 0; font-size: 15px; font-weight: 600; line-height: 22px">{{sel.title}}</h2>
+<dl class="m" style="margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: 12px">
+<dt style="color: var(--dim)">severity</dt><dd style="margin: 0; color: {{sel.color}}">● {{sel.level}}</dd>
+<dt style="color: var(--dim)">where</dt><dd style="margin: 0">{{sel.where}}</dd>
+<dt style="color: var(--dim)">status</dt><dd style="margin: 0">{{sel.status}}</dd>
+<dt style="color: var(--dim)">checked</dt><dd style="margin: 0">2 min ago</dd>
+</dl>
+<div>
+<h3 style="margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted)">What it is</h3>
+<p style="margin: 0; font-size: 13px; line-height: 20px; color: var(--text2)">{{sel.what}}</p>
+</div>
+<div>
+<h3 style="margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted)">Why it matters</h3>
+<p style="margin: 0; font-size: 13px; line-height: 20px; color: var(--text2)">{{sel.why}}</p>
+</div>
+<div>
+<h3 style="margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted)">What to do</h3>
+<p style="margin: 0; font-size: 13px; line-height: 20px; color: var(--text2); white-space: pre-line">{{sel.todo}}</p>
+</div>
+<div style="display: flex; gap: 8px; flex-wrap: wrap">
+<button class="btn w" type="button">Re-check <span class="k" style="color: var(--onpri); border-color: var(--onpri); opacity: .7">R</span></button>
+<sc-if value="{{sel.canMark}}" hint-placeholder-val="{{ true }}">
+<button class="btn" type="button" onClick="{{markKnown}}" aria-pressed="{{sel.isKnown}}">{{sel.knownLabel}} <span class="k">M</span></button>
+<button class="btn" type="button" onClick="{{markIgnore}}" aria-pressed="{{sel.isIgnored}}">{{sel.ignoreLabel}} <span class="k">I</span></button>
+</sc-if>
+</div>
+<div style="margin-top: auto; border-top: 1px solid var(--line); padding-top: 14px; font-size: 12px; line-height: 18px; color: var(--muted)">NetScope only scans your own network and never tries passwords.</div>
+</aside>
+</div>
+
+<footer class="m" style="height: 26px; flex: 0 0 26px; display: flex; align-items: center; gap: 16px; padding: 0 14px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); background: var(--panel)">
+<span style="color: var(--ok)">● monitoring</span><span>rtr 4ms</span><span>net 19ms</span><span>dns 12ms</span><span style="margin-left: auto">theme: {{themeName}} · 192.168.0.245 · sample data</span>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["graphite","paper","midnight","forest","dusk","contrast"],"default":"graphite"},"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { theme: null, menu: false, selected: 0, filter: 0, marks: {} }; }
+  renderVals() {
+    const T = [
+      ['graphite', 'Graphite', 'Dark', '#1B1B1D', '#3D9BD6', '#D9822B'], ['paper', 'Paper', 'Light', '#F7F6F3', '#1F6FB8', '#B95A00'],
+      ['midnight', 'Midnight', 'Dark', '#0F1420', '#3F8CE8', '#D98535'], ['forest', 'Forest', 'Dark', '#151A17', '#6CCB8F', '#D9822B'],
+      ['dusk', 'Dusk', 'Dark', '#1C1820', '#C9A7F5', '#DB8436'], ['contrast', 'High Contrast', 'Accessibility', '#000000', '#FFE14D', '#2E9AE8'],
+    ];
+    const theme = this.state.theme || this.props.theme || 'graphite';
+    const lv = { review: ['Review', 'var(--warn)'], info: ['Info', 'var(--muted)'], ok: ['OK', 'var(--ok)'] };
+    const raw = [
+      ['review', 'UPnP is on', 'Router 192.168.0.1', 'A router feature that lets apps on your network open ports to the internet on their own.', 'Any app or device on your network can open a door in your router without asking. Malware uses this.', 'Advanced > NAT Forwarding > UPnP > switch Off > Save.\nGames may need one manual port rule afterwards.'],
+      ['review', 'WPS is on', 'Router 192.168.0.1', 'A shortcut for joining Wi-Fi with an 8-digit PIN.', 'The PIN can be guessed in hours, which bypasses your Wi-Fi password.', 'Advanced > Wireless > WPS > Disable WPS > Save.'],
+      ['review', 'Router admin page has no HTTPS', 'Router 192.168.0.1', 'The router login page is served over plain HTTP on port 80.', 'Your router password travels unencrypted when you log in, so anyone on your Wi-Fi could read it.', 'Advanced > System > Administration > Local Management > enable HTTPS only > Save.'],
+      ['info', 'Unknown device joined at 14:21', '192.168.0.173', 'A device NetScope has not seen before, using a private (random) MAC 6A:0C:B1:93:5E:F4.', 'Probably a visitor\'s phone, but worth a look. Private MACs change per network, so it cannot be matched to a maker.', 'Name it on the Devices screen if you know it.\nIf not, change your Wi-Fi password: Wireless > Wireless Settings > Password.'],
+      ['info', 'Two more devices use private MACs', '192.168.0.118, .243', 'Phones and laptops often hide their real MAC address on purpose.', 'They look unfamiliar in the list, but this is normal behaviour and not a fault.', 'Name them on the Devices screen so they stay recognised.'],
+      ['ok', 'Wi-Fi uses WPA2 encryption', 'HomeNet', 'The encryption type protecting your Wi-Fi.', 'Your traffic over the air is encrypted.', 'Nothing to do.'],
+      ['ok', 'No device exposes Telnet or remote desktop', 'All devices', 'Ports 23 and 3389 were closed on every device scanned.', 'These services are common ways into a network.', 'Nothing to do.'],
+      ['ok', 'Samsung TV open ports are normal', 'Samsung 192.168.0.156', 'Remote-control and AirPlay ports on a smart TV.', 'They are expected on a smart TV and only reachable inside your home.', 'Nothing to do.'],
+      ['ok', 'Router admin page not reachable from the internet', 'Router 192.168.0.1', 'Remote management is switched off.', 'Outsiders cannot reach your router login.', 'Nothing to do.'],
+    ];
+    const marks = this.state.marks, sel = this.state.selected, flt = this.state.filter;
+    const keys = [null, 'review', 'info', 'ok'], fl = ['All', 'Review', 'Info', 'OK'];
+    const items = raw.map(([k, title, where, what, why, todo], i) => {
+      const m = marks[i];
+      const status = m === 'known' ? 'Known' : m === 'ignored' ? 'Ignored' : k === 'ok' ? 'Passed' : 'Open';
+      return { k, title, where, what, why, todo, level: lv[k][0], color: lv[k][1], status, mark: m, i };
+    });
+    const count = (k) => items.filter((x) => x.k === k).length;
+    const s = items[sel];
+    const canMark = s.k !== 'ok';
+    return {
+      theme,
+      themeName: (T.find((t) => t[0] === theme) || T[0])[1],
+      menuOpen: this.state.menu, toggleMenu: () => this.setState({ menu: !this.state.menu }),
+      themes: T.map(([id, name, kind, bg, a, b]) => ({ name, kind, bg, a, b, on: id === theme, check: id === theme ? '✓' : '', pick: () => this.setState({ theme: id, menu: false }) })),
+      counts: { review: count('review'), info: count('info'), ok: count('ok') },
+      filters: fl.map((label, i) => ({ label: i ? label + ' ' + count(keys[i]) : label + ' ' + items.length, on: i === flt, pick: () => this.setState({ filter: i }), bg: i === flt ? 'var(--pri)' : 'transparent', fg: i === flt ? 'var(--onpri)' : 'var(--text2)' })),
+      rows: items.filter((x) => !keys[flt] || x.k === keys[flt]).map((x) => ({ ...x, sel: x.i === sel, bg: x.i === sel ? 'var(--sel)' : 'transparent', pick: () => this.setState({ selected: x.i }) })),
+      sel: { ...s, canMark, isKnown: s.mark === 'known', isIgnored: s.mark === 'ignored', knownLabel: s.mark === 'known' ? 'Known' : 'Mark as known', ignoreLabel: s.mark === 'ignored' ? 'Ignored' : 'Ignore' },
+      markKnown: () => this.setState({ marks: { ...marks, [sel]: marks[sel] === 'known' ? undefined : 'known' } }),
+      markIgnore: () => this.setState({ marks: { ...marks, [sel]: marks[sel] === 'ignored' ? undefined : 'ignored' } }),
+      devices: [
+        { name: 'This PC', ip: '192.168.0.245', ports: 'none', mac: 'Hardware', level: 'OK', color: 'var(--ok)' },
+        { name: 'Router (TP-Link)', ip: '192.168.0.1', ports: '80, 1900', mac: 'Hardware', level: 'Review', color: 'var(--warn)' },
+        { name: 'Samsung TV', ip: '192.168.0.156', ports: '7000, 8001', mac: 'Hardware', level: 'OK', color: 'var(--ok)' },
+        { name: 'Unknown', ip: '192.168.0.173', ports: 'none', mac: 'Private, joined 14:21', level: 'Info', color: 'var(--muted)' },
+        { name: 'Unnamed', ip: '192.168.0.118', ports: 'none', mac: 'Private', level: 'Info', color: 'var(--muted)' },
+        { name: 'Unnamed', ip: '192.168.0.243', ports: 'none', mac: 'Private', level: 'Info', color: 'var(--muted)' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

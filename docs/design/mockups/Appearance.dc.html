@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetScope · Appearance settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+[data-theme=graphite]{--bg:#1B1B1D;--panel:#18181A;--log:#161618;--line:#2A2A2E;--line2:#3A3A3F;--hover:#202023;--sel:#2A2A2E;--text:#ECECEE;--text2:#C4C4CA;--muted:#A0A0A8;--dim:#8E8E96;--link:#8FC3EA;--ok:#4EBE85;--warn:#E0A060;--bad:#F07B7B;--s1:#3D9BD6;--s2:#D9822B;--pri:#ECECEE;--onpri:#141416}
+[data-theme=paper]{--bg:#F7F6F3;--panel:#EFEDE8;--log:#FBFAF8;--line:#E2DFD8;--line2:#CFCBC2;--hover:#EFEDE8;--sel:#E6E3DC;--text:#1C1B19;--text2:#3F3D39;--muted:#5F5B54;--dim:#66625B;--link:#1F5FA0;--ok:#2B7548;--warn:#8F5300;--bad:#B3261E;--s1:#1F6FB8;--s2:#B95A00;--pri:#1C1B19;--onpri:#F7F6F3}
+[data-theme=midnight]{--bg:#0F1420;--panel:#0C111B;--log:#0B0F18;--line:#1E2636;--line2:#2C3648;--hover:#151B29;--sel:#1C2434;--text:#E6EAF2;--text2:#B8C0D0;--muted:#959FB3;--dim:#8792A8;--link:#8AB4FF;--ok:#5CC08A;--warn:#E6A85C;--bad:#F27F7F;--s1:#3F8CE8;--s2:#D98535;--pri:#E6EAF2;--onpri:#0F1420}
+[data-theme=forest]{--bg:#151A17;--panel:#121614;--log:#101412;--line:#243029;--line2:#33413A;--hover:#1A211D;--sel:#222C26;--text:#E7EEE9;--text2:#BFCBC3;--muted:#98A79E;--dim:#8A998F;--link:#8CD3B0;--ok:#6CCB8F;--warn:#E3AE5C;--bad:#EE8A7A;--s1:#3D9BD6;--s2:#D9822B;--pri:#E7EEE9;--onpri:#151A17}
+[data-theme=dusk]{--bg:#1C1820;--panel:#18151C;--log:#151219;--line:#2D2733;--line2:#3E3646;--hover:#221D27;--sel:#2B2531;--text:#EEEAF2;--text2:#C8C0D0;--muted:#A89FB2;--dim:#998FA4;--link:#C9A7F5;--ok:#63C08E;--warn:#E3A962;--bad:#F28585;--s1:#4A9BDB;--s2:#DB8436;--pri:#EEEAF2;--onpri:#1C1820}
+[data-theme=contrast]{--bg:#000;--panel:#000;--log:#000;--line:#5A5A5A;--line2:#8A8A8A;--hover:#1A1A1A;--sel:#262626;--text:#FFF;--text2:#FFF;--muted:#D6D6D6;--dim:#CCC;--link:#FFE14D;--ok:#5CFF9D;--warn:#FFD24D;--bad:#FF7A7A;--s1:#2E9AE8;--s2:#DA7F08;--pri:#FFE14D;--onpri:#000}
+a{color:var(--link)}a:hover{opacity:.85}
+.sb a{display:flex;align-items:center;gap:10px;min-height:32px;padding:0 10px;border-radius:5px;color:var(--text2);text-decoration:none;font-size:13px}
+.sb a:hover{background:var(--hover);color:var(--text)}.sb a.on{background:var(--sel);color:var(--text)}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+.k{font:500 11px 'JetBrains Mono',monospace;color:var(--muted);border:1px solid var(--line2);border-radius:4px;padding:1px 5px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--line2);background:var(--hover);color:var(--text);font-size:13px;font-family:inherit;cursor:pointer}
+.btn:hover{background:var(--sel)}.btn.w{background:var(--pri);color:var(--onpri);border-color:var(--pri)}
+.lt{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;font-size:13px}
+.lt th,.lt td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.lt thead th{font-size:11px;font-weight:500;color:var(--muted)}.lt tbody tr:hover td,.lt tbody tr:hover th{background:var(--hover)}
+.ti{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--text);font-size:13px;font-family:inherit;text-align:left;cursor:pointer}.ti:hover{background:var(--hover)}
+.card{display:flex;flex-direction:column;gap:10px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-family:inherit;text-align:left;color:var(--text)}.card:hover{border-color:var(--line2)}
+.tab{min-height:34px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);font:500 13px Inter,sans-serif;cursor:pointer;margin-bottom:-1px}.tab:hover{color:var(--text)}.tab.on{color:var(--text);border-bottom-color:var(--text)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+</style>
+</helmet>
+<div data-theme="{{theme}}" style="min-height: 1060px; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font-family: Inter, 'Segoe UI', system-ui, sans-serif; font-size: 13px">
+
+<header style="height: 38px; flex: 0 0 38px; display: flex; align-items: center; gap: 14px; padding-left: 14px; border-bottom: 1px solid var(--line)">
+<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle><circle cx="8" cy="8" r="2" fill="currentColor"></circle></svg>
+<span style="color: var(--muted)">Settings <span aria-hidden="true">/</span> <span style="color: var(--text)">Appearance</span></span>
+<button class="btn" type="button" style="margin-left: auto; min-height: 26px; width: 280px; justify-content: space-between; color: var(--muted)">Search or run a command <span class="k">Ctrl K</span></button>
+<div style="display: flex">
+<button type="button" aria-label="Minimise" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">–</button>
+<button type="button" aria-label="Maximise" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">▢</button>
+<button type="button" aria-label="Close" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">✕</button>
+</div>
+</header>
+
+<div style="flex: 1 1 auto; display: flex; flex-wrap: wrap">
+<nav class="sb" aria-label="Main" style="flex: 1 1 196px; max-width: 210px; box-sizing: border-box; padding: 12px 8px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 1px">
+<div style="font-size: 11px; color: var(--dim); padding: 6px 10px">Network</div>
+<a href="Graphite.dc.html">Overview<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">G O</span></a>
+<a href="../Devices.dc.html">Devices<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">5</span></a>
+<a href="../Wifi.dc.html">Wi-Fi<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">ch 149</span></a>
+<a href="../Diagnose.dc.html">Diagnose</a>
+<div style="font-size: 11px; color: var(--dim); padding: 14px 10px 6px">History</div>
+<a href="../Monitor.dc.html">Monitor<span class="m" style="margin-left: auto; font-size: 11px; color: var(--warn)">2</span></a>
+<a href="../Reports.dc.html">Reports</a>
+<div style="font-size: 11px; color: var(--dim); padding: 14px 10px 6px">Protect</div>
+<a href="../Security.dc.html">Security<span class="m" style="margin-left: auto; font-size: 11px; color: var(--warn)">3</span></a>
+<a class="on" href="Appearance.dc.html" aria-current="page" style="margin-top: auto">Settings</a>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 22px 28px; display: flex; flex-direction: column; gap: 22px">
+<div>
+<h1 style="margin: 0; font-size: 20px; font-weight: 600">Settings</h1>
+<div role="tablist" aria-label="Settings sections" style="margin-top: 14px; display: flex; gap: 4px; border-bottom: 1px solid var(--line)">
+<button class="tab" type="button" role="tab" aria-selected="false">General</button>
+<button class="tab" type="button" role="tab" aria-selected="false">Monitoring</button>
+<button class="tab" type="button" role="tab" aria-selected="false">Alerts</button>
+<button class="tab on" type="button" role="tab" aria-selected="true">Appearance</button>
+<button class="tab" type="button" role="tab" aria-selected="false">Privacy</button>
+</div>
+</div>
+
+<section aria-labelledby="h-theme" style="display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<div>
+<h2 id="h-theme" style="margin: 0; font-size: 14px; font-weight: 600">Theme</h2>
+<p style="margin: 4px 0 0; color: var(--muted)">Click a theme to try it. The whole window changes straight away.</p>
+</div>
+<label style="display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--text2)">
+<span>Follow Windows <span style="color: var(--muted)">(Paper by day, Graphite at night)</span></span>
+<button type="button" role="switch" aria-checked="{{follow}}" aria-label="Follow Windows light and dark mode" onClick="{{toggleFollow}}" style="width: 38px; height: 22px; border-radius: 11px; border: 1px solid var(--line2); background: {{sw.bg}}; position: relative; cursor: pointer; padding: 0">
+<span style="position: absolute; top: 2px; left: {{sw.x}}; width: 16px; height: 16px; border-radius: 50%; background: {{sw.knob}}; transition: left .15s"></span>
+</button>
+</label>
+</div>
+
+<sc-if value="{{follow}}" hint-placeholder-val="{{ false }}">
+<p style="margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text2)">Windows is in dark mode right now, so Graphite is on. It switches to Paper when Windows does. Picking a theme below turns this off.</p>
+</sc-if>
+
+<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 14px">
+<sc-for list="{{themes}}" as="t" hint-placeholder-count="6">
+<div style="border-radius: 12px; padding: 3px; box-shadow: 0 0 0 2px {{t.ring}}">
+<button class="card" type="button" data-theme="{{t.id}}" aria-pressed="{{t.on}}" onClick="{{t.pick}}" style="width: 100%">
+<span aria-hidden="true" style="display: flex; height: 96px; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); background: var(--bg)">
+<span style="width: 26px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; padding: 8px 5px; box-sizing: border-box"><span style="height: 4px; border-radius: 2px; background: var(--sel)"></span><span style="height: 4px; border-radius: 2px; background: var(--line2)"></span><span style="height: 4px; border-radius: 2px; background: var(--line2)"></span></span>
+<span style="flex: 1; padding: 9px 10px; display: flex; flex-direction: column; gap: 6px">
+<span style="display: flex; align-items: center; gap: 5px"><span style="height: 6px; width: 44%; border-radius: 3px; background: var(--text)"></span><span style="margin-left: auto; height: 10px; width: 22px; border-radius: 3px; background: var(--pri)"></span></span>
+<span style="display: flex; align-items: center; gap: 5px"><span style="width: 6px; height: 6px; border-radius: 50%; background: var(--ok)"></span><span style="height: 4px; width: 58%; border-radius: 2px; background: var(--muted)"></span></span>
+<svg viewBox="0 0 100 34" width="100%" height="34" preserveAspectRatio="none"><polyline points="0,26 12,24 24,25 36,22 48,24 60,23 72,25 84,22 100,23" fill="none" stroke="var(--s1)" stroke-width="1.5" vector-effect="non-scaling-stroke"></polyline><polyline points="0,20 12,19 24,18 36,6 48,3 60,14 72,18 84,19 100,18" fill="none" stroke="var(--s2)" stroke-width="1.5" vector-effect="non-scaling-stroke"></polyline></svg>
+</span>
+</span>
+<span style="display: flex; align-items: baseline; gap: 6px; padding: 0 2px">
+<span style="font-weight: 500">{{t.name}}</span><span style="color: var(--muted); font-size: 12px">{{t.kind}}</span>
+<span style="margin-left: auto; font-size: 12px; color: var(--link)">{{t.badge}}</span>
+</span>
+</button>
+</div>
+</sc-for>
+</div>
+</section>
+
+<section aria-labelledby="h-density" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-top: 18px; border-top: 1px solid var(--line)">
+<div>
+<h2 id="h-density" style="margin: 0; font-size: 14px; font-weight: 600">Density</h2>
+<p style="margin: 4px 0 0; color: var(--muted)">{{densityNote}}</p>
+</div>
+<div role="group" aria-label="Density" style="display: flex; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden">
+<sc-for list="{{densities}}" as="d" hint-placeholder-count="2"><button type="button" onClick="{{d.pick}}" aria-pressed="{{d.on}}" style="min-height: 30px; padding: 0 14px; border: 0; cursor: pointer; font: 500 12px Inter, sans-serif; background: {{d.bg}}; color: {{d.fg}}">{{d.label}}</button></sc-for>
+</div>
+</section>
+
+<section aria-labelledby="h-install" style="display: flex; flex-direction: column; gap: 14px; padding-top: 18px; border-top: 1px solid var(--line)">
+<div>
+<h2 id="h-install" style="margin: 0; font-size: 14px; font-weight: 600">Install a theme</h2>
+<p style="margin: 4px 0 0; color: var(--muted)">Themes are small JSON files. NetScope checks every one before it goes in, so a theme can't make text hard to read.</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; min-height: 84px; border: 1.5px dashed var(--line2); border-radius: 10px; color: var(--text2)">
+<svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<span>Drop a <span class="m">.netscope-theme.json</span> file here, or</span>
+<button class="btn" type="button">Browse…</button>
+</div>
+<div style="overflow-x: auto; border: 1px solid var(--line); border-radius: 8px">
+<table class="lt" style="min-width: 600px">
+<thead><tr><th scope="col" style="width: 34%">File</th><th scope="col" style="width: 16%">Result</th><th scope="col">Checks</th><th scope="col" style="width: 16%"><span class="vh">Action</span></th></tr></thead>
+<tbody>
+<tr><th scope="row" class="m" style="font-weight: 400">harbor.netscope-theme.json</th><td><span style="color: var(--ok)">● Installed</span></td><td style="color: var(--text2)">19 of 19 checks passed</td><td><button class="btn" type="button" style="min-height: 28px">Remove</button></td></tr>
+<tr><th scope="row" class="m" style="font-weight: 400">neon.netscope-theme.json</th><td><span style="color: var(--bad)">● Blocked</span></td><td style="color: var(--text2)">Grey labels are 3.1 : 1 on the background. They need 4.5 : 1.</td><td><button class="btn" type="button" style="min-height: 28px">Fix and install</button></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</main>
+
+<aside style="flex: 1 1 280px; max-width: 340px; box-sizing: border-box; padding: 22px 20px; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 16px">
+<div style="font-size: 11px; color: var(--dim)">Theme file</div>
+<h2 style="margin: 0; font-size: 15px; font-weight: 600; line-height: 22px">Make your own</h2>
+<p style="margin: 0; line-height: 20px; color: var(--text2)">Export the current theme, change the colours, and drop the file back in.</p>
+<pre class="m" style="margin: 0; background: var(--log); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; font-size: 12px; line-height: 19px; color: var(--text2); overflow-x: auto">{
+  <span style="color: var(--link)">"name"</span>: "Harbor",
+  <span style="color: var(--link)">"kind"</span>: "dark",
+  <span style="color: var(--link)">"colors"</span>: {
+    <span style="color: var(--link)">"bg"</span>:     "#14191C",
+    <span style="color: var(--link)">"text"</span>:   "#E8EDEF",
+    <span style="color: var(--link)">"muted"</span>:  "#9AA7AD",
+    <span style="color: var(--link)">"ok"</span>:     "#5CC08A",
+    <span style="color: var(--link)">"warn"</span>:   "#E6A85C",
+    <span style="color: var(--link)">"bad"</span>:    "#F27F7F",
+    <span style="color: var(--link)">"series"</span>: ["#3D9BD6", "#D9822B"]
+  }
+}</pre>
+<div>
+<div style="font-size: 12px; font-weight: 600; margin-bottom: 8px">Checked before install</div>
+<ul style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; line-height: 18px; color: var(--text2)">
+<li style="display: flex; gap: 8px"><span aria-hidden="true" style="color: var(--ok)">✓</span>Every text colour reads at 4.5 : 1 or better</li>
+<li style="display: flex; gap: 8px"><span aria-hidden="true" style="color: var(--ok)">✓</span>Chart lines stay apart for colour-blind eyes</li>
+<li style="display: flex; gap: 8px"><span aria-hidden="true" style="color: var(--ok)">✓</span>Healthy, warning and failing look different</li>
+<li style="display: flex; gap: 8px"><span aria-hidden="true" style="color: var(--ok)">✓</span>Missing colours are filled from Graphite</li>
+</ul>
+</div>
+<div style="display: flex; gap: 8px; flex-wrap: wrap"><button class="btn w" type="button">Export {{themeName}}</button><button class="btn" type="button">Open themes folder</button></div>
+</aside>
+</div>
+
+<footer class="m" style="height: 26px; flex: 0 0 26px; display: flex; align-items: center; gap: 16px; padding: 0 14px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); background: var(--panel)">
+<span style="color: var(--ok)">● monitoring</span><span>rtr 4ms</span><span>net 19ms</span><span>dns 12ms</span><span style="margin-left: auto">theme: {{themeName}} · {{densityLabel}} · sample data</span>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["graphite","paper","midnight","forest","dusk","contrast"],"default":"graphite"},"$preview":{"width":1440,"height":1060}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { theme: null, follow: false, density: 0 }; }
+  renderVals() {
+    const T = [
+      ['graphite', 'Graphite', 'Dark'], ['paper', 'Paper', 'Light'], ['midnight', 'Midnight', 'Dark'],
+      ['forest', 'Forest', 'Dark'], ['dusk', 'Dusk', 'Dark'], ['contrast', 'High Contrast', 'Accessibility'],
+    ];
+    const follow = this.state.follow;
+    const theme = follow ? 'graphite' : (this.state.theme || this.props.theme || 'graphite');
+    const dn = ['Compact', 'Comfortable'], d = this.state.density;
+    return {
+      theme, follow,
+      themeName: (T.find((t) => t[0] === theme) || T[0])[1],
+      toggleFollow: () => this.setState({ follow: !follow }),
+      sw: follow ? { bg: 'var(--pri)', knob: 'var(--onpri)', x: '18px' } : { bg: 'var(--hover)', knob: 'var(--muted)', x: '2px' },
+      themes: T.map(([id, name, kind]) => {
+        const on = id === theme;
+        const auto = follow && (id === 'paper' ? 'Day' : id === 'graphite' ? 'Night · on' : '');
+        return { id, name, kind, on, ring: on ? 'var(--link)' : 'transparent', badge: auto || (on ? '✓ Active' : ''), pick: () => this.setState({ theme: id, follow: false }) };
+      }),
+      densityLabel: dn[d].toLowerCase(),
+      densityNote: d === 0 ? 'Compact: 32 px rows, more on screen. Good for big device lists.' : 'Comfortable: 40 px rows, easier to click on a touch screen.',
+      densities: dn.map((label, i) => ({ label, on: i === d, pick: () => this.setState({ density: i }), bg: i === d ? 'var(--pri)' : 'transparent', fg: i === d ? 'var(--onpri)' : 'var(--text2)' })),
+    };
+  }
+}
+</script>
+</body>
+</html>

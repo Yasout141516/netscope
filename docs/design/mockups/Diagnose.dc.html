@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetScope · Diagnose</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+[data-theme=graphite]{--bg:#1B1B1D;--panel:#18181A;--log:#161618;--line:#2A2A2E;--line2:#3A3A3F;--hover:#202023;--sel:#2A2A2E;--text:#ECECEE;--text2:#C4C4CA;--muted:#A0A0A8;--dim:#8E8E96;--link:#8FC3EA;--ok:#4EBE85;--warn:#E0A060;--bad:#F07B7B;--s1:#3D9BD6;--s2:#D9822B;--pri:#ECECEE;--onpri:#141416}
+[data-theme=paper]{--bg:#F7F6F3;--panel:#EFEDE8;--log:#FBFAF8;--line:#E2DFD8;--line2:#CFCBC2;--hover:#EFEDE8;--sel:#E6E3DC;--text:#1C1B19;--text2:#3F3D39;--muted:#5F5B54;--dim:#66625B;--link:#1F5FA0;--ok:#2B7548;--warn:#8F5300;--bad:#B3261E;--s1:#1F6FB8;--s2:#B95A00;--pri:#1C1B19;--onpri:#F7F6F3}
+[data-theme=midnight]{--bg:#0F1420;--panel:#0C111B;--log:#0B0F18;--line:#1E2636;--line2:#2C3648;--hover:#151B29;--sel:#1C2434;--text:#E6EAF2;--text2:#B8C0D0;--muted:#959FB3;--dim:#8792A8;--link:#8AB4FF;--ok:#5CC08A;--warn:#E6A85C;--bad:#F27F7F;--s1:#3F8CE8;--s2:#D98535;--pri:#E6EAF2;--onpri:#0F1420}
+[data-theme=forest]{--bg:#151A17;--panel:#121614;--log:#101412;--line:#243029;--line2:#33413A;--hover:#1A211D;--sel:#222C26;--text:#E7EEE9;--text2:#BFCBC3;--muted:#98A79E;--dim:#8A998F;--link:#8CD3B0;--ok:#6CCB8F;--warn:#E3AE5C;--bad:#EE8A7A;--s1:#3D9BD6;--s2:#D9822B;--pri:#E7EEE9;--onpri:#151A17}
+[data-theme=dusk]{--bg:#1C1820;--panel:#18151C;--log:#151219;--line:#2D2733;--line2:#3E3646;--hover:#221D27;--sel:#2B2531;--text:#EEEAF2;--text2:#C8C0D0;--muted:#A89FB2;--dim:#998FA4;--link:#C9A7F5;--ok:#63C08E;--warn:#E3A962;--bad:#F28585;--s1:#4A9BDB;--s2:#DB8436;--pri:#EEEAF2;--onpri:#1C1820}
+[data-theme=contrast]{--bg:#000;--panel:#000;--log:#000;--line:#5A5A5A;--line2:#8A8A8A;--hover:#1A1A1A;--sel:#262626;--text:#FFF;--text2:#FFF;--muted:#D6D6D6;--dim:#CCC;--link:#FFE14D;--ok:#5CFF9D;--warn:#FFD24D;--bad:#FF7A7A;--s1:#2E9AE8;--s2:#DA7F08;--pri:#FFE14D;--onpri:#000}
+a{color:var(--link)}a:hover{opacity:.85}
+.sb a{display:flex;align-items:center;gap:10px;min-height:32px;padding:0 10px;border-radius:5px;color:var(--text2);text-decoration:none;font-size:13px}
+.sb a:hover{background:var(--hover);color:var(--text)}.sb a.on{background:var(--sel);color:var(--text)}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+.k{font:500 11px 'JetBrains Mono',monospace;color:var(--muted);border:1px solid var(--line2);border-radius:4px;padding:1px 5px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--line2);background:var(--hover);color:var(--text);font-size:13px;font-family:inherit;cursor:pointer}
+.btn:hover{background:var(--sel)}.btn.w{background:var(--pri);color:var(--onpri);border-color:var(--pri)}
+.lt{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;font-size:13px}
+.lt th,.lt td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.lt thead th{font-size:11px;font-weight:500;color:var(--muted)}.lt tbody tr:hover td,.lt tbody tr:hover th{background:var(--hover)}
+.ti{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--text);font-size:13px;font-family:inherit;text-align:left;cursor:pointer}.ti:hover{background:var(--hover)}
+:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+</style>
+</helmet>
+<div data-theme="{{theme}}" style="min-height: 1060px; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font-family: Inter, 'Segoe UI', system-ui, sans-serif; font-size: 13px; position: relative">
+
+<header style="height: 38px; flex: 0 0 38px; display: flex; align-items: center; gap: 14px; padding-left: 14px; border-bottom: 1px solid var(--line)">
+<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle><circle cx="8" cy="8" r="2" fill="currentColor"></circle></svg>
+<span style="color: var(--muted)">HomeNet <span aria-hidden="true">/</span> <span style="color: var(--text)">Diagnose</span></span>
+<button class="btn" type="button" style="margin-left: auto; min-height: 26px; width: 280px; justify-content: space-between; color: var(--muted)">Search or run a command <span class="k">Ctrl K</span></button>
+<button class="btn" type="button" onClick="{{toggleMenu}}" aria-expanded="{{menuOpen}}" aria-haspopup="true" style="min-height: 26px"><span style="display: flex; gap: 2px"><span style="width: 8px; height: 12px; border-radius: 2px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line2)"></span><span style="width: 8px; height: 12px; border-radius: 2px; background: var(--s1)"></span><span style="width: 8px; height: 12px; border-radius: 2px; background: var(--s2)"></span></span>{{themeName}}</button>
+<div style="display: flex">
+<button type="button" aria-label="Minimise" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">–</button>
+<button type="button" aria-label="Maximise" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">▢</button>
+<button type="button" aria-label="Close" style="width: 44px; height: 38px; border: 0; background: none; color: var(--text2); cursor: pointer">✕</button>
+</div>
+</header>
+
+<sc-if value="{{menuOpen}}" hint-placeholder-val="{{ false }}">
+<div role="menu" aria-label="Theme" style="position: absolute; right: 140px; top: 42px; width: 300px; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.35); padding: 8px">
+<div style="font-size: 11px; color: var(--muted); padding: 6px 10px">Installed themes</div>
+<sc-for list="{{themes}}" as="t" hint-placeholder-count="6">
+<button class="ti" type="button" role="menuitemradio" aria-checked="{{t.on}}" onClick="{{t.pick}}">
+<span style="display: flex; gap: 2px; flex: 0 0 auto"><span style="width: 10px; height: 18px; border-radius: 3px; background: {{t.bg}}; box-shadow: inset 0 0 0 1px #8888"></span><span style="width: 10px; height: 18px; border-radius: 3px; background: {{t.a}}"></span><span style="width: 10px; height: 18px; border-radius: 3px; background: {{t.b}}"></span></span>
+<span style="flex: 1 1 auto">{{t.name}} <span style="color: var(--muted); font-size: 12px">· {{t.kind}}</span></span>
+<span aria-hidden="true" style="color: var(--link)">{{t.check}}</span>
+</button>
+</sc-for>
+<div style="border-top: 1px solid var(--line); margin: 6px 0; "></div>
+<a class="ti" href="directions/Appearance.dc.html" style="text-decoration: none">Install a theme from file…</a>
+<a class="ti" href="directions/Appearance.dc.html" style="text-decoration: none">Appearance settings</a>
+</div>
+</sc-if>
+
+<div style="flex: 1 1 auto; display: flex; flex-wrap: wrap">
+<nav class="sb" aria-label="Main" style="flex: 1 1 196px; max-width: 210px; box-sizing: border-box; padding: 12px 8px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 1px">
+<div style="font-size: 11px; color: var(--dim); padding: 6px 10px">Network</div>
+<a href="directions/Graphite.dc.html">Overview<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">G O</span></a>
+<a href="Devices.dc.html">Devices<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">5</span></a>
+<a href="Wifi.dc.html">Wi-Fi<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">ch 149</span></a>
+<a class="on" href="Diagnose.dc.html" aria-current="page">Diagnose<span class="m" style="margin-left: auto; font-size: 11px; color: var(--dim)">G D</span></a>
+<div style="font-size: 11px; color: var(--dim); padding: 14px 10px 6px">History</div>
+<a href="Monitor.dc.html">Monitor<span class="m" style="margin-left: auto; font-size: 11px; color: var(--warn)">2</span></a>
+<a href="Reports.dc.html">Reports</a>
+<div style="font-size: 11px; color: var(--dim); padding: 14px 10px 6px">Protect</div>
+<a href="Security.dc.html">Security<span class="m" style="margin-left: auto; font-size: 11px; color: var(--warn)">3</span></a>
+<a href="directions/Appearance.dc.html" style="margin-top: auto">Settings</a>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 22px 28px; display: flex; flex-direction: column; gap: 18px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<h1 style="margin: 0; font-size: 20px; font-weight: 600">Diagnose</h1>
+<div style="display: flex; gap: 8px; align-items: center">
+<div role="group" aria-label="Problem time" style="display: flex; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden">
+<sc-for list="{{cases}}" as="c" hint-placeholder-count="4"><button type="button" onClick="{{c.pick}}" aria-pressed="{{c.on}}" style="min-height: 30px; padding: 0 12px; border: 0; cursor: pointer; font: 500 12px Inter, sans-serif; background: {{c.bg}}; color: {{c.fg}}">{{c.label}}</button></sc-for>
+</div>
+<button class="btn w" type="button" onClick="{{run}}">{{runLabel}} <span class="k" style="color: var(--onpri); border-color: var(--onpri); opacity: .7">R</span></button>
+</div>
+</div>
+
+<section aria-label="Verdict" style="border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: baseline; font-size: 12px"><span style="color: {{v.color}}; font-weight: 600">{{v.badge}}</span><span style="color: var(--dim)">·</span><span style="color: var(--muted)">{{v.trouble}}</span><span class="m" style="margin-left: auto; color: var(--dim)">{{v.when}}</span></div>
+<p style="margin: 0; font-size: 15px; font-weight: 600; line-height: 22px">{{v.headline}}</p>
+<p style="margin: 0; font-size: 13px; line-height: 20px; color: var(--text2)">{{v.detail}}</p>
+</section>
+
+<div style="overflow-x: auto; border: 1px solid var(--line); border-radius: 8px">
+<table class="lt" style="min-width: 640px">
+<caption style="position: absolute; left: -9999px">Layers tested, in order from this PC to the internet</caption>
+<thead><tr>
+<th scope="col" style="width: 22%">Layer tested</th>
+<th scope="col" style="width: 14%">Result</th>
+<th scope="col" style="width: 14%">Measured</th>
+<th scope="col" style="width: 50%">Evidence</th>
+</tr></thead>
+<tbody>
+<sc-for list="{{layers}}" as="l" hint-placeholder-count="6">
+<tr style="background: {{l.bg}}">
+<th scope="row" style="font-weight: 500; padding-top: 4px; padding-bottom: 4px"><button class="ti" type="button" onClick="{{l.pick}}" aria-pressed="{{l.on}}" style="min-height: 30px; padding: 0 4px"><span class="m" style="color: var(--dim); font-size: 11px">{{l.n}}</span>{{l.name}}</button></th>
+<td><span style="color: {{l.color}}">● {{l.state}}</span></td>
+<td class="m">{{l.value}}</td>
+<td style="color: var(--text2)">{{l.short}}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+
+<section aria-label="Latency chart">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px"><h2 style="margin: 0; font-size: 13px; font-weight: 600">Response time during the problem</h2>
+<div style="display: flex; gap: 16px; font-size: 12px; color: var(--text2)"><span><span style="display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--s1); vertical-align: middle; margin-right: 6px"></span>{{ch.n1}}</span><span><span style="display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--s2); vertical-align: middle; margin-right: 6px"></span>{{ch.n2}}</span><span class="m" style="color: var(--dim)">0–{{ch.max}} ms</span></div></div>
+<div style="margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px 8px">
+<div style="position: relative; height: 140px" onMouseLeave="{{leave}}">
+<svg width="100%" height="140" viewBox="0 0 600 140" preserveAspectRatio="none" aria-hidden="true" style="position: absolute; left: 0; top: 0">
+<line x1="0" y1="8" x2="600" y2="8" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+<line x1="0" y1="40" x2="600" y2="40" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+<line x1="0" y1="72" x2="600" y2="72" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+<line x1="0" y1="104" x2="600" y2="104" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+<line x1="0" y1="136" x2="600" y2="136" stroke="var(--line2)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+<polyline points="{{ch.p1}}" fill="none" stroke="var(--s1)" stroke-width="1.5" vector-effect="non-scaling-stroke"></polyline>
+<polyline points="{{ch.p2}}" fill="none" stroke="var(--s2)" stroke-width="2" vector-effect="non-scaling-stroke"></polyline>
+</svg>
+<div role="img" aria-label="{{ch.alt}}" style="position: absolute; inset: 0; display: flex">
+<sc-for list="{{cols}}" as="q" hint-placeholder-count="24"><div onMouseOver="{{q.hv}}" style="flex: 1 1 0; height: 100%"></div></sc-for>
+</div>
+<sc-if value="{{hasTip}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; top: 0; bottom: 0; left: {{tip.x}}; width: 1px; background: var(--line2); pointer-events: none"></div>
+<div class="m" style="position: absolute; top: 6px; left: {{tip.box}}; background: var(--panel); border: 1px solid var(--line2); border-radius: 6px; padding: 6px 10px; font-size: 11px; line-height: 17px; pointer-events: none; white-space: nowrap; z-index: 2">
+<div style="color: var(--muted)">{{tip.time}}</div>
+<div><span style="color: var(--s1)">{{ch.n1}}</span> {{tip.a}}</div>
+<div><span style="color: var(--s2)">{{ch.n2}}</span> {{tip.b}}</div>
+</div>
+</sc-if>
+</div>
+<div class="m" style="display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; color: var(--dim)"><span>{{ch.t0}}</span><span>{{ch.t1}}</span><span>{{ch.t2}}</span></div>
+</div>
+<p style="margin: 8px 0 0; font-size: 12px; color: var(--muted)">{{ch.note}}</p>
+</section>
+
+<section aria-label="Route log">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><h2 style="margin: 0; font-size: 13px; font-weight: 600">Route to the internet at that time</h2><a href="Monitor.dc.html" style="font-size: 12px">See the full outage log</a></div>
+<div class="m" style="margin-top: 10px; background: var(--log); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font-size: 12px; line-height: 22px; color: var(--text2); overflow-x: auto">
+<sc-for list="{{hops}}" as="h" hint-placeholder-count="5">
+<div style="display: grid; grid-template-columns: 44px minmax(220px, 1fr) 80px 56px 90px; gap: 12px; min-width: 520px; white-space: nowrap"><span style="color: var(--dim)">hop {{h.n}}</span><span>{{h.host}}</span><span style="text-align: right">{{h.ms}}</span><span style="text-align: right">{{h.loss}}</span><span style="color: {{h.color}}">● {{h.state}}</span></div>
+</sc-for>
+</div>
+<p style="margin: 8px 0 0; font-size: 12px; color: var(--muted)">{{v.hopNote}}</p>
+</section>
+</main>
+
+<aside style="flex: 1 1 280px; max-width: 340px; box-sizing: border-box; padding: 22px 20px; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 16px">
+<div style="font-size: 11px; color: var(--dim)">Inspector · step {{sel.n}} of 6</div>
+<h2 style="margin: 0; font-size: 15px; font-weight: 600; line-height: 22px">{{sel.name}} <span style="color: {{sel.color}}; font-size: 12px; font-weight: 500">● {{sel.state}}</span></h2>
+<dl class="m" style="margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: 12px">
+<dt style="color: var(--dim)">measured</dt><dd style="margin: 0">{{sel.value}}</dd>
+<dt style="color: var(--dim)">test</dt><dd style="margin: 0">{{sel.test}}</dd>
+<dt style="color: var(--dim)">healthy</dt><dd style="margin: 0">{{sel.healthy}}</dd>
+<dt style="color: var(--dim)">window</dt><dd style="margin: 0">{{v.when}}</dd>
+<dt style="color: var(--dim)">this PC</dt><dd style="margin: 0">192.168.0.245/24</dd>
+<dt style="color: var(--dim)">router</dt><dd style="margin: 0">192.168.0.1 (TP-Link)</dd>
+</dl>
+<p style="margin: 0; font-size: 13px; line-height: 20px; color: var(--text2)">{{sel.evidence}}</p>
+<div style="display: flex; gap: 8px; flex-wrap: wrap"><button class="btn w" type="button" onClick="{{run}}">Re-test <span class="k" style="color: var(--onpri); border-color: var(--onpri); opacity: .7">R</span></button><a class="btn" href="Reports.dc.html" style="text-decoration: none; color: var(--text)">Add to report</a></div>
+<div style="margin-top: auto; border-top: 1px solid var(--line); padding-top: 14px; font-size: 12px; line-height: 18px; color: var(--muted)">Rule: the first layer that turns bad is named as the culprit. Select a row to inspect it. <span class="k">↑</span> <span class="k">↓</span> move between layers.</div>
+</aside>
+</div>
+
+<footer class="m" style="height: 26px; flex: 0 0 26px; display: flex; align-items: center; gap: 16px; padding: 0 14px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); background: var(--panel)">
+<span style="color: var(--ok)">● monitoring</span><span>rtr 4ms</span><span>net 19ms</span><span>dns 12ms</span><span style="margin-left: auto">theme: {{themeName}} · 192.168.0.245 · sample data</span>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["graphite","paper","midnight","forest","dusk","contrast"],"default":"graphite"},"$preview":{"width":1440,"height":1060}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { theme: null, menu: false, c: 0, l: null, h: null, running: false }; }
+  renderVals() {
+    const T = [
+      ['graphite', 'Graphite', 'Dark', '#1B1B1D', '#3D9BD6', '#D9822B'], ['paper', 'Paper', 'Light', '#F7F6F3', '#1F6FB8', '#B95A00'],
+      ['midnight', 'Midnight', 'Dark', '#0F1420', '#3F8CE8', '#D98535'], ['forest', 'Forest', 'Dark', '#151A17', '#6CCB8F', '#D9822B'],
+      ['dusk', 'Dusk', 'Dark', '#1C1820', '#C9A7F5', '#DB8436'], ['contrast', 'High Contrast', 'Accessibility', '#000000', '#FFE14D', '#2E9AE8'],
+    ];
+    const theme = this.state.theme || this.props.theme || 'graphite';
+    const COL = { ok: 'var(--ok)', warn: 'var(--warn)', bad: 'var(--bad)' };
+    const LBL = { ok: 'Passed', warn: 'Slow', bad: 'Failed' };
+    const META = [
+      { test: 'adapter + gateway check', healthy: 'address set, gateway up' },
+      { test: 'signal + link rate', healthy: 'stronger than −67 dBm' },
+      { test: 'ping 192.168.0.1 x20', healthy: '< 20 ms, 0% loss' },
+      { test: 'resolve 3 names', healthy: '< 50 ms, no timeouts' },
+      { test: 'ping hops 2–3 x20', healthy: '< 60 ms, < 1% loss' },
+      { test: 'ping 1.1.1.1 x20', healthy: '< 60 ms' },
+    ];
+    const NAMES = ['This PC', 'Wi-Fi', 'Router', 'DNS', 'ISP', 'Internet'];
+    const R4 = [4,3,4,4,5,4,4,4,4,3,4,4,4,4,3,4,4,4,3,4,4,4,3,4];
+    const cases = [
+      { label: 'Yesterday 21:40', trouble: 'Video call froze', when: 'Yesterday 21:31–21:43', badge: '● Culprit: your provider', st: 'bad',
+        headline: 'It was your provider. Your Wi-Fi and router were fine.',
+        detail: 'The router answered in 4 ms the whole time. From hop 3, inside your provider’s network, 12% of packets were lost and latency peaked at 142 ms.',
+        L: [['192.168.0.245','ok','Adapter up, address 192.168.0.245/24, gateway reachable.'], ['−49 dBm','ok','Signal strong on channel 149, link rate steady.'], ['4 ms','ok','192.168.0.1 (TP-Link) replied in 4 ms with 0% loss throughout.'], ['14 ms','ok','Name lookups answered in 14 ms.'], ['12% loss','bad','12% packet loss at hop 3, latency up to 142 ms from 21:31 to 21:43.'], ['142 ms','warn','Slow only while the provider leg was degraded. Back to 19 ms at 21:43.']],
+        hops: [['192.168.0.1 · router',4,'0%','ok'],['ISP gateway',9,'0%','ok'],['ISP core network',131,'12%','bad'],['Internet exchange',138,'12%','bad'],['google.com',142,'12%','warn']],
+        hopNote: 'Latency jumps at hop 3, inside your provider’s network.',
+        t: [20*60+20, 2], a: R4, b: [20,21,22,20,21,88,120,142,131,110,97,60,31,22,19,18,20,19,19,18,19,19,18,19], max: 160, n1: 'Router', n2: 'Internet', note: 'Router stays flat at 4 ms. Internet spikes 21:31–21:43, so the delay starts past your router.' },
+      { label: 'Today 08:15', trouble: 'Pages slow to load', when: 'Today 08:10–08:21', badge: '● Culprit: your Wi-Fi', st: 'bad',
+        headline: 'It was your Wi-Fi. The internet itself was fine.',
+        detail: 'Signal dropped to −79 dBm and the router took 85 ms to answer, normally 4 ms. The provider and internet were normal. You were probably in a far room or behind a closed door.',
+        L: [['192.168.0.245','ok','Adapter up, address 192.168.0.245/24.'], ['−79 dBm','bad','Signal fell to −79 dBm for 15 min, link rate dropped to a fraction of normal.'], ['85 ms','warn','192.168.0.1 answered in 85 ms (normally 4 ms). Slow from the first hop.'], ['96 ms','warn','Lookups slow because every packet crossed the weak link.'], ['0% loss','ok','No loss and no extra delay beyond the first hop.'], ['104 ms','warn','Slow end to end, but the extra time was all spent reaching the router.']],
+        hops: [['192.168.0.1 · router',85,'0%','bad'],['ISP gateway',90,'0%','warn'],['ISP core network',96,'0%','warn'],['Internet exchange',101,'0%','warn'],['google.com',104,'0%','warn']],
+        hopNote: 'Slow from the very first hop, so the delay is between this PC and the router.',
+        t: [8*60, 1], a: [4,4,4,5,4,4,4,5,6,30,85,70,60,78,85,72,60,45,20,8,5,4,4,4], b: [23,23,24,24,23,24,23,24,26,50,104,90,80,98,104,92,80,64,40,27,24,23,23,23], max: 120, n1: 'Router', n2: 'Internet', note: 'Both lines rise together from the first hop, which points at the link to the router.' },
+      { label: 'Mon 19:05', trouble: 'Some sites would not open', when: 'Monday 19:05–19:07', badge: '● Culprit: DNS', st: 'bad',
+        headline: 'It was DNS. Your provider’s DNS server stopped answering.',
+        detail: 'Pings to the internet worked (21 ms), but looking up website names timed out 6 times. Switching to Cloudflare DNS (1.1.1.1) would avoid this.',
+        L: [['192.168.0.245','ok','Adapter up, address 192.168.0.245/24.'], ['−47 dBm','ok','Signal strong, no drops.'], ['3 ms','ok','192.168.0.1 replied in 3 ms with 0% loss.'], ['timeouts','bad','6 lookups timed out between 19:05 and 19:07. The server did not answer.'], ['0% loss','ok','No packet loss on the route.'], ['21 ms','ok','Pings to 1.1.1.1 stayed at 21 ms, so the connection itself was up.']],
+        hops: [['192.168.0.1 · router',3,'0%','ok'],['ISP gateway',8,'0%','ok'],['ISP DNS server',null,'100%','bad'],['Internet exchange',17,'0%','ok'],['google.com',21,'0%','ok']],
+        hopNote: 'The route is fast. Only the provider’s DNS server failed to answer.',
+        t: [18*60+50, 2], a: [3,3,3,3,3,3,4,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3], b: [12,12,13,12,11,12,13,12,null,null,null,12,12,11,12,13,12,12,11,12,12,12,13,12], max: 120, n1: 'Router', n2: 'DNS lookup', note: 'DNS lookups time out at 19:06–19:10 (drawn at 100 ms). The router never moved.' },
+      { label: 'Right now', trouble: 'Live check', when: 'Last 24 min', badge: '● No culprit', st: 'ok',
+        headline: 'Every layer passed. Nothing is wrong right now.',
+        detail: 'This PC, Wi-Fi, router, DNS, your provider and the internet all answered within normal range.',
+        L: [['192.168.0.245','ok','Adapter up, address 192.168.0.245/24, gateway reachable.'], ['−48 dBm','ok','Signal strong on channel 149.'], ['4 ms','ok','192.168.0.1 (TP-Link) replied in 4 ms, 0% loss.'], ['12 ms','ok','Name lookups answered in 12 ms.'], ['0% loss','ok','No loss on hops 2–3.'], ['19 ms','ok','1.1.1.1 replied in 19 ms.']],
+        hops: [['192.168.0.1 · router',4,'0%','ok'],['ISP gateway',9,'0%','ok'],['ISP core network',12,'0%','ok'],['Internet exchange',16,'0%','ok'],['google.com',19,'0%','ok']],
+        hopNote: 'Smooth increase hop by hop, no jumps.',
+        t: [14*60+8, 1], a: R4, b: [19,20,19,19,21,20,19,18,19,19,20,19,19,18,19,20,19,19,19,20,19,19,19,19], max: 40, n1: 'Router', n2: 'Internet', note: 'Both lines are flat. Router near 4 ms, internet near 19 ms.' },
+    ];
+    const ci = this.state.c, cs = cases[ci];
+    const bad = cs.L.findIndex((x) => x[1] === 'bad');
+    const li = this.state.l == null ? (bad < 0 ? 0 : bad) : this.state.l;
+    const fmt = (m) => String(Math.floor(m / 60) % 24).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+    const [t0, step] = cs.t;
+    const pts = (arr) => arr.map((v, i) => ((i + 0.5) * 25).toFixed(1) + ',' + (136 - Math.min(v == null ? 100 : v, cs.max) / cs.max * 128).toFixed(1)).join(' ');
+    const sc = (i) => this.setState({ l: i });
+    const layers = cs.L.map((x, i) => ({ n: i + 1, name: NAMES[i], value: x[0], state: LBL[x[1]], color: COL[x[1]], short: x[2], on: i === li, bg: i === li ? 'var(--sel)' : 'transparent', pick: () => sc(i) }));
+    const sl = cs.L[li];
+    const hv = this.state.h;
+    const hasTip = hv != null;
+    const pc = hasTip ? (hv + 0.5) / 24 * 100 : 0;
+    const tip = hasTip ? { time: fmt(t0 + hv * step), a: cs.a[hv] + ' ms', b: cs.b[hv] == null ? 'timeout' : cs.b[hv] + ' ms', x: pc.toFixed(2) + '%', box: (pc > 62 ? pc - 24 : pc + 1.5).toFixed(2) + '%' } : { time: '', a: '', b: '', x: '0%', box: '0%' };
+    return {
+      theme, themeName: (T.find((t) => t[0] === theme) || T[0])[1],
+      menuOpen: this.state.menu, toggleMenu: () => this.setState({ menu: !this.state.menu }),
+      themes: T.map(([id, name, kind, bg, a, b]) => ({ name, kind, bg, a, b, on: id === theme, check: id === theme ? '✓' : '', pick: () => this.setState({ theme: id, menu: false }) })),
+      cases: cases.map((c, i) => ({ label: c.label, on: i === ci, bg: i === ci ? 'var(--pri)' : 'transparent', fg: i === ci ? 'var(--onpri)' : 'var(--text2)', pick: () => this.setState({ c: i, l: null, h: null }) })),
+      runLabel: this.state.running ? 'Testing…' : 'Run test now',
+      run: () => { if (this.state.running) return; this.setState({ running: true }); setTimeout(() => this.setState({ running: false, c: 3, l: null, h: null }), 1500); },
+      v: { color: COL[cs.st], badge: cs.badge, trouble: cs.trouble, when: cs.when, headline: cs.headline, detail: cs.detail, hopNote: cs.hopNote },
+      layers,
+      sel: { n: li + 1, name: NAMES[li], state: LBL[sl[1]], color: COL[sl[1]], value: sl[0], test: META[li].test, healthy: META[li].healthy, evidence: sl[2] },
+      ch: { n1: cs.n1, n2: cs.n2, max: cs.max, p1: pts(cs.a), p2: pts(cs.b), t0: fmt(t0), t1: fmt(t0 + 12 * step), t2: fmt(t0 + 23 * step), note: cs.note, alt: 'Response time for ' + cs.n1 + ' and ' + cs.n2 + ' over ' + cs.when },
+      cols: Array.from({ length: 24 }, (_, i) => ({ hv: () => this.setState({ h: i }) })),
+      leave: () => this.setState({ h: null }), hasTip, tip,
+      hops: cs.hops.map(([host, ms, loss, st], i) => ({ n: i + 1, host, ms: ms == null ? 'timeout' : ms + ' ms', loss, state: LBL[st], color: COL[st] })),
+    };
+  }
+}
+</script>
+</body>
+</html>
