@@ -1,0 +1,695 @@
+//! The tick loop: network tracking, probing, detection and store writes.
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{mpsc, watch};
+use tokio::time::MissedTickBehavior;
+
+use super::detector::{CloseReason, Detector, DetectorEvent};
+use super::tick::{run_tick, NetCtx, Probes};
+use super::{Clock, IfaceSource, MonitorConfig, MonitorDeps, MonitorEvent, ProbeExec, TickSummary};
+use crate::model::{MonitorHealth, NetworkId};
+use crate::net::iface::IfaceInfo;
+use crate::net::isp::{discover_isp_hop, IspDiscovery, IspHop};
+use crate::probe::Prober;
+use crate::store::{IncidentOp, StoreWriter, WriteBatch};
+
+const ISP_RETRY_MS: i64 = 3_600_000;
+
+/// Handles the supervisor shares with one run of the loop.
+pub(crate) struct RunCtl {
+    pub heartbeat: Arc<AtomicI64>,
+    pub good_ticks: Arc<AtomicU32>,
+    pub health: Arc<watch::Sender<MonitorHealth>>,
+    pub shutdown: watch::Receiver<bool>,
+}
+
+/// Resolves when shutdown was requested (or the handle was dropped).
+pub(crate) async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow_and_update() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+type IspMsg = (u64, Result<IspDiscovery, Box<dyn Any + Send>>);
+
+struct Monitor {
+    cfg: MonitorConfig,
+    probes: Probes,
+    iface: Arc<dyn IfaceSource>,
+    store: Arc<StoreWriter>,
+    clock: Clock,
+    events: mpsc::Sender<MonitorEvent>,
+    ctl: RunCtl,
+    detector: Detector,
+    ctx: Option<NetCtx>,
+    last_info: Option<IfaceInfo>,
+    generation: u64,
+    no_network: bool,
+    discovering: bool,
+    isp_retry_at: Option<i64>,
+    isp_tx: mpsc::UnboundedSender<IspMsg>,
+    #[cfg(test)]
+    stall: Option<Arc<tokio::sync::Notify>>,
+}
+
+fn incident_ops(id: &NetworkId, events: &[DetectorEvent]) -> Vec<IncidentOp> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            DetectorEvent::IncidentOpened { start_ms, worst } => Some(IncidentOp::Open {
+                network_id: id.clone(),
+                start_ms: *start_ms,
+                worst: *worst,
+            }),
+            DetectorEvent::IncidentUpdated {
+                worst,
+                peak_loss_pct,
+                peak_rtt_ms,
+            } => Some(IncidentOp::Update {
+                network_id: id.clone(),
+                worst: *worst,
+                peak_loss_pct: *peak_loss_pct,
+                peak_rtt_ms: *peak_rtt_ms,
+            }),
+            DetectorEvent::IncidentClosed { end_ms, reason } => Some(IncidentOp::Close {
+                network_id: id.clone(),
+                end_ms: *end_ms,
+                reason: *reason,
+            }),
+            DetectorEvent::StateChanged { .. } => None,
+        })
+        .collect()
+}
+
+impl Monitor {
+    /// Drops the event when the channel is full; the monitor never blocks.
+    fn emit(&self, ev: MonitorEvent) {
+        if self.events.try_send(ev).is_err() {
+            tracing::debug!("monitor event channel full or closed; dropping event");
+        }
+    }
+
+    fn send_incident_events(&self, id: &NetworkId, events: Vec<DetectorEvent>) {
+        let ops = incident_ops(id, &events);
+        if !ops.is_empty() {
+            self.store.send(WriteBatch {
+                incidents: ops,
+                ..WriteBatch::default()
+            });
+        }
+        for e in events {
+            self.emit(MonitorEvent::Detector(e));
+        }
+    }
+
+    fn enter_no_network(&mut self) {
+        if !self.no_network {
+            self.no_network = true;
+            tracing::warn!("no usable network; monitor keeps waiting");
+            self.emit(MonitorEvent::NoNetwork);
+        }
+        if let Some(ctx) = &mut self.ctx {
+            // A byte-counter delta across the gap would be meaningless.
+            ctx.prev_bytes = None;
+        }
+    }
+
+    /// Re-reads the interface; handles first sight, a change, or no network.
+    async fn refresh_network(&mut self, now: i64) {
+        let iface = Arc::clone(&self.iface);
+        let info = match self.cfg.probe_exec.run(move || iface.current()).await {
+            Some(Ok(i)) if i.gateway.is_some() => i,
+            Some(Err(e)) => {
+                tracing::debug!(error = %e, "interface read failed");
+                return self.enter_no_network();
+            }
+            _ => return self.enter_no_network(),
+        };
+        self.no_network = false;
+        let changed = match &mut self.ctx {
+            Some(ctx) if !ctx.differs(&info) => {
+                ctx.dns_servers = info.dns_servers.clone();
+                self.last_info = Some(info);
+                return;
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if changed {
+            self.close_for_network_change(now);
+        }
+        self.start_network(info, now);
+    }
+
+    fn close_for_network_change(&mut self, now: i64) {
+        let events = self.detector.close_now(now, CloseReason::NetworkChanged);
+        if let Some(old) = &self.ctx {
+            self.send_incident_events(&old.network_id.clone(), events);
+        }
+        self.detector.reset();
+    }
+
+    fn start_network(&mut self, info: IfaceInfo, now: i64) {
+        self.generation += 1;
+        let Some(ctx) = NetCtx::from_iface(&info, now, self.generation) else {
+            return self.enter_no_network();
+        };
+        tracing::info!(network = %ctx.network_id, label = %ctx.label, "network (re)started");
+        self.emit(MonitorEvent::NetworkChanged {
+            network_id: Some(ctx.network_id.clone()),
+            label: ctx.label.clone(),
+            vpn: ctx.vpn,
+        });
+        self.ctx = Some(ctx);
+        self.last_info = Some(info);
+        self.launch_discovery();
+    }
+
+    /// Never blocks the caller (except under the test-only inline executor).
+    fn launch_discovery(&mut self) {
+        let (Some(info), Some(ctx)) = (self.last_info.clone(), &self.ctx) else {
+            return;
+        };
+        let generation = ctx.generation;
+        self.discovering = true;
+        self.isp_retry_at = None;
+        let prober: Arc<dyn Prober> = Arc::clone(&self.probes.prober);
+        let anchor = self.cfg.anchors[0];
+        match self.cfg.probe_exec {
+            ProbeExec::Blocking => {
+                let tx = self.isp_tx.clone();
+                tokio::spawn(async move {
+                    let r = tokio::task::spawn_blocking(move || {
+                        discover_isp_hop(&*prober, &info, anchor)
+                    })
+                    .await;
+                    let outcome = match r {
+                        Ok(d) => Ok(d),
+                        Err(e) if e.is_panic() => Err(e.into_panic()),
+                        Err(_) => return,
+                    };
+                    let _ = tx.send((generation, outcome));
+                });
+            }
+            #[cfg(test)]
+            ProbeExec::Inline => {
+                let d = discover_isp_hop(&*prober, &info, anchor);
+                let now = (self.clock)();
+                self.apply_isp(generation, d, now);
+            }
+        }
+    }
+
+    fn apply_isp(&mut self, generation: u64, d: IspDiscovery, now: i64) {
+        let Some(ctx) = &mut self.ctx else { return };
+        if ctx.generation != generation {
+            tracing::debug!("discarding ISP discovery from an older network");
+            return;
+        }
+        self.discovering = false;
+        tracing::info!(hop = ?d.hop, first_public = ?d.first_public, "ISP hop discovery finished");
+        match d.hop {
+            IspHop::Hop(ip) => ctx.isp_hop = Some(ip),
+            IspHop::Unavailable => {
+                ctx.isp_hop = None;
+                self.isp_retry_at = Some(now + ISP_RETRY_MS);
+            }
+        }
+    }
+
+    fn on_isp_msg(&mut self, msg: IspMsg, now: i64) {
+        match msg {
+            (generation, Ok(d)) => self.apply_isp(generation, d, now),
+            (_, Err(payload)) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    fn maybe_retry_isp(&mut self, now: i64) {
+        let due = self.isp_retry_at.is_some_and(|t| now >= t);
+        let missing = self.ctx.as_ref().is_some_and(|c| c.isp_hop.is_none());
+        if due && missing && !self.discovering {
+            self.launch_discovery();
+        }
+    }
+
+    async fn tick(&mut self) {
+        let now = (self.clock)();
+        #[cfg(test)]
+        if let Some(n) = self.stall.take() {
+            n.notified().await;
+        }
+        self.refresh_network(now).await;
+        self.maybe_retry_isp(now);
+        if !self.no_network {
+            self.probe_and_store(now).await;
+        }
+        self.ctl.heartbeat.store((self.clock)(), Ordering::SeqCst);
+        self.ctl.good_ticks.fetch_add(1, Ordering::SeqCst);
+        self.ctl.health.send_if_modified(|h| {
+            if *h == MonitorHealth::Running {
+                false
+            } else {
+                *h = MonitorHealth::Running;
+                true
+            }
+        });
+    }
+
+    async fn probe_and_store(&mut self, now: i64) {
+        let Some(ctx) = self.ctx.as_mut() else { return };
+        let (tick, samples) = run_tick(&self.cfg, ctx, &self.probes, now).await;
+        let id = ctx.network_id.clone();
+        let label = ctx.label.clone();
+        let events = self.detector.observe(&tick);
+        let states = self.detector.states();
+        let values: BTreeMap<_, _> = samples.iter().map(|s| (s.kind, s.value)).collect();
+        self.store.send(WriteBatch {
+            samples,
+            state: Some((id.clone(), now, states.clone())),
+            incidents: incident_ops(&id, &events),
+            network_seen: Some((id.clone(), label, now)),
+        });
+        for e in events {
+            self.emit(MonitorEvent::Detector(e));
+        }
+        self.emit(MonitorEvent::Tick(TickSummary {
+            network_id: id,
+            ts_ms: now,
+            states,
+            values,
+        }));
+    }
+
+    async fn shutdown(&mut self) {
+        let now = (self.clock)();
+        let events = self.detector.close_now(now, CloseReason::Shutdown);
+        if let Some(ctx) = &self.ctx {
+            self.send_incident_events(&ctx.network_id.clone(), events);
+        }
+        let store = Arc::clone(&self.store);
+        let _ = self.cfg.probe_exec.run(move || store.flush()).await;
+    }
+}
+
+/// Runs until shutdown. Panics (deliberately re-raised from probe panics)
+/// propagate to the supervisor.
+pub(crate) async fn run(
+    cfg: MonitorConfig,
+    deps: MonitorDeps,
+    events: mpsc::Sender<MonitorEvent>,
+    ctl: RunCtl,
+) {
+    let MonitorDeps {
+        prober,
+        link,
+        iface,
+        store,
+        mut net_changes,
+        clock,
+    } = deps;
+    let (isp_tx, mut isp_rx) = mpsc::unbounded_channel::<IspMsg>();
+    let mut sd = ctl.shutdown.clone();
+    let tick_every = cfg.tick.max(Duration::from_millis(1));
+    let mut m = Monitor {
+        detector: Detector::new(cfg.thresholds),
+        #[cfg(test)]
+        stall: cfg.stall.clone(),
+        cfg,
+        probes: Probes { prober, link },
+        iface,
+        store,
+        clock,
+        events,
+        ctl,
+        ctx: None,
+        last_info: None,
+        generation: 0,
+        no_network: false,
+        discovering: false,
+        isp_retry_at: None,
+        isp_tx,
+    };
+    let mut interval = tokio::time::interval(tick_every);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_shutdown(&mut sd) => break,
+            Some(msg) = isp_rx.recv() => {
+                let now = (m.clock)();
+                m.on_isp_msg(msg, now);
+            }
+            Some(()) = net_changes.recv() => {
+                let now = (m.clock)();
+                m.refresh_network(now).await;
+            }
+            _ = interval.tick() => m.tick().await,
+        }
+    }
+    m.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::supervisor::spawn_supervised;
+    use super::super::test_support::*;
+    use super::*;
+    use crate::model::{LayerState, SampleKind};
+    use crate::net::iface::network_id;
+    use crate::probe::fake::ProbeKey;
+    use crate::probe::ProbeResult;
+    use std::sync::Mutex;
+    use tokio::time::sleep;
+
+    fn drain(rx: &mut mpsc::Receiver<MonitorEvent>) -> Vec<MonitorEvent> {
+        let mut v = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            v.push(e);
+        }
+        v
+    }
+
+    fn kinds_at(c: &rusqlite::Connection, ts: i64) -> Vec<String> {
+        let mut st = c
+            .prepare("SELECT kind FROM samples WHERE ts_ms = ?1 ORDER BY kind")
+            .unwrap();
+        st.query_map([ts], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn writes_one_batch_per_tick_with_all_kinds() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(healthy_prober(), iface.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await; // ticks at 0, 5, 10
+        let c = fx.db();
+        let ts: Vec<i64> = c
+            .prepare("SELECT DISTINCT ts_ms FROM samples ORDER BY ts_ms")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(ts, vec![BASE_MS, BASE_MS + 5_000, BASE_MS + 10_000]);
+        let base = ["dns", "internet", "isp", "router", "wifi_rssi"];
+        assert_eq!(kinds_at(&c, ts[0]), base);
+        for t in &ts[1..] {
+            let mut k: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+            k.push("throughput".into());
+            k.sort();
+            assert_eq!(kinds_at(&c, *t), k);
+        }
+        let (ok, value): (i64, f64) = c
+            .query_row(
+                "SELECT ok, value FROM samples WHERE kind='isp' AND ts_ms = ?1",
+                [ts[0]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((ok, value), (1, 5.0));
+        let seen: i64 = c
+            .query_row("SELECT COUNT(*) FROM monitor_state", [], |r| r.get(0))
+            .unwrap();
+        let nets: i64 = c
+            .query_row("SELECT COUNT(*) FROM networks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((seen, nets), (1, 1));
+        handle.shutdown().await;
+        let evs = drain(&mut ev_rx);
+        let ticks = evs
+            .iter()
+            .filter(|e| matches!(e, MonitorEvent::Tick(_)))
+            .count();
+        assert_eq!(ticks, 3);
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, MonitorEvent::NetworkChanged { vpn: false, .. })));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn router_falls_back_to_tcp_when_icmp_never_answers() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let p = healthy_prober()
+                    .script(
+                        ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                        vec![ProbeResult::Timeout],
+                    )
+                    .script(
+                        ProbeKey::Tcp("192.168.0.1:80".parse().unwrap()),
+                        vec![reply(3.0, "192.168.0.1")],
+                    );
+                fx2.deps(p, iface.clone())
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(27)).await; // ticks 0,5,10,15,20,25
+        let c = fx.db();
+        let rows: Vec<(i64, Option<f64>, i64)> = c
+            .prepare("SELECT ts_ms, value, ok FROM samples WHERE kind='router' ORDER BY ts_ms")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows.len(), 6);
+        assert_eq!((rows[0].2, rows[1].2), (0, 0));
+        for r in &rows[2..] {
+            assert_eq!((r.1, r.2), (Some(3.0), 1));
+        }
+        handle.shutdown().await;
+        for e in drain(&mut ev_rx) {
+            if let MonitorEvent::Tick(t) = e {
+                assert_ne!(t.states[&SampleKind::Router], LayerState::Down);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn network_change_closes_incident_and_resets() {
+        let fx = Fixture::new();
+        let a = home_iface();
+        let mut b = home_iface();
+        b.gateway_mac = Some([9, 9, 9, 9, 9, 9]);
+        let id_a = network_id(a.gateway_mac.unwrap(), &a.adapter);
+        let id_b = network_id(b.gateway_mac.unwrap(), &b.adapter);
+        let iface = FakeIface::new(a);
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (nc_tx, nc_rx) = mpsc::channel(1);
+        let nc_rx = Mutex::new(Some(nc_rx));
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let p = healthy_prober()
+                    .script(
+                        ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                        vec![ProbeResult::Timeout],
+                    )
+                    .script(
+                        ProbeKey::Icmp(ip("1.1.1.1"), 1),
+                        vec![
+                            ProbeResult::TtlExpired {
+                                rtt_ms: 5.0,
+                                from: ip("203.0.113.9"),
+                            },
+                            ProbeResult::TtlExpired {
+                                rtt_ms: 5.0,
+                                from: ip("203.0.113.77"),
+                            },
+                        ],
+                    )
+                    .script(
+                        ProbeKey::Icmp(ip("203.0.113.77"), 64),
+                        vec![reply(7.0, "203.0.113.77")],
+                    );
+                let rx = nc_rx.lock().unwrap().take().unwrap();
+                fx2.deps_with(p, iface2.clone(), ok_link(), rx)
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await; // router Down by the third tick
+        let open: i64 = fx
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM incidents WHERE network_id=?1 AND end_ms IS NULL",
+                [&id_a],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open, 1);
+
+        iface.set(b);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(1)).await; // handled at once, before the next tick
+        let (end, notes): (i64, String) = fx
+            .db()
+            .query_row(
+                "SELECT end_ms, notes FROM incidents WHERE network_id=?1",
+                [&id_a],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((end, notes.as_str()), (BASE_MS + 12_000, "network changed"));
+
+        sleep(Duration::from_secs(5)).await; // tick at 15 on the new network
+        let c = fx.db();
+        let (isp,): (f64,) = c
+            .query_row(
+                "SELECT value FROM samples WHERE network_id=?1 AND kind='isp'",
+                [&id_b],
+                |r| Ok((r.get(0)?,)),
+            )
+            .unwrap();
+        assert_eq!(isp, 7.0, "ISP hop rediscovered for the new network");
+        handle.shutdown().await;
+        let evs = drain(&mut ev_rx);
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            MonitorEvent::Detector(DetectorEvent::IncidentClosed {
+                reason: CloseReason::NetworkChanged,
+                ..
+            })
+        )));
+        let changes: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                MonitorEvent::NetworkChanged { network_id, .. } => network_id.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes, vec![id_a, id_b]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_gateway_waits_without_restarting() {
+        let fx = Fixture::new();
+        let mut no_gw = home_iface();
+        no_gw.gateway = None;
+        no_gw.gateway_mac = None;
+        let iface = FakeIface::new(no_gw);
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (nc_tx, nc_rx) = mpsc::channel(1);
+        let nc_rx = Mutex::new(Some(nc_rx));
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (fx2, iface2, calls2) = (fx.clone(), iface.clone(), Arc::clone(&calls));
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                calls2.fetch_add(1, Ordering::SeqCst);
+                let rx = nc_rx.lock().unwrap().take().unwrap();
+                fx2.deps_with(healthy_prober(), iface2.clone(), ok_link(), rx)
+            },
+            ev_tx,
+        );
+        let health = handle.health();
+        sleep(Duration::from_secs(12)).await;
+        let samples: i64 = fx
+            .db()
+            .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(samples, 0);
+        assert_eq!(*health.borrow(), MonitorHealth::Running);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no restarts");
+        assert_eq!(handle.last_heartbeat_ms(), BASE_MS + 10_000);
+        let evs = drain(&mut ev_rx);
+        let no_net = evs
+            .iter()
+            .filter(|e| matches!(e, MonitorEvent::NoNetwork))
+            .count();
+        assert_eq!(no_net, 1, "once per episode");
+
+        iface.set(home_iface());
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(6)).await;
+        let samples: i64 = fx
+            .db()
+            .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+            .unwrap();
+        assert!(samples > 0, "ticks resumed");
+        assert!(drain(&mut ev_rx)
+            .iter()
+            .any(|e| matches!(e, MonitorEvent::NetworkChanged { .. })));
+        handle.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_closes_open_incident_and_flushes() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let p = healthy_prober().script(
+                    ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                    vec![ProbeResult::Timeout],
+                );
+                fx2.deps(p, iface.clone())
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await;
+        handle.shutdown().await;
+        let notes: Option<String> = fx
+            .db()
+            .query_row("SELECT notes FROM incidents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(notes.as_deref(), Some("monitor stopped"));
+    }
+
+    /// Real time, real `spawn_blocking`: the production execution path.
+    #[tokio::test]
+    async fn blocking_exec_probes_and_discovers_isp_in_background() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let cfg = MonitorConfig {
+            tick: Duration::from_millis(40),
+            probe_timeout: Duration::from_millis(200),
+            ..MonitorConfig::default()
+        };
+        let handle = spawn_supervised(
+            cfg,
+            move || fx2.deps(healthy_prober(), iface.clone()),
+            ev_tx,
+        );
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        handle.shutdown().await;
+        let c = fx.db();
+        let count = |kind: &str| -> i64 {
+            c.query_row("SELECT COUNT(*) FROM samples WHERE kind=?1", [kind], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert!(count("router") >= 3);
+        assert!(count("isp") >= 1, "hop found in the background");
+    }
+}
