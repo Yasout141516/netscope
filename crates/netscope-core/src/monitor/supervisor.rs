@@ -89,6 +89,7 @@ async fn supervise<F>(
     F: Fn() -> MonitorDeps + Send + 'static,
 {
     let mut deps = factory();
+    let mut store = Arc::clone(&deps.store);
     let clock = Arc::clone(&deps.clock);
     heartbeat.store(clock(), Ordering::SeqCst);
     let watchdog = tokio::spawn(watchdog(
@@ -154,9 +155,15 @@ async fn supervise<F>(
         backoff = (backoff * 2).min(BACKOFF_MAX);
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
-            _ = wait_shutdown(&mut shutdown) => break,
+            _ = wait_shutdown(&mut shutdown) => {
+                // The crashed run's Drop queued its Close; make it durable.
+                let s = Arc::clone(&store);
+                let _ = cfg.probe_exec.run(move || s.flush()).await;
+                break;
+            }
         }
         deps = factory();
+        store = Arc::clone(&deps.store);
     }
     if let Err(e) = watchdog.await {
         tracing::warn!(error = %e, "monitor watchdog ended abnormally");

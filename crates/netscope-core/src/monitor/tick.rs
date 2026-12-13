@@ -16,6 +16,11 @@ use crate::probe::{ProbeResult, Prober};
 pub const ICMP_TTL: u8 = 64;
 /// Extra wait on top of the probe timeout before the outer timeout fires.
 const SLACK: Duration = Duration::from_millis(500);
+
+/// Outer bound for any single blocking read (probe, interface, link).
+pub(crate) fn outer_limit(cfg: &MonitorConfig) -> Duration {
+    cfg.probe_timeout + SLACK
+}
 const ICMP_FALLBACK_AFTER: u32 = 3;
 const ICMP_RETRY_MS: i64 = 3_600_000;
 const TCP_PORTS: [u16; 2] = [80, 443];
@@ -253,7 +258,7 @@ pub async fn run_tick(
 ) -> (Tick, Vec<Sample>) {
     let exec = cfg.probe_exec;
     let timeout = cfg.probe_timeout;
-    let limit = timeout + SLACK;
+    let limit = outer_limit(cfg);
     let name = next_dns_name(ctx);
     let mode = ctx.router_mode;
     let retry_icmp = matches!(mode, RouterMode::Tcp(_))
@@ -295,7 +300,14 @@ pub async fn run_tick(
         name,
     );
     let link = Arc::clone(&probes.link);
-    let link_read = exec.run(move || (link.wifi(), link.bytes_total()));
+    let link_read = async {
+        tokio::time::timeout(limit, exec.run(move || (link.wifi(), link.bytes_total())))
+            .await
+            .unwrap_or_else(|_| {
+                tracing::warn!("link read timed out");
+                None
+            })
+    };
 
     let (router, isp, a, b, dns_obs, link_res) = tokio::join!(
         router,

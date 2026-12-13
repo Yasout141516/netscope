@@ -104,6 +104,16 @@ pub fn ok_link() -> Arc<FakeLinkReader> {
     Arc::new(l)
 }
 
+pub fn ssid_link(ssid: &str) -> Arc<FakeLinkReader> {
+    let l = ok_link();
+    *l.wifi.lock().unwrap() = Ok(WifiLink {
+        ssid: Some(ssid.into()),
+        rssi_dbm: -55,
+        link_mbps: None,
+    });
+    l
+}
+
 #[derive(Clone)]
 pub struct Fixture {
     _dir: Arc<tempfile::TempDir>,

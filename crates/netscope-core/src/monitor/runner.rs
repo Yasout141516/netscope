@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use super::detector::{CloseReason, Detector, DetectorEvent};
-use super::tick::{run_tick, NetCtx, Probes};
+use super::tick::{outer_limit, run_tick, NetCtx, Probes};
 use super::{Clock, IfaceSource, MonitorConfig, MonitorDeps, MonitorEvent, ProbeExec, TickSummary};
 use crate::model::{MonitorHealth, NetworkId};
 use crate::net::iface::IfaceInfo;
@@ -60,6 +60,26 @@ struct Monitor {
     isp_tx: mpsc::UnboundedSender<IspMsg>,
     #[cfg(test)]
     stall: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl Drop for Monitor {
+    /// A crash, an unexpected exit or a stop during backoff must not leave an
+    /// incident open. Closing twice is harmless: the detector only closes once
+    /// and the store ignores a Close with nothing open.
+    fn drop(&mut self) {
+        let events = self
+            .detector
+            .close_now((self.clock)(), CloseReason::Shutdown);
+        if let Some(ctx) = &self.ctx {
+            let ops = incident_ops(&ctx.network_id, &events);
+            if !ops.is_empty() {
+                self.store.send(WriteBatch {
+                    incidents: ops,
+                    ..WriteBatch::default()
+                });
+            }
+        }
+    }
 }
 
 fn incident_ops(id: &NetworkId, events: &[DetectorEvent]) -> Vec<IncidentOp> {
@@ -127,10 +147,15 @@ impl Monitor {
     /// Re-reads the interface; handles first sight, a change, or no network.
     async fn refresh_network(&mut self, now: i64) {
         let iface = Arc::clone(&self.iface);
-        let info = match self.cfg.probe_exec.run(move || iface.current()).await {
-            Some(Ok(i)) if i.gateway.is_some() => i,
-            Some(Err(e)) => {
+        let read = self.cfg.probe_exec.run(move || iface.current());
+        let info = match tokio::time::timeout(outer_limit(&self.cfg), read).await {
+            Ok(Some(Ok(i))) if i.gateway.is_some() => i,
+            Ok(Some(Err(e))) => {
                 tracing::debug!(error = %e, "interface read failed");
+                return self.enter_no_network();
+            }
+            Err(_) => {
+                tracing::warn!("interface read timed out; treating as no network");
                 return self.enter_no_network();
             }
             _ => return self.enter_no_network(),
@@ -148,7 +173,7 @@ impl Monitor {
         if changed {
             self.close_for_network_change(now);
         }
-        self.start_network(info, now);
+        self.start_network(info, now).await;
     }
 
     fn close_for_network_change(&mut self, now: i64) {
@@ -159,7 +184,27 @@ impl Monitor {
         self.detector.reset();
     }
 
-    fn start_network(&mut self, info: IfaceInfo, now: i64) {
+    /// Reads the SSID once per network episode; `None` on any failure.
+    async fn latch_ssid(&self, info: &IfaceInfo) -> Option<String> {
+        if !info.is_wifi {
+            return None;
+        }
+        let link = Arc::clone(&self.probes.link);
+        let read = self.cfg.probe_exec.run(move || link.wifi());
+        match tokio::time::timeout(outer_limit(&self.cfg), read).await {
+            Ok(Some(Ok(w))) => w.ssid,
+            Ok(_) => None,
+            Err(_) => {
+                tracing::warn!("wifi read timed out while latching SSID");
+                None
+            }
+        }
+    }
+
+    async fn start_network(&mut self, mut info: IfaceInfo, now: i64) {
+        if info.ssid.is_none() {
+            info.ssid = self.latch_ssid(&info).await;
+        }
         self.generation += 1;
         let Some(ctx) = NetCtx::from_iface(&info, now, self.generation) else {
             return self.enter_no_network();
@@ -366,7 +411,7 @@ mod tests {
     use super::*;
     use crate::model::{LayerState, SampleKind};
     use crate::net::iface::network_id;
-    use crate::probe::fake::ProbeKey;
+    use crate::probe::fake::{FakeProber, ProbeKey};
     use crate::probe::ProbeResult;
     use std::sync::Mutex;
     use tokio::time::sleep;
@@ -680,16 +725,240 @@ mod tests {
             move || fx2.deps(healthy_prober(), iface.clone()),
             ev_tx,
         );
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        handle.shutdown().await;
-        let c = fx.db();
         let count = |kind: &str| -> i64 {
-            c.query_row("SELECT COUNT(*) FROM samples WHERE kind=?1", [kind], |r| {
-                r.get(0)
-            })
-            .unwrap()
+            fx.db()
+                .query_row("SELECT COUNT(*) FROM samples WHERE kind=?1", [kind], |r| {
+                    r.get(0)
+                })
+                .unwrap()
         };
+        // Real time under load: poll instead of sleeping a fixed time.
+        for _ in 0..100 {
+            if count("router") >= 3 && count("isp") >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        handle.shutdown().await;
         assert!(count("router") >= 3);
         assert!(count("isp") >= 1, "hop found in the background");
+    }
+
+    fn crashy_prober() -> FakeProber {
+        // 1 discovery call + 5 probes per tick, plus 2 TCP fallback probes on
+        // tick 3: call 17 is the last of tick 3, while the incident is open.
+        healthy_prober()
+            .script(
+                ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                vec![ProbeResult::Timeout],
+            )
+            .panic_on_call(17)
+    }
+
+    fn incident_rows(c: &rusqlite::Connection) -> Vec<(Option<i64>, Option<String>)> {
+        c.prepare("SELECT end_ms, notes FROM incidents")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn crash_mid_incident_closes_incident() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let (fx2, runs) = (fx.clone(), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let p = if runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                    crashy_prober()
+                } else {
+                    healthy_prober()
+                };
+                fx2.deps(p, iface.clone())
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(20)).await; // incident open, crash at 10 (call 17), restart at 11
+        let rows = incident_rows(&fx.db());
+        assert_eq!(
+            rows,
+            vec![(Some(BASE_MS + 10_000), Some("monitor stopped".to_string()))]
+        );
+        handle.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_during_backoff_flushes() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let (fx2, runs) = (fx.clone(), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let p = if runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                    crashy_prober()
+                } else {
+                    healthy_prober()
+                };
+                fx2.deps(p, iface.clone())
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_millis(10_500)).await; // crashed at 10, backoff until 11
+        handle.shutdown().await;
+        // No flush here: shutdown itself must have made the Close durable.
+        let c = rusqlite::Connection::open(&fx.path).unwrap();
+        assert_eq!(
+            incident_rows(&c),
+            vec![(Some(BASE_MS + 10_000), Some("monitor stopped".to_string()))]
+        );
+    }
+
+    struct SlowIface {
+        inner: FakeIface,
+        calls: std::sync::atomic::AtomicU32,
+    }
+
+    impl IfaceSource for SlowIface {
+        fn current(&self) -> Result<IfaceInfo, crate::net::iface::IfaceError> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) >= 1 {
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            self.inner.current()
+        }
+    }
+
+    struct SlowLink(
+        crate::net::link::FakeLinkReader,
+        std::sync::atomic::AtomicU32,
+    );
+
+    impl crate::net::link::LinkReader for SlowLink {
+        fn wifi(&self) -> Result<crate::net::link::WifiLink, crate::net::link::WifiUnavailable> {
+            if self.1.fetch_add(1, Ordering::SeqCst) >= 1 {
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            self.0.wifi()
+        }
+        fn bytes_total(&self) -> Option<u64> {
+            self.0.bytes_total()
+        }
+    }
+
+    fn slow_cfg() -> MonitorConfig {
+        // Outer limit = 50 ms + 500 ms slack, shorter than the 700 ms hang.
+        MonitorConfig {
+            tick: Duration::from_millis(40),
+            probe_timeout: Duration::from_millis(50),
+            ..MonitorConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn hung_iface_read_times_out_and_heartbeat_keeps_advancing() {
+        let fx = Fixture::new();
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            slow_cfg(),
+            move || {
+                let mut d = fx2.deps(healthy_prober(), FakeIface::new(home_iface()));
+                d.iface = Arc::new(SlowIface {
+                    inner: FakeIface::new(home_iface()),
+                    calls: Default::default(),
+                });
+                d
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_millis(300)).await;
+        let hb1 = handle.last_heartbeat_ms();
+        for _ in 0..100 {
+            if handle.last_heartbeat_ms() > hb1 {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(handle.last_heartbeat_ms() > hb1, "heartbeat advanced");
+        handle.shutdown().await;
+        assert!(drain(&mut ev_rx)
+            .iter()
+            .any(|e| matches!(e, MonitorEvent::NoNetwork)));
+    }
+
+    #[tokio::test]
+    async fn hung_link_read_gives_none_and_ticks_continue() {
+        let fx = Fixture::new();
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            slow_cfg(),
+            move || {
+                let mut d = fx2.deps(healthy_prober(), FakeIface::new(home_iface()));
+                d.link = Arc::new(SlowLink(
+                    crate::net::link::FakeLinkReader::new(),
+                    Default::default(),
+                ));
+                d
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_millis(300)).await;
+        let hb1 = handle.last_heartbeat_ms();
+        sleep(Duration::from_millis(1500)).await;
+        assert!(handle.last_heartbeat_ms() > hb1, "heartbeat advanced");
+        handle.shutdown().await;
+        let routers: i64 = fx
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM samples WHERE kind='router'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(routers >= 3, "router samples keep flowing: {routers}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ssid_is_latched_per_network_episode() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let link = ssid_link("HomeNet");
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (fx2, link2) = (fx.clone(), Arc::clone(&link));
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                fx2.deps_with(
+                    healthy_prober(),
+                    iface.clone(),
+                    Arc::clone(&link2),
+                    mpsc::channel(1).1,
+                )
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(2)).await;
+        let mac = home_iface().gateway_mac.unwrap();
+        let expected = network_id(mac, "HomeNet");
+        let first = drain(&mut ev_rx);
+        assert!(first.iter().any(|e| matches!(
+            e,
+            MonitorEvent::NetworkChanged { network_id: Some(id), label, .. }
+                if *id == expected && label == "HomeNet"
+        )));
+        // A later transient wifi() failure must not change the id.
+        *link.wifi.lock().unwrap() = Err(crate::net::link::WifiUnavailable::LocationOff);
+        sleep(Duration::from_secs(12)).await;
+        let later = drain(&mut ev_rx);
+        assert!(!later
+            .iter()
+            .any(|e| matches!(e, MonitorEvent::NetworkChanged { .. })));
+        handle.shutdown().await;
     }
 }
