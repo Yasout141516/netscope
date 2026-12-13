@@ -43,5 +43,6 @@ fn link_reader_smoke() {
 #[test]
 fn net_watcher_starts_and_drops() {
     let (w, _rx) = netscope_core::net::watch::NetWatcher::start();
+    assert!(w.registration_error().is_none());
     drop(w);
 }

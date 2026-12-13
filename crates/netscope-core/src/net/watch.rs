@@ -13,6 +13,8 @@ pub struct NetWatcher {
     handle: HANDLE,
     /// Leaked `Box<Sender<()>>`; freed in `Drop` after the callback is cancelled.
     ctx: *mut Sender<()>,
+    /// Win32 error from registration; `None` means registered.
+    error: Option<u32>,
 }
 
 // SAFETY: the handle is an opaque registration token and the context is a
@@ -36,7 +38,8 @@ unsafe extern "system" fn on_change(
 }
 
 impl NetWatcher {
-    /// Starts watching. If registration fails the receiver simply never fires.
+    /// Starts watching. If registration fails the receiver never fires, so
+    /// callers must check `registration_error()` and fall back to polling.
     pub fn start() -> (NetWatcher, Receiver<()>) {
         let (tx, rx) = channel(1);
         let ctx = Box::into_raw(Box::new(tx));
@@ -52,10 +55,16 @@ impl NetWatcher {
                 &mut handle,
             )
         };
-        if rc.0 != 0 {
+        let error = (rc.0 != 0).then_some(rc.0);
+        if error.is_some() {
             handle = HANDLE::default();
         }
-        (NetWatcher { handle, ctx }, rx)
+        (NetWatcher { handle, ctx, error }, rx)
+    }
+
+    /// `None` when registered; otherwise the Win32 error code.
+    pub fn registration_error(&self) -> Option<u32> {
+        self.error
     }
 }
 
