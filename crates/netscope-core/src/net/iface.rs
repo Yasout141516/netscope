@@ -41,7 +41,7 @@ pub struct IfaceInfo {
 
 impl IfaceInfo {
     #[cfg(test)]
-    fn test_default() -> Self {
+    pub(crate) fn test_default() -> Self {
         IfaceInfo {
             adapter: "Wi-Fi".into(),
             is_wifi: true,
@@ -56,10 +56,17 @@ impl IfaceInfo {
     }
 }
 
+/// First non-link-local IPv4 entry, falling back to the first entry.
+fn pick_ipv4(nets: &[netdev::ipnet::Ipv4Net]) -> Option<&netdev::ipnet::Ipv4Net> {
+    nets.iter()
+        .find(|n| !n.addr().is_link_local())
+        .or_else(|| nets.first())
+}
+
 /// Reads the default interface from the OS. Never panics.
 pub fn current_iface() -> Result<IfaceInfo, IfaceError> {
     let iface = netdev::get_default_interface().map_err(IfaceError::Os)?;
-    let net = iface.ipv4.first().ok_or(IfaceError::NoDefaultInterface)?;
+    let net = pick_ipv4(&iface.ipv4).ok_or(IfaceError::NoDefaultInterface)?;
     let name = iface.name.clone();
     let description = iface.description.clone().unwrap_or_default();
     let adapter = iface.friendly_name.clone().unwrap_or_else(|| name.clone());
@@ -143,6 +150,40 @@ mod tests {
         assert_ne!(network_id(mac, "HomeNet"), network_id(mac, "Guest"));
         assert_eq!(network_id(mac, "HomeNet").len(), 16);
         assert!(!network_id(mac, "HomeNet").contains("HomeNet"));
+    }
+
+    #[test]
+    fn network_id_known_answer() {
+        // SHA-256("28:87:ba:4c:10:a2|HomeNet"), first 8 bytes, computed independently.
+        assert_eq!(
+            network_id([0x28, 0x87, 0xBA, 0x4C, 0x10, 0xA2], "HomeNet"),
+            "c450f824318f99e1"
+        );
+    }
+
+    #[test]
+    fn in_lan_prefix_extremes() {
+        let all = IfaceInfo {
+            prefix_len: 0,
+            ..IfaceInfo::test_default()
+        };
+        assert!(in_lan("8.8.8.8".parse().unwrap(), &all));
+        let host = IfaceInfo {
+            prefix_len: 32,
+            ..IfaceInfo::test_default()
+        };
+        assert!(in_lan("192.168.0.245".parse().unwrap(), &host));
+        assert!(!in_lan("192.168.0.246".parse().unwrap(), &host));
+    }
+
+    #[test]
+    fn pick_ipv4_prefers_non_link_local() {
+        use netdev::ipnet::Ipv4Net;
+        let ll = Ipv4Net::new("169.254.3.4".parse().unwrap(), 16).unwrap();
+        let ok = Ipv4Net::new("192.168.0.245".parse().unwrap(), 24).unwrap();
+        assert_eq!(pick_ipv4(&[ll, ok]), Some(&ok));
+        assert_eq!(pick_ipv4(&[ll]), Some(&ll));
+        assert_eq!(pick_ipv4(&[]), None);
     }
 
     #[test]

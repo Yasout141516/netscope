@@ -13,3 +13,5 @@ hickory-proto = { version = "0.26.4", default-features = false, features = ["std
 critical-section = { version = "1", features = ["std"] }
 netdev = "0.48.1"
 sha2 = "0.11.3"
+# Core uses only the channel types; the app crate enables the runtime.
+tokio = { version = "1", default-features = false, features = ["sync"] }
