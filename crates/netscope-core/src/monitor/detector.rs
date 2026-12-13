@@ -185,9 +185,13 @@ fn classify(ring: &VecDeque<Obs>, threshold: f64) -> Class {
     let timeouts = ring.iter().filter(|o| matches!(o, Obs::Timeout)).count();
     let last3_down =
         ring.len() >= 3 && ring.iter().rev().take(3).all(|o| matches!(o, Obs::Timeout));
+    let over = ring
+        .iter()
+        .filter(|o| matches!(o, Obs::Rtt(v) if *v > threshold))
+        .count();
     if loss > 20.0 || last3_down {
         Class::Down
-    } else if (timeouts >= 2 && loss >= 3.0) || p95.is_some_and(|p| p > threshold) {
+    } else if (timeouts >= 2 && loss >= 3.0) || (p95.is_some_and(|p| p > threshold) && over >= 2) {
         Class::Slow
     } else {
         Class::Clean
@@ -596,15 +600,13 @@ mod tests {
 
     #[test]
     fn single_rtt_spike_opens_no_incident() {
-        // R-7 p95 of 11x19 + 1 spike = 19 + 0.45*(spike-19); stays <= 150 only for spike <= ~310.
-        // (A 400 ms spike gives 190.5 and legitimately opens an incident.)
         let mut d = Detector::new(Thresholds::default());
         let mut evs = flat(feed(&mut d, &ticks(0, 12, |_| clean())));
         evs.extend(d.observe(&{
             let mut t = tick(
                 Obs::Rtt(4.0),
                 Obs::Rtt(12.0),
-                Obs::Rtt(300.0),
+                Obs::Rtt(400.0),
                 Obs::Rtt(12.0),
             );
             t.ts_ms = 60_000;
@@ -613,6 +615,25 @@ mod tests {
         evs.extend(flat(feed(&mut d, &ticks(65_000, 12, |_| clean()))));
         assert_eq!(opened(&evs), 0);
         assert_eq!(state(&d, SampleKind::Internet), LayerState::Ok);
+    }
+
+    #[test]
+    fn two_rtt_spikes_go_slow() {
+        let mut d = Detector::new(Thresholds::default());
+        feed(&mut d, &ticks(0, 12, |_| clean()));
+        let evs = flat(feed(
+            &mut d,
+            &ticks(60_000, 2, |_| {
+                tick(
+                    Obs::Rtt(4.0),
+                    Obs::Rtt(12.0),
+                    Obs::Rtt(400.0),
+                    Obs::Rtt(12.0),
+                )
+            }),
+        ));
+        assert_eq!(state(&d, SampleKind::Internet), LayerState::Slow);
+        assert_eq!(opened(&evs), 1);
     }
 
     #[test]
