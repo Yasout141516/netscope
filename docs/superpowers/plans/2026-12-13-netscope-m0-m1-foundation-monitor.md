@@ -303,7 +303,8 @@ Throwaway code. No TDD. The deliverable is a findings document that later tasks 
   - `enum IfaceError { NoDefaultInterface, Os(String) }`
   - `struct IfaceInfo { adapter: String, is_wifi: bool, is_vpn: bool, ipv4: Ipv4Addr, prefix_len: u8, gateway: Option<Ipv4Addr>, gateway_mac: Option<[u8;6]>, dns_servers: Vec<IpAddr>, ssid: Option<String> }`
   - `fn current_iface() -> Result<IfaceInfo, IfaceError>`, using `netdev::get_default_interface`. `ssid` is filled later by the `LinkReader` (Task 6), so `current_iface` leaves it `None`.
-  - `fn network_id(gateway_mac: [u8;6], ssid_or_adapter: &str) -> NetworkId`: lowercase hex of the first 8 bytes of SHA-256 over `"<mac colon hex>|<ssid_or_adapter>"`. Stable and not reversible to the SSID.
+  - `fn network_id(gateway_mac: [u8;6], ssid_or_adapter: &str) -> NetworkId`: lowercase hex of the first 8 bytes of SHA-256 over `"<mac colon hex>|<ssid_or_adapter>"`. Stable and not reversible to the SSID. *(Amended after the M0 spike:)* with Location off the SSID is unreadable, so callers pass the SSID when they have it and the adapter name otherwise. The gateway MAC alone already separates home from elsewhere.
+  - `fn network_label(ssid: Option<&str>, id: &str) -> String`: the SSID if known, else `"Network " + first 4 chars of id`
   - `fn in_lan(ip: Ipv4Addr, iface: &IfaceInfo) -> bool`
   - `fn looks_like_vpn(if_type: netdev::interface::InterfaceType, name: &str, description: &str) -> bool`: true for tunnel or PPP interface types, or a name or description containing (case-insensitive) `vpn`, `wireguard`, `tap-`, `tun`, `openvpn`, `tailscale`, `zerotier`, `nordlynx`, `proton` or `anyconnect`. Spec §7: a VPN on the default route skews router and ISP readings.
 
@@ -316,6 +317,10 @@ Throwaway code. No TDD. The deliverable is a findings document that later tasks 
     assert_ne!(network_id(mac, "HomeNet"), network_id(mac, "Guest"));
     assert_eq!(network_id(mac, "HomeNet").len(), 16);
     assert!(!network_id(mac, "HomeNet").contains("HomeNet"));
+}
+#[test] fn label_falls_back_without_ssid() {
+    assert_eq!(network_label(Some("HomeNet"), "a1b2c3d4e5f60718"), "HomeNet");
+    assert_eq!(network_label(None, "a1b2c3d4e5f60718"), "Network a1b2");
 }
 #[test] fn vpn_adapters_are_detected() {
     assert!(looks_like_vpn(InterfaceType::Tunnel, "wg0", ""));
@@ -331,7 +336,7 @@ Throwaway code. No TDD. The deliverable is a findings document that later tasks 
 
 - [ ] **Step 2: Run to verify it fails.** `cargo test -p netscope-core net::iface` → compile errors.
 - [ ] **Step 3: Implement** the items listed. Add a `#[cfg(test)] fn test_default()`. Get the gateway MAC from `netdev`'s gateway info.
-- [ ] **Step 4: Run to verify it passes.** `cargo test -p netscope-core net::iface` → 3 passed.
+- [ ] **Step 4: Run to verify it passes.** `cargo test -p netscope-core net::iface` → 4 passed.
 - [ ] **Step 5: Commit.** `git commit -m "feat(core): interface info and network identity"`
 
 ---
@@ -345,9 +350,9 @@ Throwaway code. No TDD. The deliverable is a findings document that later tasks 
 **Interfaces:**
 - Consumes: `Prober`, `FakeProber`, `ProbeKey` (Task 3), and `IfaceInfo`, `in_lan` (Task 5).
 - Produces:
-  - `enum IspHop { Hop(IpAddr), Unavailable }` and `struct IspDiscovery { hop: IspHop, second_router: Option<IpAddr> }`
-  - `fn discover_isp_hop(prober: &dyn Prober, iface: &IfaceInfo, anchor: IpAddr) -> IspDiscovery`. It sends ICMP to `anchor` at TTL 1..=8 with a 1 s timeout each, skips hops inside the LAN and records the first **RFC 1918** hop outside the LAN as `second_router`. The first other responding hop (including 100.64.0.0/10) is `Hop`. If none responds, or every TTL probe returns `Error`, the result is `Unavailable`.
-  - `struct WifiLink { ssid: String, rssi_dbm: i32, link_mbps: u32 }`
+  - `enum IspHop { Hop(IpAddr), Unavailable }` and `struct IspDiscovery { hop: IspHop, first_public: Option<(u8, IpAddr)> }`
+  - `fn discover_isp_hop(prober: &dyn Prober, iface: &IfaceInfo, anchor: IpAddr) -> IspDiscovery`. *(Amended after the M0 spike, which found seven private 10.x/172.x/192.168.x hops inside the ISP before the first public hop at TTL 9.)* It sends ICMP to `anchor` at TTL 1..=15 with a 1 s timeout each. The **first responding hop outside the LAN subnet is the ISP hop**, whether it is private, CGNAT or public. It keeps going until the first public (non-RFC 1918, non-100.64/10) hop or the anchor answers, and records that hop's TTL and address in `first_public` for the trace log. If no hop outside the LAN responds, or every probe returns `Error`, the result is `Unavailable`. Double-NAT detection is **deferred**: a private hop outside the LAN can't be told apart from ISP equipment by address alone.
+  - `struct WifiLink { ssid: Option<String>, rssi_dbm: i32, link_mbps: Option<u32> }`. *(Amended after the M0 spike:)* with Location off, `wlan_intf_opcode_current_connection` returns 5 but `wlan_intf_opcode_rssi` works, so `wifi()` returns `Ok` with `ssid`/`link_mbps` `None`. It returns `Err(LocationOff)` only when RSSI is also unreadable.
   - `enum WifiUnavailable { LocationOff, ServiceStopped, NoAdapter }`
   - `trait LinkReader: Send + Sync + 'static { fn wifi(&self) -> Result<WifiLink, WifiUnavailable>; fn bytes_total(&self) -> Option<u64>; }`, where `bytes_total` is the adapter's in-octets plus out-octets from `GetIfEntry2`
   - `struct WinLinkReader` (WLAN API per the Task 2 findings) and `struct FakeLinkReader` (settable fields)
@@ -365,13 +370,12 @@ fn iface() -> IfaceInfo { /* 192.168.0.245/24, gw 192.168.0.1 */ }
       .script(ProbeKey::Icmp(a,2), vec![ttl("100.64.3.1")]);
     let d = discover_isp_hop(&p, &iface(), a);
     assert_eq!(d.hop, IspHop::Hop("100.64.3.1".parse().unwrap()));
-    assert_eq!(d.second_router, None);
 }
-#[test] fn double_nat_is_labelled_second_router() {
-    // ttl1 192.168.0.1 (lan), ttl2 10.0.0.1 (rfc1918 outside lan), ttl3 203.0.113.9
+#[test] fn private_isp_hops_count_as_isp_and_first_public_is_recorded() {
+    // mirrors the spike: ttl1 192.168.0.1 (lan), ttl2 10.0.208.1, ttl3..8 private, ttl9 203.0.113.9, ttl10 anchor Reply
     let d = /* … */;
-    assert_eq!(d.second_router, Some("10.0.0.1".parse().unwrap()));
-    assert_eq!(d.hop, IspHop::Hop("203.0.113.9".parse().unwrap()));
+    assert_eq!(d.hop, IspHop::Hop("10.0.208.1".parse().unwrap()));
+    assert_eq!(d.first_public, Some((9, "203.0.113.9".parse().unwrap())));
 }
 #[test] fn no_responding_hop_is_unavailable() {
     let d = discover_isp_hop(&FakeProber::new(), &iface(), "1.1.1.1".parse().unwrap());
