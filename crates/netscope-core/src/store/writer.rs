@@ -1,0 +1,627 @@
+//! The single writer thread, its message types and the retry buffer.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::thread::JoinHandle;
+
+use rusqlite::{params, Connection};
+use tokio::sync::watch;
+
+use crate::model::{LayerState, NetworkId, Sample, SampleKind};
+use crate::monitor::detector::CloseReason;
+
+use super::NOTE_STOPPED;
+
+const CHANNEL_CAPACITY: usize = 256;
+const RETRY_MAX_AGE_MS: i64 = 600_000;
+/// Same string as serde's encoding of `Profile::Unknown`, lowercased.
+const PROFILE_UNKNOWN: &str = "unknown";
+
+#[derive(Debug, Clone, Default)]
+pub struct WriteBatch {
+    pub samples: Vec<Sample>,
+    pub state: Option<(NetworkId, i64, BTreeMap<SampleKind, LayerState>)>,
+    pub incidents: Vec<IncidentOp>,
+    /// `(network id, label, ts_ms)`
+    pub network_seen: Option<(NetworkId, String, i64)>,
+}
+
+#[derive(Debug, Clone)]
+pub enum IncidentOp {
+    Open {
+        network_id: NetworkId,
+        start_ms: i64,
+        worst: SampleKind,
+    },
+    /// Applies to the network's newest open incident.
+    Update {
+        network_id: NetworkId,
+        worst: SampleKind,
+        peak_loss_pct: f64,
+        peak_rtt_ms: f64,
+    },
+    Close {
+        network_id: NetworkId,
+        end_ms: i64,
+        reason: CloseReason,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreHealth {
+    Ok,
+    Failing { reason: String, buffered: usize },
+}
+
+/// Bounded-by-age queue of batches that failed to write.
+pub struct RetryBuffer {
+    max_age_ms: i64,
+    entries: VecDeque<(i64, WriteBatch)>,
+}
+
+impl RetryBuffer {
+    pub fn new(max_age_ms: i64) -> Self {
+        Self {
+            max_age_ms,
+            entries: VecDeque::new(),
+        }
+    }
+
+    fn prune(&mut self, now_ms: i64) {
+        let max = self.max_age_ms;
+        self.entries.retain(|(at, _)| now_ms - *at <= max);
+    }
+
+    pub fn push(&mut self, batch: WriteBatch, now_ms: i64) {
+        self.prune(now_ms);
+        self.entries.push_back((now_ms, batch));
+    }
+
+    /// Batches in insertion order; empties the buffer.
+    pub fn drain(&mut self) -> Vec<WriteBatch> {
+        self.entries.drain(..).map(|(_, b)| b).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn drain_entries(&mut self) -> Vec<(i64, WriteBatch)> {
+        self.entries.drain(..).collect()
+    }
+
+    /// Puts back unwritten entries, keeping their original timestamps.
+    fn restore(&mut self, entries: Vec<(i64, WriteBatch)>, now_ms: i64) {
+        self.entries = entries.into();
+        self.prune(now_ms);
+    }
+}
+
+enum Msg {
+    Batch(WriteBatch),
+    Flush(SyncSender<()>),
+}
+
+pub struct StoreWriter {
+    tx: Option<SyncSender<Msg>>,
+    handle: Option<JoinHandle<()>>,
+    health_rx: watch::Receiver<StoreHealth>,
+    #[cfg(test)]
+    fault: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl StoreWriter {
+    pub(super) fn spawn(conn: Connection) -> StoreWriter {
+        let (tx, rx) = sync_channel::<Msg>(CHANNEL_CAPACITY);
+        let (health_tx, health_rx) = watch::channel(StoreHealth::Ok);
+        #[cfg(test)]
+        let fault = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let mut worker = Worker {
+            conn,
+            health: health_tx,
+            buffer: RetryBuffer::new(RETRY_MAX_AGE_MS),
+            #[cfg(test)]
+            fault: std::sync::Arc::clone(&fault),
+        };
+        let handle = std::thread::Builder::new()
+            .name("netscope-store-writer".into())
+            .spawn(move || {
+                let result = catch_unwind(AssertUnwindSafe(|| worker.run(&rx)));
+                if result.is_err() {
+                    let buffered = worker.buffer.len();
+                    worker.health.send_replace(StoreHealth::Failing {
+                        reason: "store writer thread panicked".into(),
+                        buffered,
+                    });
+                    tracing::error!("store writer thread panicked");
+                }
+            })
+            .expect("spawn store writer thread");
+        StoreWriter {
+            tx: Some(tx),
+            handle: Some(handle),
+            health_rx,
+            #[cfg(test)]
+            fault,
+        }
+    }
+
+    /// Non-blocking. A full or dead channel drops the batch with a warning.
+    pub fn send(&self, b: WriteBatch) {
+        let Some(tx) = &self.tx else { return };
+        match tx.try_send(Msg::Batch(b)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                tracing::warn!("store write queue full; dropping batch");
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                tracing::warn!("store writer is gone; dropping batch");
+            }
+        }
+    }
+
+    /// Blocks until every batch sent before this call has been processed.
+    pub fn flush(&self) {
+        let Some(tx) = &self.tx else { return };
+        let (ack_tx, ack_rx) = sync_channel(1);
+        if tx.send(Msg::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv();
+        }
+    }
+
+    pub fn health(&self) -> watch::Receiver<StoreHealth> {
+        self.health_rx.clone()
+    }
+
+    /// Closes the channel, lets the thread make a final write attempt, joins.
+    pub fn shutdown(mut self) {
+        self.close();
+    }
+
+    fn close(&mut self) {
+        self.tx = None;
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+
+    #[cfg(test)]
+    fn fail_next_n(&self, n: u32) {
+        self.fault.store(n, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for StoreWriter {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+struct Worker {
+    conn: Connection,
+    health: watch::Sender<StoreHealth>,
+    buffer: RetryBuffer,
+    #[cfg(test)]
+    fault: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+impl Worker {
+    fn run(&mut self, rx: &Receiver<Msg>) {
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                Msg::Batch(b) => self.handle(Some(b)),
+                Msg::Flush(ack) => {
+                    let _ = ack.send(());
+                }
+            }
+        }
+        // Channel closed: one last attempt at the buffered tail.
+        if !self.buffer.is_empty() {
+            self.handle(None);
+        }
+    }
+
+    /// Writes the buffered batches in order, then `new`. On the first failure
+    /// that batch and everything after it go back into the buffer.
+    fn handle(&mut self, new: Option<WriteBatch>) {
+        let now = now_ms();
+        let mut queue = self.buffer.drain_entries();
+        if let Some(b) = new {
+            queue.push((now, b));
+        }
+        let mut failure: Option<String> = None;
+        let mut remaining = Vec::new();
+        let mut iter = queue.into_iter();
+        while let Some((at, batch)) = iter.next() {
+            match self.write(&batch) {
+                Ok(()) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "store write failed; buffering");
+                    failure = Some(e.to_string());
+                    remaining.push((at, batch));
+                    remaining.extend(iter);
+                    break;
+                }
+            }
+        }
+        self.buffer.restore(remaining, now);
+        let new_health = match failure {
+            Some(reason) => StoreHealth::Failing {
+                reason,
+                buffered: self.buffer.len(),
+            },
+            None => StoreHealth::Ok,
+        };
+        self.health.send_if_modified(|h| {
+            if *h == new_health {
+                false
+            } else {
+                *h = new_health;
+                true
+            }
+        });
+    }
+
+    fn write(&mut self, batch: &WriteBatch) -> rusqlite::Result<()> {
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering;
+            // Only this thread decrements, so load-then-store is race-free.
+            let n = self.fault.load(Ordering::SeqCst);
+            if n > 0 {
+                self.fault.store(n - 1, Ordering::SeqCst);
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    Some("injected fault".into()),
+                ));
+            }
+        }
+        write_batch(&mut self.conn, batch)
+    }
+}
+
+const NEWEST_OPEN: &str = "id = (SELECT id FROM incidents WHERE network_id = ?1 \
+     AND end_ms IS NULL ORDER BY start_ms DESC, id DESC LIMIT 1)";
+
+fn write_batch(conn: &mut Connection, batch: &WriteBatch) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut ins = tx.prepare_cached(
+            "INSERT OR REPLACE INTO samples(network_id, kind, ts_ms, value, ok) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for s in &batch.samples {
+            ins.execute(params![
+                s.network_id,
+                s.kind.as_str(),
+                s.ts_ms,
+                s.value,
+                s.ok as i64
+            ])?;
+        }
+    }
+    if let Some((net, ts, states)) = &batch.state {
+        let map: BTreeMap<&str, &LayerState> =
+            states.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        let json = serde_json::to_string(&map)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        tx.execute(
+            "INSERT INTO monitor_state(network_id, updated_at_ms, states_json) \
+             VALUES (?1, ?2, ?3) \
+             ON CONFLICT(network_id) DO UPDATE SET \
+             updated_at_ms = excluded.updated_at_ms, states_json = excluded.states_json",
+            params![net, ts, json],
+        )?;
+    }
+    for op in &batch.incidents {
+        match op {
+            IncidentOp::Open {
+                network_id,
+                start_ms,
+                worst,
+            } => {
+                tx.execute(
+                    "UPDATE incidents SET end_ms = ?2, notes = ?3 \
+                     WHERE network_id = ?1 AND end_ms IS NULL",
+                    params![network_id, start_ms, NOTE_STOPPED],
+                )?;
+                tx.execute(
+                    "INSERT INTO incidents(network_id, start_ms, worst_kind) VALUES (?1, ?2, ?3)",
+                    params![network_id, start_ms, worst.as_str()],
+                )?;
+            }
+            IncidentOp::Update {
+                network_id,
+                worst,
+                peak_loss_pct,
+                peak_rtt_ms,
+            } => {
+                tx.execute(
+                    &format!(
+                        "UPDATE incidents SET worst_kind = ?2, peak_loss_pct = ?3, \
+                         peak_rtt_ms = ?4 WHERE {NEWEST_OPEN}"
+                    ),
+                    params![network_id, worst.as_str(), peak_loss_pct, peak_rtt_ms],
+                )?;
+            }
+            IncidentOp::Close {
+                network_id,
+                end_ms,
+                reason,
+            } => {
+                tx.execute(
+                    &format!("UPDATE incidents SET end_ms = ?2, notes = ?3 WHERE {NEWEST_OPEN}"),
+                    params![network_id, end_ms, reason.note()],
+                )?;
+            }
+        }
+    }
+    if let Some((id, label, ts)) = &batch.network_seen {
+        tx.execute(
+            "INSERT INTO networks(network_id, label, profile, first_seen_ms, last_seen_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?4) \
+             ON CONFLICT(network_id) DO UPDATE SET \
+             label = excluded.label, last_seen_ms = excluded.last_seen_ms",
+            params![id, label, PROFILE_UNKNOWN, ts],
+        )?;
+    }
+    tx.commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{LayerState, Sample, SampleKind};
+    use crate::monitor::detector::CloseReason;
+    use crate::store::open_store;
+    use rusqlite::Connection;
+    use std::collections::BTreeMap;
+
+    fn sample(net: &str, ts: i64) -> Sample {
+        Sample {
+            network_id: net.into(),
+            kind: SampleKind::Router,
+            ts_ms: ts,
+            value: Some(1.5),
+            ok: true,
+        }
+    }
+
+    fn batch(id: &str) -> WriteBatch {
+        WriteBatch {
+            samples: vec![sample(id, 1)],
+            ..Default::default()
+        }
+    }
+
+    fn ids(v: Vec<WriteBatch>) -> Vec<String> {
+        v.into_iter()
+            .map(|b| b.samples[0].network_id.clone())
+            .collect()
+    }
+
+    fn count(c: &Connection, sql: &str) -> i64 {
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn batch_is_written_in_one_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let mut states = BTreeMap::new();
+        states.insert(SampleKind::Router, LayerState::Down);
+        w.send(WriteBatch {
+            samples: vec![sample("n1", 1), sample("n1", 2), sample("n1", 3)],
+            state: Some(("n1".into(), 3, states)),
+            incidents: vec![IncidentOp::Open {
+                network_id: "n1".into(),
+                start_ms: 2,
+                worst: SampleKind::Router,
+            }],
+            network_seen: Some(("n1".into(), "Home".into(), 3)),
+        });
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 3);
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM incidents WHERE end_ms IS NULL"),
+            1
+        );
+        let json: String = c
+            .query_row("SELECT states_json FROM monitor_state", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(json, r#"{"router":"Down"}"#);
+        let (label, profile): (String, String) = c
+            .query_row("SELECT label, profile FROM networks", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((label.as_str(), profile.as_str()), ("Home", "unknown"));
+    }
+
+    #[test]
+    fn incident_ops_open_update_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let open = |s| IncidentOp::Open {
+            network_id: "n".into(),
+            start_ms: s,
+            worst: SampleKind::Dns,
+        };
+        w.send(WriteBatch {
+            incidents: vec![
+                // Update/Close with nothing open do nothing.
+                IncidentOp::Close {
+                    network_id: "n".into(),
+                    end_ms: 1,
+                    reason: CloseReason::Recovered,
+                },
+                open(10),
+                IncidentOp::Update {
+                    network_id: "n".into(),
+                    worst: SampleKind::Isp,
+                    peak_loss_pct: 40.0,
+                    peak_rtt_ms: 250.0,
+                },
+                open(20), // closes the first at 20 with "monitor stopped"
+                IncidentOp::Close {
+                    network_id: "n".into(),
+                    end_ms: 30,
+                    reason: CloseReason::Recovered,
+                },
+            ],
+            ..Default::default()
+        });
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        type Row = (i64, Option<i64>, String, f64, Option<String>);
+        let rows: Vec<Row> = c
+            .prepare("SELECT start_ms,end_ms,worst_kind,peak_loss_pct,notes FROM incidents ORDER BY start_ms")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    10,
+                    Some(20),
+                    "isp".into(),
+                    40.0,
+                    Some("monitor stopped".into())
+                ),
+                (20, Some(30), "dns".into(), 0.0, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn network_seen_never_changes_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let seen = |l: &str, t| WriteBatch {
+            network_seen: Some(("n".into(), l.into(), t)),
+            ..Default::default()
+        };
+        w.send(seen("A", 5));
+        w.flush();
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE networks SET profile='home'", [])
+            .unwrap();
+        w.send(seen("B", 9));
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let r: (String, String, i64, i64) = c
+            .query_row(
+                "SELECT label, profile, first_seen_ms, last_seen_ms FROM networks",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(r, ("B".into(), "home".into(), 5, 9));
+    }
+
+    #[test]
+    fn open_incidents_are_closed_on_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.send(WriteBatch {
+            samples: vec![sample("n", 5000), sample("n", 9000)],
+            incidents: vec![IncidentOp::Open {
+                network_id: "n".into(),
+                start_ms: 1000,
+                worst: SampleKind::Isp,
+            }],
+            ..Default::default()
+        });
+        drop(w);
+        let (_w2, report) = open_store(&path, 20_000).unwrap();
+        assert_eq!(report.closed_open_incidents, 1);
+        assert!(report.recovered_from.is_none());
+        let c = Connection::open(&path).unwrap();
+        let (end, notes): (i64, String) = c
+            .query_row("SELECT end_ms, notes FROM incidents", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((end, notes.as_str()), (9000, "monitor stopped"));
+    }
+
+    #[test]
+    fn retry_buffer_keeps_order_and_drops_older_than_max_age() {
+        let mut b = RetryBuffer::new(600_000);
+        b.push(batch("a"), 0);
+        b.push(batch("b"), 300_000);
+        b.push(batch("c"), 700_000);
+        assert_eq!(b.len(), 2);
+        assert_eq!(ids(b.drain()), vec!["b", "c"]);
+        assert_eq!(b.len(), 0);
+    }
+
+    #[test]
+    fn failing_writes_report_failing_then_recover() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let health = w.health();
+        w.fail_next_n(3);
+        for i in 1..=3 {
+            w.send(WriteBatch {
+                samples: vec![sample(&format!("n{i}"), i)],
+                ..Default::default()
+            });
+        }
+        w.flush();
+        match &*health.borrow() {
+            StoreHealth::Failing { buffered, .. } => assert_eq!(*buffered, 3),
+            other => panic!("expected Failing, got {other:?}"),
+        }
+        w.send(WriteBatch {
+            samples: vec![sample("n4", 4)],
+            ..Default::default()
+        });
+        w.flush();
+        assert_eq!(*health.borrow(), StoreHealth::Ok);
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 4);
+        // Order preserved: ids written n1..n4.
+        let first: String = c
+            .query_row(
+                "SELECT network_id FROM samples ORDER BY ts_ms LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(first, "n1");
+    }
+
+    #[test]
+    fn shutdown_writes_buffered_tail_and_drop_after_is_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.fail_next_n(1);
+        w.send(batch("tail"));
+        w.shutdown();
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 1);
+    }
+}
