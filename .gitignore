@@ -1,0 +1,15 @@
+# Rust
+/target/
+**/target/
+# JS
+node_modules/
+dist/
+.pnpm-store/
+# App data / local
+*.db
+*.db-wal
+*.db-shm
+fixtures/local/
+.env
+.DS_Store
+Thumbs.db
