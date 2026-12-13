@@ -189,7 +189,7 @@ fn classify(ring: &VecDeque<Obs>, threshold: f64) -> Class {
         .iter()
         .filter(|o| matches!(o, Obs::Rtt(v) if *v > threshold))
         .count();
-    if loss > 20.0 || last3_down {
+    if (timeouts >= 3 && loss > 20.0) || last3_down {
         Class::Down
     } else if (timeouts >= 2 && loss >= 3.0) || (p95.is_some_and(|p| p > threshold) && over >= 2) {
         Class::Slow
@@ -634,6 +634,156 @@ mod tests {
         ));
         assert_eq!(state(&d, SampleKind::Internet), LayerState::Slow);
         assert_eq!(opened(&evs), 1);
+    }
+
+    fn router_timeout() -> Tick {
+        tick(Obs::Timeout, Obs::Rtt(12.0), Obs::Rtt(19.0), Obs::Rtt(12.0))
+    }
+
+    fn router_slow() -> Tick {
+        tick(
+            Obs::Rtt(40.0),
+            Obs::Rtt(12.0),
+            Obs::Rtt(19.0),
+            Obs::Rtt(12.0),
+        )
+    }
+
+    /// 12 clean ticks then 3 router timeouts (t = 0..=70_000): Router is Down, incident open.
+    fn drive_router_down(d: &mut Detector) {
+        feed(d, &ticks(0, 12, |_| clean()));
+        feed(d, &ticks(60_000, 3, |_| router_timeout()));
+        assert_eq!(state(d, SampleKind::Router), LayerState::Down);
+    }
+
+    fn router_change(evs: &[DetectorEvent], from: LayerState, to: LayerState) -> bool {
+        evs.iter().any(|e| {
+            matches!(e, DetectorEvent::StateChanged { kind: SampleKind::Router, from: f, to: t, .. }
+                if *f == from && *t == to)
+        })
+    }
+
+    #[test]
+    fn cold_start_single_timeout_opens_no_incident() {
+        let mut d = Detector::new(Thresholds::default());
+        let mut all = Vec::new();
+        for t in ticks(0, 13, |i| if i == 0 { router_timeout() } else { clean() }) {
+            all.extend(d.observe(&t));
+            assert_ne!(state(&d, SampleKind::Router), LayerState::Down);
+        }
+        assert_eq!(opened(&all), 0);
+        assert!(all.is_empty());
+    }
+
+    #[test]
+    fn post_gap_single_timeout_opens_no_incident() {
+        let mut d = Detector::new(Thresholds::default());
+        feed(&mut d, &ticks(0, 12, |_| clean()));
+        let start = 55_000 + 9 * 3_600_000;
+        let mut after = Vec::new();
+        for t in ticks(
+            start,
+            13,
+            |i| if i == 0 { router_timeout() } else { clean() },
+        ) {
+            after.extend(d.observe(&t));
+            assert_ne!(state(&d, SampleKind::Router), LayerState::Down);
+        }
+        assert_eq!(opened(&after), 0);
+    }
+
+    #[test]
+    fn down_recovers_to_slow_after_twelve_calm_ticks() {
+        let mut d = Detector::new(Thresholds::default());
+        drive_router_down(&mut d);
+        // Rtt(40) > 30 ms. The three timeouts keep the window Down for 9 ticks, then they
+        // age out: ticks 10..=21 all classify Slow (12 calm ticks), so Slow arrives on tick 21.
+        let per_tick = feed(&mut d, &ticks(75_000, 21, |_| router_slow()));
+        for (i, evs) in per_tick.iter().enumerate().take(20) {
+            assert!(
+                !router_change(evs, LayerState::Down, LayerState::Slow),
+                "Down->Slow too early on tick {}",
+                i + 1
+            );
+        }
+        assert!(router_change(
+            &per_tick[20],
+            LayerState::Down,
+            LayerState::Slow
+        ));
+        assert_eq!(state(&d, SampleKind::Router), LayerState::Slow);
+    }
+
+    #[test]
+    fn down_recovers_to_ok_after_24_clean_ticks() {
+        let mut d = Detector::new(Thresholds::default());
+        drive_router_down(&mut d);
+        let per_tick = feed(&mut d, &ticks(75_000, 24, |_| clean()));
+        for (i, evs) in per_tick.iter().enumerate().take(23) {
+            assert!(
+                !router_change(evs, LayerState::Slow, LayerState::Ok),
+                "Ok too early on clean tick {}",
+                i + 1
+            );
+            assert_eq!(closed(evs), 0, "closed too early on clean tick {}", i + 1);
+        }
+        // Down -> Slow happens along the way (tick 21), then Slow -> Ok on tick 24.
+        assert!(router_change(
+            &per_tick[23],
+            LayerState::Slow,
+            LayerState::Ok
+        ));
+        assert!(per_tick[23].contains(&DetectorEvent::IncidentClosed {
+            end_ms: 75_000 + 23 * STEP,
+            reason: CloseReason::Recovered
+        }));
+        assert_eq!(state(&d, SampleKind::Router), LayerState::Ok);
+    }
+
+    #[test]
+    fn slow_needs_clean_window_to_recover() {
+        // Invariant: streak >= 24 implies the window is Clean. The streak counts the last 24
+        // stored Obs all being Rtt <= threshold (Missing is neither stored nor counted), and
+        // the window holds the last 12 stored Obs, so no timeout or over-threshold value can
+        // be in it. A Slow window with streak >= 24 is therefore unreachable; this pins the
+        // exact recovery tick, with Missing interleaved, so neither rule recovers early.
+        let mut d = Detector::new(Thresholds::default());
+        feed(
+            &mut d,
+            &ticks(0, 12, |_| {
+                tick(
+                    Obs::Rtt(4.0),
+                    Obs::Rtt(12.0),
+                    Obs::Rtt(200.0),
+                    Obs::Rtt(12.0),
+                )
+            }),
+        );
+        assert_eq!(state(&d, SampleKind::Internet), LayerState::Slow);
+        let mut closes = 0;
+        for (i, t) in ticks(60_000, 47, |i| {
+            if i % 2 == 0 {
+                clean()
+            } else {
+                tick(Obs::Rtt(4.0), Obs::Rtt(12.0), Obs::Missing, Obs::Rtt(12.0))
+            }
+        })
+        .iter()
+        .enumerate()
+        {
+            let evs = d.observe(t);
+            closes += closed(&evs);
+            // clean ticks are even indices; the 24th clean tick is index 46
+            if i < 46 {
+                assert_eq!(
+                    state(&d, SampleKind::Internet),
+                    LayerState::Slow,
+                    "tick {i}"
+                );
+            }
+        }
+        assert_eq!(closes, 1);
+        assert_eq!(state(&d, SampleKind::Internet), LayerState::Ok);
     }
 
     #[test]
