@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/netscope-core"]
+members = ["crates/netscope-core", "spikes/m0"]
 
 [workspace.package]
 edition = "2021"
