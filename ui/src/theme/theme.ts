@@ -85,7 +85,7 @@ function notify(): void {
  * localStorage so the pre-paint script avoids a flash. The backend's settings
  * are the source of truth: pass `persist: false` when the choice came from them.
  */
-export function setThemeChoice(next: ThemeChoice, opts: { persist?: boolean } = {}): void {
+export async function setThemeChoice(next: ThemeChoice, opts: { persist?: boolean } = {}): Promise<boolean> {
   current = next;
   try {
     localStorage.setItem(CHOICE_KEY, next);
@@ -94,8 +94,14 @@ export function setThemeChoice(next: ThemeChoice, opts: { persist?: boolean } = 
   }
   applyTheme(resolveTheme(next, prefersDark()));
   notify();
-  if (opts.persist !== false) {
-    commands.setTheme(toBackendTheme(next)).catch((e) => console.warn('could not save theme', e));
+  if (opts.persist === false) return true;
+  // The theme stays applied for this session even if saving fails.
+  try {
+    await commands.setTheme(toBackendTheme(next));
+    return true;
+  } catch (e) {
+    console.warn('could not save theme', e);
+    return false;
   }
 }
 

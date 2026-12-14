@@ -64,3 +64,12 @@ test('turning Follow Windows off keeps the theme that was showing', async () => 
   expect(invoke).toHaveBeenCalledWith('set_theme', { theme: 'Paper' });
   expect(THEMES.length).toBe(6);
 });
+
+test('a failed theme save keeps the theme and says so', async () => {
+  mockInvoke('set_theme', new Error('disk full'));
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  render(<App initialPath="/settings" />);
+  await userEvent.click(await screen.findByRole('button', { name: /paper/i }));
+  expect(await screen.findByText(/Couldn’t save this theme/)).toBeInTheDocument();
+  expect(document.documentElement.dataset.theme).toBe('paper');
+});

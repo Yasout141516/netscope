@@ -89,3 +89,53 @@ test('sparkline breaks the line at nulls', () => {
   const { container } = render(<Sparkline values={[1, 2, null, 3]} color="var(--s1)" label="router" />);
   expect(container.querySelectorAll('polyline')).toHaveLength(2);
 });
+
+test('a real read failure shows an error line, not the waiting message', async () => {
+  mockInvoke('get_overview', new Error('database is locked'));
+  render(<App initialPath="/" />);
+  expect(await screen.findByText(/Couldn’t read history/)).toBeInTheDocument();
+  expect(screen.queryByText('Waiting for the first reading…')).not.toBeInTheDocument();
+});
+
+test('the profile banner hides after Home is chosen', async () => {
+  let profile: 'Unknown' | 'Home' = 'Unknown';
+  mockInvoke('get_overview', () => overviewFixture({ profile }));
+  mockInvoke('set_network_profile', () => {
+    profile = 'Home';
+    return null;
+  });
+  render(<App initialPath="/" />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Home' }));
+  await vi.waitFor(() => expect(screen.queryByText('Is this your network?')).not.toBeInTheDocument());
+});
+
+test('profile buttons are disabled while saving', async () => {
+  let release: () => void = () => {};
+  mockInvoke('get_overview', overviewFixture({ profile: 'Unknown' }));
+  mockInvoke('set_network_profile', () => new Promise((r) => (release = () => r(null))));
+  render(<App initialPath="/" />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Home' }));
+  expect(screen.getByRole('button', { name: 'Home' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Not mine' })).toBeDisabled();
+  release();
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Home' })).toBeEnabled());
+});
+
+test('a failed profile save says so and keeps the banner', async () => {
+  mockInvoke('get_overview', overviewFixture({ profile: 'Unknown' }));
+  mockInvoke('set_network_profile', new Error('disk full'));
+  render(<App initialPath="/" />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Home' }));
+  expect(await screen.findByText(/Couldn’t save that/)).toBeInTheDocument();
+  expect(screen.getByText('Is this your network?')).toBeInTheDocument();
+});
+
+test('the activity log shows at most ten entries', async () => {
+  const mk = (id: number) => ({ id, start_ms: Date.now() - id * 3_600_000, end_ms: Date.now() - id * 3_600_000 + 60_000, worst: 'Dns' as const, peak_loss_pct: 3, peak_rtt_ms: null, notes: null });
+  const o = overviewFixture({ recent: Array.from({ length: 10 }, (_, i) => mk(i + 1)) });
+  o.open_incident = { ...mk(99), end_ms: null };
+  mockInvoke('get_overview', o);
+  render(<App initialPath="/" />);
+  await screen.findAllByRole('row');
+  expect(within(screen.getByRole('region', { name: 'Activity log' })).getAllByText(/dns\.loss/)).toHaveLength(10);
+});

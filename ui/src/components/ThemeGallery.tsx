@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { THEMES, setThemeChoice, useActiveTheme, useThemeChoice } from '../theme/theme';
 import styles from './ThemeGallery.module.css';
 
@@ -6,6 +7,10 @@ export function ThemeGallery() {
   const choice = useThemeChoice();
   const active = useActiveTheme();
   const follow = choice === 'follow-windows';
+  const [saveFailed, setSaveFailed] = useState(false);
+  const pick = (c: Parameters<typeof setThemeChoice>[0]) => {
+    void setThemeChoice(c).then((saved) => setSaveFailed(!saved));
+  };
   return (
     <section aria-labelledby="h-theme" className={styles.section}>
       <div className={styles.head}>
@@ -24,10 +29,15 @@ export function ThemeGallery() {
             role="switch"
             checked={follow}
             aria-label="Follow Windows light and dark mode"
-            onChange={() => setThemeChoice(follow ? active : 'follow-windows')}
+            onChange={() => pick(follow ? active : 'follow-windows')}
           />
         </label>
       </div>
+      {saveFailed && (
+        <p role="alert" className={styles.sub}>
+          Couldn’t save this theme, so it may reset next time NetScope starts.
+        </p>
+      )}
       <div className={styles.grid}>
         {THEMES.map((t) => (
           <button
@@ -36,7 +46,7 @@ export function ThemeGallery() {
             data-preview={t.id}
             aria-pressed={choice === t.id}
             className={choice === t.id ? `${styles.card} ${styles.on}` : styles.card}
-            onClick={() => setThemeChoice(t.id)}
+            onClick={() => pick(t.id)}
           >
             <span className={styles.preview} aria-hidden="true">
               <span className={styles.bar} />

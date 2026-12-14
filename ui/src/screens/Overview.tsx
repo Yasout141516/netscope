@@ -22,6 +22,7 @@ import {
 } from './overviewFormat';
 import styles from './Overview.module.css';
 
+const MAX_LOG = 10;
 const WAITING = ['Pc', 'Wifi', 'Router', 'Dns', 'Isp', 'Internet'] as const;
 
 export function Overview() {
@@ -34,7 +35,7 @@ export function Overview() {
   const data = overview.data;
   const rangeInfo = RANGES.find((r) => r.value === range)!;
 
-  const incidents = data ? [...(data.open_incident ? [data.open_incident] : []), ...data.recent] : [];
+  const incidents = data ? [...(data.open_incident ? [data.open_incident] : []), ...data.recent].slice(0, MAX_LOG) : [];
   const shown = incidents.find((i) => i.id === selectedId) ?? data?.open_incident ?? null;
   const now = overview.dataUpdatedAt || Date.now();
 
@@ -63,16 +64,26 @@ export function Overview() {
               <strong>Is this your network?</strong>
               <span>NetScope only runs its extra checks on networks you say are yours.</span>
               <span className={styles.askButtons}>
-                <Button variant="primary" onClick={() => setProfile.mutate({ networkId: data.network_id, profile: 'Home' })}>
+                <Button
+                  variant="primary"
+                  disabled={setProfile.isPending}
+                  onClick={() => setProfile.mutate({ networkId: data.network_id, profile: 'Home' })}
+                >
                   Home
                 </Button>
-                <Button onClick={() => setProfile.mutate({ networkId: data.network_id, profile: 'NotMine' })}>Not mine</Button>
+                <Button
+                  disabled={setProfile.isPending}
+                  onClick={() => setProfile.mutate({ networkId: data.network_id, profile: 'NotMine' })}
+                >
+                  Not mine
+                </Button>
               </span>
+              {setProfile.isError && <span role="alert">Couldn’t save that. Please try again.</span>}
             </div>
           </Banner>
         )}
 
-        <Status data={data ?? null} />
+        <Status data={data ?? null} failed={overview.isError} />
 
         <div className={styles.tableWrap}>
           <table className={styles.table}>
@@ -132,7 +143,8 @@ export function Overview() {
   );
 }
 
-function Status({ data }: { data: OverviewData | null }) {
+function Status({ data, failed }: { data: OverviewData | null; failed: boolean }) {
+  if (!data && failed) return <p className={styles.status}>Couldn’t read history. NetScope will try again on the next reading.</p>;
   if (!data) return <p className={styles.status}>Waiting for the first reading…</p>;
   const h = headline(data.layers, data.open_incident);
   return (
