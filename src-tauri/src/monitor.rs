@@ -144,3 +144,110 @@ pub fn start(
     };
     Ok(spawn_supervised(cfg, factory, events))
 }
+
+/// Debug-only: the `debug_panic_monitor` acceptance path (paused: restarting,
+/// then monitoring again within 2 s), driven through the real supervisor.
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use netscope_core::model::MonitorHealth;
+    use netscope_core::monitor::{
+        spawn_supervised, system_clock, IfaceSource, MonitorConfig, MonitorDeps,
+    };
+    use netscope_core::net::iface::{IfaceError, IfaceInfo};
+    use netscope_core::net::link::FakeLinkReader;
+    use netscope_core::probe::fake::FakeProber;
+    use netscope_core::probe::Prober;
+    use netscope_core::store::open_store;
+    use tokio::sync::mpsc;
+    use tokio::time::timeout;
+
+    use super::panic_probe::PanicOnFlag;
+
+    struct HomeIface;
+
+    impl IfaceSource for HomeIface {
+        fn current(&self) -> Result<IfaceInfo, IfaceError> {
+            Ok(IfaceInfo {
+                adapter: "Wi-Fi".into(),
+                is_wifi: true,
+                is_vpn: false,
+                ipv4: Ipv4Addr::new(192, 168, 0, 245),
+                prefix_len: 24,
+                gateway: Some(Ipv4Addr::new(192, 168, 0, 1)),
+                gateway_mac: Some([0x28, 0x87, 0xBA, 0x4C, 0x10, 0xA2]),
+                dns_servers: vec![[192, 168, 0, 1].into()],
+                ssid: None,
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn panic_flag_pauses_then_resumes_within_two_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = open_store(&dir.path().join("netscope.db"), 0).unwrap();
+        let store = Arc::new(store);
+        let flag = Arc::new(AtomicBool::new(false));
+        let prober: Arc<dyn Prober> = Arc::new(PanicOnFlag {
+            inner: Arc::new(FakeProber::new()),
+            flag: Arc::clone(&flag),
+        });
+        let link = Arc::new(FakeLinkReader::new());
+        let cfg = MonitorConfig {
+            tick: Duration::from_millis(100),
+            ..MonitorConfig::default()
+        };
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        // Keep the event channel drained so the monitor never blocks on it.
+        tokio::spawn(async move { while ev_rx.recv().await.is_some() {} });
+
+        let handle = spawn_supervised(
+            cfg,
+            move || MonitorDeps {
+                prober: Arc::clone(&prober),
+                link: link.clone(),
+                iface: Arc::new(HomeIface),
+                store: Arc::clone(&store),
+                // No network-change notifications in this test.
+                net_changes: mpsc::channel(1).1,
+                clock: system_clock(),
+            },
+            ev_tx,
+        );
+        let mut health = handle.health();
+        timeout(
+            Duration::from_secs(2),
+            health.wait_for(|h| *h == MonitorHealth::Running),
+        )
+        .await
+        .expect("monitor runs")
+        .unwrap();
+        // Let at least one real tick complete so the panic hits a running monitor.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        flag.store(true, Ordering::SeqCst);
+        timeout(
+            Duration::from_secs(2),
+            health.wait_for(|h| matches!(h, MonitorHealth::Paused { .. })),
+        )
+        .await
+        .expect("health goes to Paused after the panic")
+        .unwrap();
+        timeout(
+            Duration::from_secs(2),
+            health.wait_for(|h| *h == MonitorHealth::Running),
+        )
+        .await
+        .expect("health returns to Running within 2 s")
+        .unwrap();
+        assert!(
+            !flag.load(Ordering::SeqCst),
+            "the flag is consumed by the panic"
+        );
+        handle.shutdown().await;
+    }
+}
