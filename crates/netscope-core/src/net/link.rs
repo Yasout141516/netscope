@@ -72,6 +72,7 @@ mod win {
     use std::ffi::c_void;
     use std::net::Ipv4Addr;
 
+    use windows::core::GUID;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetIfEntry2, MIB_IF_ROW2};
     use windows::Win32::NetworkManagement::WiFi::{
@@ -162,17 +163,19 @@ mod win {
             }
             // SAFETY: on success `list` points to a WLAN_INTERFACE_INFO_LIST
             // whose `dwNumberOfItems` entries follow inline; it lives until
-            // `list_mem` drops, and the guid is copied out before then.
-            let guid = unsafe {
+            // `list_mem` drops, and the guids are copied out before then.
+            let connected: Vec<GUID> = unsafe {
                 let n = (*list).dwNumberOfItems as usize;
                 let infos = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), n);
                 infos
                     .iter()
-                    .find(|i| i.isState == wlan_interface_state_connected)
+                    .filter(|i| i.isState == wlan_interface_state_connected)
                     .map(|i| i.InterfaceGuid)
+                    .collect()
             };
             drop(list_mem);
-            let guid = guid.ok_or(WifiUnavailable::NoAdapter)?;
+            let default = default_route_row().map(|r| r.InterfaceGuid);
+            let guid = pick_wlan(&connected, default).ok_or(WifiUnavailable::NoAdapter)?;
 
             // RSSI works with Location off; if it fails too, report LocationOff.
             let rssi_dbm = query(&h, &guid, wlan_intf_opcode_rssi)
@@ -210,21 +213,35 @@ mod win {
         }
 
         fn bytes_total(&self) -> Option<u64> {
-            let dest = u32::from_ne_bytes(Ipv4Addr::new(1, 1, 1, 1).octets());
-            let mut index = 0u32;
-            // SAFETY: `index` is a live out-pointer.
-            if unsafe { GetBestInterface(dest, &mut index) } != 0 {
-                return None;
-            }
-            // SAFETY: MIB_IF_ROW2 is plain data; all-zero is a valid value.
-            let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
-            row.InterfaceIndex = index;
-            // SAFETY: `row` is a live, correctly sized MIB_IF_ROW2 with the index set.
-            if unsafe { GetIfEntry2(&mut row) }.0 != 0 {
-                return None;
-            }
+            let row = default_route_row()?;
             row.InOctets.checked_add(row.OutOctets)
         }
+    }
+
+    /// The interface row of the adapter that carries the default route.
+    fn default_route_row() -> Option<MIB_IF_ROW2> {
+        let dest = u32::from_ne_bytes(Ipv4Addr::new(1, 1, 1, 1).octets());
+        let mut index = 0u32;
+        // SAFETY: `index` is a live out-pointer.
+        if unsafe { GetBestInterface(dest, &mut index) } != 0 {
+            return None;
+        }
+        // SAFETY: MIB_IF_ROW2 is plain data; all-zero is a valid value.
+        let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
+        row.InterfaceIndex = index;
+        // SAFETY: `row` is a live, correctly sized MIB_IF_ROW2 with the index set.
+        if unsafe { GetIfEntry2(&mut row) }.0 != 0 {
+            return None;
+        }
+        Some(row)
+    }
+
+    /// With several connected WLAN interfaces, the one on the default route;
+    /// otherwise the first connected one.
+    pub(super) fn pick_wlan(connected: &[GUID], default: Option<GUID>) -> Option<GUID> {
+        default
+            .filter(|d| connected.contains(d))
+            .or_else(|| connected.first().copied())
     }
 }
 
@@ -256,6 +273,17 @@ mod tests {
         *f.bytes.lock().unwrap() = Some(42);
         assert_eq!(f.wifi().unwrap().rssi_dbm, -60);
         assert_eq!(f.bytes_total(), Some(42));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wlan_on_the_default_route_wins() {
+        use windows::core::GUID;
+        let (a, b, c) = (GUID::from_u128(1), GUID::from_u128(2), GUID::from_u128(3));
+        assert_eq!(win::pick_wlan(&[a, b], Some(b)), Some(b));
+        assert_eq!(win::pick_wlan(&[a, b], Some(c)), Some(a));
+        assert_eq!(win::pick_wlan(&[a, b], None), Some(a));
+        assert_eq!(win::pick_wlan(&[], Some(c)), None);
     }
 
     #[cfg(windows)]

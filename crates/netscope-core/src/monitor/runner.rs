@@ -158,10 +158,10 @@ impl Monitor {
         }
     }
 
-    fn enter_no_network(&mut self) {
+    fn enter_no_network(&mut self, why: &'static str) {
         if !self.no_network {
             self.no_network = true;
-            tracing::warn!("no usable network; monitor keeps waiting");
+            tracing::warn!(why, "no usable network; monitor keeps waiting");
             self.emit(MonitorEvent::NoNetwork);
         }
         if let Some(ctx) = &mut self.ctx {
@@ -176,21 +176,33 @@ impl Monitor {
         let read = self.cfg.probe_exec.run(move || iface.current());
         let info = match tokio::time::timeout(outer_limit(&self.cfg), read).await {
             Ok(Some(Ok(i))) if i.gateway.is_some() => i,
+            Ok(Some(Ok(_))) => return self.enter_no_network("no gateway"),
             Ok(Some(Err(e))) => {
                 tracing::debug!(error = %e, "interface read failed");
-                return self.enter_no_network();
+                return self.enter_no_network("interface read failed");
             }
-            Err(_) => {
-                tracing::warn!("interface read timed out; treating as no network");
-                return self.enter_no_network();
+            // Timed out (or cancelled): no answer is not "no network". Keep
+            // the known network and its probes; only a read that finds no
+            // gateway ends it.
+            _ if self.ctx.is_some() && !self.no_network => {
+                tracing::warn!("interface read timed out; keeping the current network");
+                return;
             }
-            _ => return self.enter_no_network(),
+            _ => {
+                tracing::warn!("interface read timed out with no known network");
+                return self.enter_no_network("interface read timed out");
+            }
         };
-        self.no_network = false;
+        let was_no_network = std::mem::replace(&mut self.no_network, false);
         let changed = match &mut self.ctx {
             Some(ctx) if !ctx.differs(&info) => {
                 ctx.dns_servers = info.dns_servers.clone();
                 self.last_info = Some(info);
+                if was_no_network {
+                    // Back on the same network: the UI was told "no network".
+                    let ev = self.network_event();
+                    self.emit(ev);
+                }
                 return;
             }
             Some(_) => true,
@@ -228,21 +240,33 @@ impl Monitor {
         }
     }
 
+    /// The `NetworkChanged` event for the current network.
+    fn network_event(&self) -> MonitorEvent {
+        match &self.ctx {
+            Some(ctx) => MonitorEvent::NetworkChanged {
+                network_id: Some(ctx.network_id.clone()),
+                label: ctx.label.clone(),
+                vpn: ctx.vpn,
+            },
+            None => MonitorEvent::NoNetwork,
+        }
+    }
+
     async fn start_network(&mut self, mut info: IfaceInfo, now: i64) {
         if info.ssid.is_none() {
             info.ssid = self.latch_ssid(&info).await;
         }
         self.generation += 1;
         let Some(ctx) = NetCtx::from_iface(&info, now, self.generation) else {
-            return self.enter_no_network();
+            // Without the gateway MAC there is no network id yet. Probe
+            // nothing until the next read finds it (usually the next tick).
+            self.ctx = None;
+            return self.enter_no_network("waiting for the router's identity");
         };
         tracing::info!(network = %ctx.network_id, label = %ctx.label, "network (re)started");
-        self.emit(MonitorEvent::NetworkChanged {
-            network_id: Some(ctx.network_id.clone()),
-            label: ctx.label.clone(),
-            vpn: ctx.vpn,
-        });
         self.ctx = Some(ctx);
+        let ev = self.network_event();
+        self.emit(ev);
         self.last_info = Some(info);
         self.launch_discovery();
     }
@@ -1080,7 +1104,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hung_iface_read_times_out_and_heartbeat_keeps_advancing() {
+    async fn hung_iface_read_keeps_the_current_network_and_keeps_probing() {
+        // Every interface read after the first hangs past the outer limit.
+        // A timed-out read is not "no network": the known network stays and
+        // its probes keep running.
         let fx = Fixture::new();
         let (ev_tx, mut ev_rx) = mpsc::channel(256);
         let fx2 = fx.clone();
@@ -1096,19 +1123,204 @@ mod tests {
             },
             ev_tx,
         );
+        let count = || -> i64 {
+            fx.db()
+                .query_row(
+                    "SELECT COUNT(*) FROM samples WHERE kind='router'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
         sleep(Duration::from_millis(300)).await;
         let hb1 = handle.last_heartbeat_ms();
+        // Real time under load: poll with a bounded wait.
         for _ in 0..100 {
-            if handle.last_heartbeat_ms() > hb1 {
+            if handle.last_heartbeat_ms() > hb1 && count() >= 3 {
                 break;
             }
             sleep(Duration::from_millis(100)).await;
         }
         assert!(handle.last_heartbeat_ms() > hb1, "heartbeat advanced");
         handle.shutdown().await;
-        assert!(drain(&mut ev_rx)
+        assert!(count() >= 3, "router samples keep flowing: {}", count());
+        let evs = drain(&mut ev_rx);
+        assert!(!evs.iter().any(|e| matches!(e, MonitorEvent::NoNetwork)));
+        let changes = evs
             .iter()
-            .any(|e| matches!(e, MonitorEvent::NoNetwork)));
+            .filter(|e| matches!(e, MonitorEvent::NetworkChanged { .. }))
+            .count();
+        assert_eq!(changes, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unreadable_gateway_mac_mid_outage_keeps_the_same_network() {
+        let fx = Fixture::new();
+        let a = home_iface();
+        let id_a = network_id(a.gateway_mac.unwrap(), &a.adapter);
+        let mut no_mac = home_iface();
+        no_mac.gateway_mac = None;
+        let iface = FakeIface::new(a);
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (nc_tx, nc_rx) = mpsc::channel(1);
+        let nc_rx = Mutex::new(Some(nc_rx));
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let rx = nc_rx.lock().unwrap().take().unwrap();
+                fx2.deps_with(dns_down_prober(), iface2.clone(), ok_link(), rx)
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await; // incident open on A
+        iface.set(no_mac);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(10)).await; // ticks at 15 and 20 without a MAC
+        let c = fx.db();
+        let open: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM incidents WHERE network_id=?1 AND end_ms IS NULL",
+                [&id_a],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open, 1, "the incident stays open on the same network");
+        let ids: Vec<String> = c
+            .prepare("SELECT DISTINCT network_id FROM samples")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(ids, vec![id_a.clone()]);
+        let last: i64 = c
+            .query_row("SELECT MAX(ts_ms) FROM samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(last, BASE_MS + 20_000, "probing went on");
+        handle.shutdown().await;
+        let changes = drain(&mut ev_rx)
+            .iter()
+            .filter(|e| matches!(e, MonitorEvent::NetworkChanged { .. }))
+            .count();
+        assert_eq!(changes, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_network_waits_for_the_gateway_mac_before_it_gets_an_id() {
+        let fx = Fixture::new();
+        let mut no_mac = home_iface();
+        no_mac.gateway_mac = None;
+        let iface = FakeIface::new(no_mac);
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(healthy_prober(), iface2.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(7)).await; // ticks 0 and 5 without a MAC
+        let c = fx.db();
+        let (samples, nets): (i64, i64) = c
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM samples), (SELECT COUNT(*) FROM networks)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((samples, nets), (0, 0), "nothing under a made-up id");
+        assert!(!drain(&mut ev_rx)
+            .iter()
+            .any(|e| matches!(e, MonitorEvent::NetworkChanged { .. })));
+
+        let a = home_iface();
+        let id_a = network_id(a.gateway_mac.unwrap(), &a.adapter);
+        iface.set(a);
+        sleep(Duration::from_secs(5)).await; // tick at 10 reads the MAC
+        let ids: Vec<String> = fx
+            .db()
+            .prepare("SELECT network_id FROM networks")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(ids, vec![id_a.clone()]);
+        handle.shutdown().await;
+        assert!(drain(&mut ev_rx).iter().any(|e| matches!(
+            e,
+            MonitorEvent::NetworkChanged { network_id: Some(id), .. } if *id == id_a
+        )));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnecting_to_the_same_network_announces_it_again() {
+        let fx = Fixture::new();
+        let a = home_iface();
+        let id_a = network_id(a.gateway_mac.unwrap(), &a.adapter);
+        let mut none = home_iface();
+        none.gateway = None;
+        none.gateway_mac = None;
+        let iface = FakeIface::new(a.clone());
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (nc_tx, nc_rx) = mpsc::channel(1);
+        let nc_rx = Mutex::new(Some(nc_rx));
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let rx = nc_rx.lock().unwrap().take().unwrap();
+                fx2.deps_with(healthy_prober(), iface2.clone(), ok_link(), rx)
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(2)).await;
+        iface.set(none);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(5)).await;
+        iface.set(a);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(1)).await;
+        handle.shutdown().await;
+        let seq: Vec<Option<String>> = drain(&mut ev_rx)
+            .into_iter()
+            .filter_map(|e| match e {
+                MonitorEvent::NetworkChanged { network_id, .. } => Some(network_id),
+                MonitorEvent::NoNetwork => Some(None),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seq, vec![Some(id_a.clone()), None, Some(id_a)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wired_network_records_no_wifi_signal() {
+        // Docked on Ethernet with Wi-Fi still associated: the Wi-Fi reading
+        // belongs to another adapter, so none is recorded.
+        let fx = Fixture::new();
+        let mut wired = home_iface();
+        wired.adapter = "Ethernet".into();
+        wired.is_wifi = false;
+        let iface = FakeIface::new(wired);
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(healthy_prober(), iface.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await;
+        let c = fx.db();
+        let (wifi, routers): (i64, i64) = c
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM samples WHERE kind='wifi_rssi'), \
+                 (SELECT COUNT(*) FROM samples WHERE kind='router')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((wifi, routers), (0, 3));
+        handle.shutdown().await;
     }
 
     #[tokio::test]

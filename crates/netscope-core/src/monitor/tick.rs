@@ -53,6 +53,8 @@ pub struct NetCtx {
     pub network_id: NetworkId,
     pub label: String,
     pub vpn: bool,
+    /// The default-route adapter is Wi-Fi; only then is the Wi-Fi link read.
+    pub is_wifi: bool,
     pub adapter: String,
     pub gateway: Ipv4Addr,
     pub gateway_mac: Option<[u8; 6]>,
@@ -71,21 +73,21 @@ pub struct NetCtx {
 }
 
 impl NetCtx {
-    /// `None` when the interface has no gateway.
+    /// `None` when the interface has no gateway, or the gateway's MAC is not
+    /// known yet: a network id is never derived from a missing MAC.
     pub fn from_iface(info: &IfaceInfo, now_ms: i64, generation: u64) -> Option<NetCtx> {
         let gateway = info.gateway?;
-        let id = network_id(
-            info.gateway_mac.unwrap_or([0; 6]),
-            info.ssid.as_deref().unwrap_or(&info.adapter),
-        );
+        let mac = known_mac(info.gateway_mac)?;
+        let id = network_id(mac, info.ssid.as_deref().unwrap_or(&info.adapter));
         let label = network_label(info.ssid.as_deref(), &id);
         Some(NetCtx {
             network_id: id,
             label,
             vpn: info.is_vpn,
+            is_wifi: info.is_wifi,
             adapter: info.adapter.clone(),
             gateway,
-            gateway_mac: info.gateway_mac,
+            gateway_mac: Some(mac),
             isp_hop: None,
             dns_servers: info.dns_servers.clone(),
             router_mode: RouterMode::Icmp,
@@ -99,12 +101,21 @@ impl NetCtx {
         })
     }
 
-    /// True when the gateway MAC, the gateway IP or the adapter changed.
+    /// True when the gateway IP or the adapter changed, or the gateway MAC
+    /// changed to a different known MAC. An unreadable MAC is not a change:
+    /// the read fails exactly when the router is failing.
     pub fn differs(&self, info: &IfaceInfo) -> bool {
-        info.gateway != Some(self.gateway)
-            || info.gateway_mac != self.gateway_mac
-            || info.adapter != self.adapter
+        let mac_changed = matches!(
+            (known_mac(info.gateway_mac), self.gateway_mac),
+            (Some(new), Some(old)) if new != old
+        );
+        info.gateway != Some(self.gateway) || info.adapter != self.adapter || mac_changed
     }
+}
+
+/// A MAC that identifies something: not missing and not all zeros.
+fn known_mac(mac: Option<[u8; 6]>) -> Option<[u8; 6]> {
+    mac.filter(|m| *m != [0; 6])
 }
 
 impl ProbeExec {
@@ -356,8 +367,14 @@ pub async fn run_tick(
         name,
     );
     let link = Arc::clone(&probes.link);
+    // On a wired network a connected Wi-Fi adapter is not on the path.
+    let read_wifi = ctx.is_wifi;
     let link_read = async {
-        tokio::time::timeout(limit, exec.run(move || (link.wifi(), link.bytes_total())))
+        let read = move || {
+            let wifi = read_wifi.then(|| link.wifi().ok()).flatten();
+            (wifi, link.bytes_total())
+        };
+        tokio::time::timeout(limit, exec.run(read))
             .await
             .unwrap_or_else(|_| {
                 tracing::warn!("link read timed out");
@@ -437,10 +454,7 @@ pub async fn run_tick(
     }
 
     let dns_obs = best(&dns_obs);
-    let (wifi, bytes) = match link_res {
-        Some((w, b)) => (w.ok(), b),
-        None => (None, None),
-    };
+    let (wifi, bytes) = link_res.unwrap_or((None, None));
     let wifi_rssi = wifi.map(|w| w.rssi_dbm);
 
     let id = ctx.network_id.clone();
@@ -520,5 +534,28 @@ mod tests {
         let mut i = IfaceInfo::test_default();
         i.gateway = Some(Ipv4Addr::new(10, 0, 0, 1));
         assert!(c.differs(&i));
+    }
+
+    #[test]
+    fn unreadable_gateway_mac_is_not_a_network_change() {
+        // The MAC read fails exactly when the router is failing; only a
+        // different known MAC means a different network.
+        let c = ctx();
+        let mut i = IfaceInfo::test_default();
+        i.gateway_mac = None;
+        assert!(!c.differs(&i));
+        i.gateway_mac = Some([0; 6]);
+        assert!(!c.differs(&i));
+        i.adapter = "Ethernet".into();
+        assert!(c.differs(&i), "a different adapter still counts");
+    }
+
+    #[test]
+    fn no_net_ctx_without_a_known_gateway_mac() {
+        let mut i = IfaceInfo::test_default();
+        i.gateway_mac = None;
+        assert!(NetCtx::from_iface(&i, 0, 1).is_none());
+        i.gateway_mac = Some([0; 6]);
+        assert!(NetCtx::from_iface(&i, 0, 1).is_none());
     }
 }
