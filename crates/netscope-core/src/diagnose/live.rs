@@ -3,8 +3,8 @@
 //! it on `spawn_blocking`.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -215,15 +215,20 @@ pub fn run_now(
     peak_throughput_7d: Option<f64>,
     on_progress: &(dyn Fn(Progress) + Sync),
 ) -> (Verdict, Option<RouteTrace>) {
-    let done = AtomicU32::new(0);
+    // The count is bumped and reported under one lock, so the callback never
+    // sees `done` go backwards.
+    let done = Mutex::new(0u32);
     let step = |layer: Layer| {
-        let n = done.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut n = done.lock().unwrap_or_else(|e| e.into_inner());
+        *n += 1;
         on_progress(Progress {
-            done: n,
+            done: *n,
             total: TOTAL_STEPS,
             step: layer,
         });
     };
+    // A missing or non-positive peak says nothing about "heavy" traffic.
+    let peak_throughput_7d = peak_throughput_7d.filter(|p| p.is_finite() && *p > 0.0);
     let prober: &dyn Prober = deps.prober.as_ref();
     let link: &dyn LinkReader = deps.link.as_ref();
     let thresholds = cfg.thresholds;
@@ -326,7 +331,7 @@ pub fn run_now(
 
         let a0 = join(a0);
         let a1 = join(a1);
-        let internet = best_of(&a0, &a1);
+        let internet = internet_fallback(cfg, prober, best_of(&a0, &a1));
         let router = match (gateway, join(router_icmp)) {
             (Some(g), Some(icmp)) => {
                 let answered = internet.iter().any(Option::is_some);
@@ -341,7 +346,7 @@ pub fn run_now(
             router,
             dns: join(dns),
             isp,
-            internet: internet_fallback(cfg, prober, internet),
+            internet,
             trace,
             isp_hop_known,
         }
@@ -410,6 +415,7 @@ mod tests {
     use crate::probe::ProbeResult;
     use std::net::IpAddr;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Mutex;
     use std::time::Instant;
 
     fn ip(s: &str) -> IpAddr {
@@ -701,5 +707,82 @@ mod tests {
         let took = start.elapsed();
         assert!(took < Duration::from_millis(1200), "took {took:?}");
         assert_eq!(v.culprit, Culprit::None, "{v:?}");
+    }
+
+    #[test]
+    fn icmp_blocked_everywhere_but_tcp_works_is_not_the_routers_fault() {
+        let p = healthy()
+            .script(
+                ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                vec![ProbeResult::Timeout],
+            )
+            .script(
+                ProbeKey::Icmp(ip("1.1.1.1"), 64),
+                vec![ProbeResult::Timeout],
+            )
+            .script(
+                ProbeKey::Icmp(ip("8.8.8.8"), 64),
+                vec![ProbeResult::Timeout],
+            )
+            .script(
+                ProbeKey::Icmp(ip("203.0.113.9"), 64),
+                vec![ProbeResult::Timeout],
+            )
+            .script(
+                ProbeKey::Tcp("192.168.0.1:80".parse().unwrap()),
+                vec![reply(3.0, "192.168.0.1")],
+            )
+            .script(
+                ProbeKey::Tcp("1.1.1.1:443".parse().unwrap()),
+                vec![reply(15.0, "1.1.1.1")],
+            );
+        let d = deps(p, Ok(home(true)), wifi_link(), Some(trace_with_provider()));
+        let (v, _, _) = run(&cfg(), &d);
+        assert_eq!(j(&v, Layer::Router), Judgement::Good, "{v:?}");
+        assert_eq!(j(&v, Layer::Internet), Judgement::Good, "{v:?}");
+        assert_ne!(v.culprit, Culprit::Router, "{v:?}");
+    }
+
+    #[test]
+    fn progress_done_counts_up_in_order() {
+        let d = deps(
+            healthy(),
+            Ok(home(true)),
+            wifi_link(),
+            Some(trace_with_provider()),
+        );
+        let seen = Mutex::new(Vec::new());
+        run_now(&cfg(), &d, None, &|p: Progress| {
+            seen.lock().unwrap().push(p.done)
+        });
+        assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_missing_or_zero_peak_is_not_heavy_traffic() {
+        for peak in [None, Some(0.0), Some(-5.0)] {
+            // Router down, everything else fine: heavy traffic would soften
+            // the verdict to Low confidence.
+            let p = healthy().script(
+                ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                vec![ProbeResult::Timeout],
+            );
+            let link = wifi_link();
+            let d = deps(p, Ok(home(true)), link.clone(), Some(trace_with_provider()));
+            // Counter moves between the two reads.
+            let bump = std::thread::spawn({
+                let link = link.clone();
+                move || {
+                    for i in 0..200u64 {
+                        *link.bytes.lock().unwrap() = Some(1000 + i * 1_000_000);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            });
+            let (v, _) = run_now(&cfg(), &d, peak, &|_| {});
+            bump.join().unwrap();
+            assert_eq!(v.culprit, Culprit::Router, "{peak:?}: {v:?}");
+            assert_eq!(v.confidence, Confidence::High, "{peak:?}: {v:?}");
+        }
     }
 }
