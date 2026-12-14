@@ -204,7 +204,12 @@ pub fn confident_detail(e: &LayerEvidence, culprit: Culprit) -> String {
             )
         }
         Culprit::Router => format!(
-            "Your Wi-Fi was fine, but your router answered with a 95th-percentile reply of {} and {}.",
+            "{} but your router answered with a 95th-percentile reply of {} and {}.",
+            if e.facts(Layer::Wifi).judgement == Judgement::NotUsed {
+                "This PC is wired, so Wi-Fi isn't involved,"
+            } else {
+                "Your Wi-Fi was fine,"
+            },
             ms(router),
             loss(router)
         ),
@@ -247,22 +252,33 @@ pub fn confident_detail(e: &LayerEvidence, culprit: Culprit) -> String {
     }
 }
 
-pub fn low_detail(culprit: Culprit, vpn: bool, heavy: bool, too_few: bool) -> String {
-    let mut s = format!(
-        "The first layer that looked wrong was {}, but the evidence is mixed.",
-        culprit_name(culprit)
-    );
+pub fn layer_name(layer: Layer) -> &'static str {
+    match layer {
+        Layer::Pc => "this PC",
+        Layer::Wifi => "your Wi-Fi",
+        Layer::Router => "your router",
+        Layer::Dns => "DNS",
+        Layer::Isp => "your provider",
+        Layer::Internet => "the internet",
+    }
+}
+
+/// `first_wrong` is the name of the first layer that looked wrong, if any.
+pub fn low_detail(first_wrong: Option<&str>, vpn: bool, heavy: bool, too_few: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(name) = first_wrong {
+        parts.push(format!(
+            "The first layer that looked wrong was {name}, but the evidence is mixed."
+        ));
+    }
     if vpn {
-        s.push(' ');
-        s.push_str(VPN_NOTE);
+        parts.push(VPN_NOTE.to_string());
     }
     if heavy {
-        s.push(' ');
-        s.push_str(HEAVY_TRAFFIC);
+        parts.push(HEAVY_TRAFFIC.to_string());
     }
     if too_few {
-        s.push(' ');
-        s.push_str(TOO_FEW);
+        parts.push(TOO_FEW.to_string());
     }
-    s
+    parts.join(" ")
 }

@@ -117,11 +117,27 @@ pub fn verdict(e: &LayerEvidence, mode: Mode) -> Verdict {
         low = too_few || !carried || e.vpn || e.heavy_own_traffic;
     }
 
+    // No culprit is only an all-clear when every layer was actually good.
+    let mut first_wrong = (culprit != Culprit::None).then(|| copy::culprit_name(culprit));
+    if culprit == Culprit::None {
+        for &l in &LAYER_ORDER {
+            let j = e.facts(l).judgement;
+            let normal_hop = l == Layer::Isp && hop_normal;
+            if wrong(j) && !normal_hop {
+                low = true;
+                first_wrong.get_or_insert(copy::layer_name(l));
+            } else if j == Judgement::NoData {
+                low = true;
+                too_few = true;
+            }
+        }
+    }
+
     let dns_slow_only = culprit == Culprit::Dns && b.judgement == Judgement::Slow;
     let (headline, detail) = if low {
         (
             copy::NOT_SURE.to_string(),
-            copy::low_detail(culprit, e.vpn, e.heavy_own_traffic, too_few),
+            copy::low_detail(first_wrong, e.vpn, e.heavy_own_traffic, too_few),
         )
     } else {
         (
@@ -220,6 +236,7 @@ mod tests {
     fn earlier_bad_layer_takes_the_blame() {
         let v = now(&[(Layer::Wifi, Bad), (Layer::Router, Bad)]);
         assert_eq!(v.culprit, Culprit::Wifi);
+        assert_eq!(v.confidence, Confidence::High);
     }
 
     #[test]
@@ -227,6 +244,7 @@ mod tests {
         let v = now(&[(Layer::Dns, Bad)]);
         assert_eq!(v.culprit, Culprit::Dns);
         assert_eq!(v.headline, "It's DNS. Your DNS server isn't answering.");
+        assert_eq!(v.confidence, Confidence::High);
     }
 
     #[test]
@@ -238,6 +256,7 @@ mod tests {
             (Layer::Router, Good),
         ]);
         assert_eq!(v.culprit, Culprit::Provider);
+        assert_eq!(v.confidence, Confidence::High);
     }
 
     #[test]
@@ -251,6 +270,7 @@ mod tests {
     fn internet_bad_with_clean_hop_is_beyond_the_provider() {
         let v = now(&[(Layer::Isp, Good), (Layer::Internet, Bad)]);
         assert_eq!(v.culprit, Culprit::BeyondProvider);
+        assert_eq!(v.confidence, Confidence::High);
     }
 
     #[test]
@@ -270,6 +290,7 @@ mod tests {
         e.isp_hop_known = false;
         let v = verdict(&e, Mode::Now);
         assert_eq!(v.culprit, Culprit::BeyondRouter);
+        assert_eq!(v.confidence, Confidence::High);
     }
 
     #[test]
@@ -360,5 +381,44 @@ mod tests {
             v.layers[layer_index(Layer::Wifi)].measured,
             "Not used (wired)"
         );
+    }
+
+    fn assert_not_sure_none(v: &Verdict) {
+        assert_eq!(v.culprit, Culprit::None);
+        assert_eq!(v.confidence, Confidence::Low);
+        assert!(v.headline.starts_with("Not sure yet"));
+        assert_eq!(v.badge, "● Not sure");
+    }
+
+    #[test]
+    fn dns_bad_with_internet_no_data_is_not_an_all_clear() {
+        let v = now(&[(Layer::Dns, Bad), (Layer::Internet, NoData)]);
+        assert_not_sure_none(&v);
+        assert!(v
+            .detail
+            .starts_with("The first layer that looked wrong was DNS, but the evidence is mixed."));
+    }
+
+    #[test]
+    fn router_no_data_with_rest_good_is_not_an_all_clear() {
+        let v = now(&[(Layer::Router, NoData)]);
+        assert_not_sure_none(&v);
+        assert_eq!(v.detail, "There were too few readings to be sure.");
+    }
+
+    #[test]
+    fn isp_bad_with_internet_no_data_is_not_an_all_clear() {
+        let v = now(&[(Layer::Isp, Bad), (Layer::Internet, NoData)]);
+        assert_not_sure_none(&v);
+        assert!(v.detail.starts_with(
+            "The first layer that looked wrong was your provider, but the evidence is mixed."
+        ));
+    }
+
+    #[test]
+    fn wired_router_detail_does_not_mention_wifi_being_fine() {
+        let v = now(&[(Layer::Wifi, NotUsed), (Layer::Router, Bad)]);
+        assert!(!v.detail.contains("Wi-Fi was fine"));
+        assert!(v.detail.contains("wired"));
     }
 }
