@@ -193,11 +193,12 @@ impl Monitor {
                 return self.enter_no_network("interface read timed out");
             }
         };
-        let was_no_network = std::mem::replace(&mut self.no_network, false);
+        let was_no_network = self.no_network;
         let changed = match &mut self.ctx {
             Some(ctx) if !ctx.differs(&info) => {
                 ctx.dns_servers = info.dns_servers.clone();
                 self.last_info = Some(info);
+                self.no_network = false;
                 if was_no_network {
                     // Back on the same network: the UI was told "no network".
                     let ev = self.network_event();
@@ -265,6 +266,7 @@ impl Monitor {
         };
         tracing::info!(network = %ctx.network_id, label = %ctx.label, "network (re)started");
         self.ctx = Some(ctx);
+        self.no_network = false;
         let ev = self.network_event();
         self.emit(ev);
         self.last_info = Some(info);
@@ -1229,9 +1231,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!((samples, nets), (0, 0), "nothing under a made-up id");
-        assert!(!drain(&mut ev_rx)
+        let waiting = drain(&mut ev_rx);
+        assert!(!waiting
             .iter()
             .any(|e| matches!(e, MonitorEvent::NetworkChanged { .. })));
+        let no_net = waiting
+            .iter()
+            .filter(|e| matches!(e, MonitorEvent::NoNetwork))
+            .count();
+        assert_eq!(no_net, 1, "said once while waiting, not every tick");
 
         let a = home_iface();
         let id_a = network_id(a.gateway_mac.unwrap(), &a.adapter);
@@ -1340,20 +1348,28 @@ mod tests {
             },
             ev_tx,
         );
+        let routers = || -> i64 {
+            fx.db()
+                .query_row(
+                    "SELECT COUNT(*) FROM samples WHERE kind='router'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
         sleep(Duration::from_millis(300)).await;
         let hb1 = handle.last_heartbeat_ms();
-        sleep(Duration::from_millis(1500)).await;
+        // Real time under load: poll with a bounded wait, not a fixed sleep.
+        for _ in 0..100 {
+            if handle.last_heartbeat_ms() > hb1 && routers() >= 3 {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
         assert!(handle.last_heartbeat_ms() > hb1, "heartbeat advanced");
         handle.shutdown().await;
-        let routers: i64 = fx
-            .db()
-            .query_row(
-                "SELECT COUNT(*) FROM samples WHERE kind='router'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(routers >= 3, "router samples keep flowing: {routers}");
+        let n = routers();
+        assert!(n >= 3, "router samples keep flowing: {n}");
     }
 
     #[tokio::test(start_paused = true)]

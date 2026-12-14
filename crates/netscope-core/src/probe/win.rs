@@ -146,11 +146,16 @@ fn dns_probe(server: IpAddr, name: &str, timeout: Duration) -> ProbeResult {
         Ok(s) => s,
         Err(e) => return io_error("bind", &e),
     };
-    if sock.set_read_timeout(Some(timeout)).is_err()
-        || sock.set_write_timeout(Some(timeout)).is_err()
-        || sock.connect((server, 53)).is_err()
-    {
-        return ProbeResult::Timeout;
+    // A socket that cannot even be set up (e.g. a link-local IPv6 resolver
+    // without a scope id) is a local error, not a server that went quiet.
+    if let Err(e) = sock.set_read_timeout(Some(timeout)) {
+        return io_error("set_read_timeout", &e);
+    }
+    if let Err(e) = sock.set_write_timeout(Some(timeout)) {
+        return io_error("set_write_timeout", &e);
+    }
+    if let Err(e) = sock.connect((server, 53)) {
+        return io_error("connect", &e);
     }
     let id = next_id();
     if sock.send(&build_query(id, name)).is_err() {
@@ -182,6 +187,16 @@ fn dns_probe(server: IpAddr, name: &str, timeout: Duration) -> ProbeResult {
     }
 }
 
+/// A refused connection (the host sent RST) proves the host is up and
+/// answering, so it counts as a reply with its RTT. Timed out or any other
+/// failure: no reply.
+fn tcp_result(outcome: Result<(), ErrorKind>, rtt_ms: f64, from: IpAddr) -> ProbeResult {
+    match outcome {
+        Ok(()) | Err(ErrorKind::ConnectionRefused) => ProbeResult::Reply { rtt_ms, from },
+        Err(_) => ProbeResult::Timeout,
+    }
+}
+
 fn io_error(call: &'static str, e: &std::io::Error) -> ProbeResult {
     ProbeResult::Error(WinApiError {
         call,
@@ -202,14 +217,10 @@ impl Prober for WinProber {
 
     fn tcp_connect(&self, addr: SocketAddr, timeout: Duration) -> ProbeResult {
         let started = Instant::now();
-        match TcpStream::connect_timeout(&addr, timeout.max(Duration::from_millis(1))) {
-            Ok(_) => ProbeResult::Reply {
-                rtt_ms: ms(started.elapsed()),
-                from: addr.ip(),
-            },
-            // Refused, timed out or any other failure: no reply.
-            Err(_) => ProbeResult::Timeout,
-        }
+        let outcome = TcpStream::connect_timeout(&addr, timeout.max(Duration::from_millis(1)))
+            .map(|_| ())
+            .map_err(|e| e.kind());
+        tcp_result(outcome, ms(started.elapsed()), addr.ip())
     }
 
     fn dns(&self, server: IpAddr, name: &str, timeout: Duration) -> ProbeResult {
@@ -220,6 +231,50 @@ impl Prober for WinProber {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_tcp_connect_is_a_reply() {
+        let ip: IpAddr = "192.168.0.1".parse().unwrap();
+        assert_eq!(
+            tcp_result(Err(ErrorKind::ConnectionRefused), 3.0, ip),
+            ProbeResult::Reply {
+                rtt_ms: 3.0,
+                from: ip
+            }
+        );
+        assert_eq!(
+            tcp_result(Ok(()), 2.0, ip),
+            ProbeResult::Reply {
+                rtt_ms: 2.0,
+                from: ip
+            }
+        );
+        assert_eq!(
+            tcp_result(Err(ErrorKind::TimedOut), 1000.0, ip),
+            ProbeResult::Timeout
+        );
+    }
+
+    #[test]
+    fn dns_socket_that_cannot_connect_is_an_error_not_a_timeout() {
+        // Windows refuses to connect a socket to the unspecified address;
+        // the probe must report that as a local error (Missing upstream).
+        let r = dns_probe(
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            "example.com",
+            Duration::from_millis(200),
+        );
+        assert!(
+            matches!(
+                r,
+                ProbeResult::Error(WinApiError {
+                    call: "connect",
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
+    }
 
     #[test]
     fn win_prober_is_send_sync() {

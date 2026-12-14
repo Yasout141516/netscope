@@ -458,25 +458,43 @@ impl Worker {
         let now = self.now_ms();
         self.buffer.prune(now);
         let mut queue = self.buffer.drain_entries();
+        let buffered = queue.len();
         if let Some(b) = new {
             queue.push((now, b));
         }
         let mut failure: Option<String> = None;
         let mut remaining = Vec::new();
-        let mut iter = queue.into_iter();
-        while let Some((at, batch)) = iter.next() {
+        // Oldest sample among the buffered batches that made it in now.
+        let mut late_from: Option<i64> = None;
+        let mut iter = queue.into_iter().enumerate();
+        while let Some((i, (at, batch))) = iter.next() {
             match self.write(&batch) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if i < buffered {
+                        let oldest = batch.samples.iter().map(|s| s.ts_ms).min();
+                        late_from = late_from.into_iter().chain(oldest).min();
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "store write failed; buffering");
                     failure = Some(e.to_string());
                     remaining.push((at, batch));
-                    remaining.extend(iter);
+                    remaining.extend(iter.map(|(_, entry)| entry));
                     break;
                 }
             }
         }
         self.buffer.restore(remaining, now);
+        // The schedule only re-rolls the last two minutes. Batches that waited
+        // out a longer outage carry minutes it has already passed: roll again
+        // from the oldest of them up to the current minute.
+        if let Some(oldest) = late_from {
+            let cur = now - now.rem_euclid(MINUTE_MS);
+            let from = oldest - oldest.rem_euclid(MINUTE_MS);
+            if from < cur {
+                self.log_rollup(from, cur);
+            }
+        }
         let new_health = match failure {
             Some(reason) => StoreHealth::Failing {
                 reason,
@@ -1042,6 +1060,40 @@ mod tests {
         w.set_clock(base + 30_000 + 3_600_000);
         w.flush();
         assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 4);
+    }
+
+    #[test]
+    fn batches_written_after_a_long_outage_get_their_minutes_rolled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let base = 1_700_000_040_000; // a whole minute
+        w.set_clock(base + 10_000);
+        w.flush();
+        // The minute's samples fail to write and wait in the retry buffer.
+        w.fail_next_n(1);
+        let mut b = WriteBatch::default();
+        for i in 0..4 {
+            b.samples.push(sample("n", base + i * 5000));
+        }
+        w.send(b);
+        w.flush();
+        // Five minutes on: the schedule re-rolls only the last two minutes,
+        // and the samples are still not in the database.
+        w.set_clock(base + 5 * 60_000 + 10_000);
+        w.flush();
+        // The next write drains the buffer: the old minute must get rolled.
+        w.send(batch("n2"));
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT n FROM rollup_1m WHERE network_id = 'n' AND minute_ms = ?1",
+                [base],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 4);
     }
 
     #[test]

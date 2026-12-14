@@ -125,8 +125,15 @@ mod win {
         }
     }
 
-    /// Queries one interface opcode; returns the owned buffer on success.
-    fn query(
+    /// True when a buffer of `size` bytes holds a whole `T`.
+    pub(super) fn fits<T>(size: u32) -> bool {
+        usize::try_from(size).is_ok_and(|s| s >= std::mem::size_of::<T>())
+    }
+
+    /// Queries one interface opcode whose data is a `T`; returns the owned
+    /// buffer only when the call succeeded and the buffer is big enough to
+    /// read a `T` from.
+    fn query<T>(
         h: &WlanHandle,
         guid: &windows::core::GUID,
         opcode: windows::Win32::NetworkManagement::WiFi::WLAN_INTF_OPCODE,
@@ -137,7 +144,7 @@ mod win {
         // the call. On success `data` is a WLAN allocation owned by WlanMem.
         let rc = unsafe { WlanQueryInterface(h.0, guid, opcode, None, &mut size, &mut data, None) };
         let mem = WlanMem(data);
-        (rc == 0 && !mem.0.is_null()).then_some(mem)
+        (rc == 0 && !mem.0.is_null() && fits::<T>(size)).then_some(mem)
     }
 
     impl LinkReader for WinLinkReader {
@@ -178,18 +185,22 @@ mod win {
             let guid = pick_wlan(&connected, default).ok_or(WifiUnavailable::NoAdapter)?;
 
             // RSSI works with Location off; if it fails too, report LocationOff.
-            let rssi_dbm = query(&h, &guid, wlan_intf_opcode_rssi)
+            let rssi_dbm = query::<i32>(&h, &guid, wlan_intf_opcode_rssi)
                 .map(|m| {
-                    // SAFETY: the rssi opcode returns a LONG (i32) buffer.
+                    // SAFETY: the rssi opcode returns a LONG (i32) buffer, and
+                    // `query` checked it holds at least one.
                     unsafe { *(m.0 as *const i32) }
                 })
                 .ok_or(WifiUnavailable::LocationOff)?;
 
             // Errors here (access denied with Location off) are not fatal.
-            let (ssid, link_mbps) = match query(&h, &guid, wlan_intf_opcode_current_connection) {
+            let conn =
+                query::<WLAN_CONNECTION_ATTRIBUTES>(&h, &guid, wlan_intf_opcode_current_connection);
+            let (ssid, link_mbps) = match conn {
                 Some(m) => {
                     // SAFETY: the current_connection opcode returns a
-                    // WLAN_CONNECTION_ATTRIBUTES, valid until `m` drops.
+                    // WLAN_CONNECTION_ATTRIBUTES, `query` checked the buffer
+                    // holds a whole one, and it is valid until `m` drops.
                     let a = unsafe {
                         &(*(m.0 as *const WLAN_CONNECTION_ATTRIBUTES)).wlanAssociationAttributes
                     };
@@ -273,6 +284,18 @@ mod tests {
         *f.bytes.lock().unwrap() = Some(42);
         assert_eq!(f.wifi().unwrap().rssi_dbm, -60);
         assert_eq!(f.bytes_total(), Some(42));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wlan_buffers_must_hold_the_whole_type() {
+        use windows::Win32::NetworkManagement::WiFi::WLAN_CONNECTION_ATTRIBUTES;
+        assert!(!win::fits::<i32>(0));
+        assert!(!win::fits::<i32>(3));
+        assert!(win::fits::<i32>(4));
+        let full = std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() as u32;
+        assert!(!win::fits::<WLAN_CONNECTION_ATTRIBUTES>(full - 1));
+        assert!(win::fits::<WLAN_CONNECTION_ATTRIBUTES>(full));
     }
 
     #[cfg(windows)]

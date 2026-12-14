@@ -21,6 +21,8 @@ const STORM_WINDOW_MS: i64 = 600_000;
 const STORM_COUNT: usize = 3;
 const WATCHDOG_EVERY: Duration = Duration::from_secs(5);
 const STALL_AFTER_MS: i64 = 15_000;
+/// A gap between watchdog checks above this means a sleep or a clock change.
+const CLOCK_JUMP_MS: i64 = 2 * WATCHDOG_EVERY.as_millis() as i64;
 
 pub struct SupervisorHandle {
     health: watch::Receiver<MonitorHealth>,
@@ -180,13 +182,25 @@ async fn watchdog(
 ) {
     let mut every = tokio::time::interval(WATCHDOG_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut last_check: Option<i64> = None;
     loop {
         tokio::select! {
             biased;
             _ = wait_shutdown(&mut shutdown) => return,
             _ = every.tick() => {}
         }
-        let age = clock().saturating_sub(heartbeat.load(Ordering::SeqCst));
+        let now = clock();
+        // Checks are WATCHDOG_EVERY apart. A bigger gap (or the clock going
+        // back) means the machine slept or the wall clock moved: the
+        // heartbeat is old only because no tick has run since. Skip this one
+        // check; a real stall is still caught by the next.
+        let jumped = last_check.is_some_and(|prev| now < prev || now - prev > CLOCK_JUMP_MS);
+        last_check = Some(now);
+        if jumped {
+            tracing::info!("wall clock jumped; skipping one heartbeat check");
+            continue;
+        }
+        let age = now.saturating_sub(heartbeat.load(Ordering::SeqCst));
         health.send_if_modified(|h| match h {
             MonitorHealth::Running if age > STALL_AFTER_MS => {
                 tracing::warn!(age_ms = age, "monitor heartbeat is stale");
@@ -207,6 +221,7 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::probe::fake::FakeProber;
+    use std::sync::atomic::AtomicI64;
     use std::sync::Mutex;
     use tokio::time::{sleep, Instant};
 
@@ -255,6 +270,56 @@ mod tests {
             }
         }
         assert_eq!(storms, vec![3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wall_clock_jump_after_sleep_is_not_a_stall() {
+        // Waking from sleep moves the wall clock hours ahead before the
+        // first post-wake tick has refreshed the heartbeat. That one check
+        // must not report "stalled".
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let offset = Arc::new(AtomicI64::new(0));
+        let base = Instant::now();
+        let off2 = Arc::clone(&offset);
+        let clock: Clock = Arc::new(move || {
+            BASE_MS + base.elapsed().as_millis() as i64 + off2.load(Ordering::SeqCst)
+        });
+        // Ticks at 0, 7, 14 s; watchdog checks at 0, 5, 10, 15 s. The jump at
+        // 8 s is first seen by the check at 10 s, before the tick at 14 s.
+        let cfg = MonitorConfig {
+            tick: Duration::from_secs(7),
+            ..test_cfg()
+        };
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            cfg,
+            move || {
+                let mut d = fx2.deps(healthy_prober(), iface.clone());
+                d.clock = Arc::clone(&clock);
+                d
+            },
+            ev_tx,
+        );
+        let seen: Arc<Mutex<Vec<MonitorHealth>>> = Arc::default();
+        let (mut rx, seen2) = (handle.health(), Arc::clone(&seen));
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let h = rx.borrow_and_update().clone();
+                seen2.lock().unwrap().push(h);
+            }
+        });
+        sleep(Duration::from_secs(8)).await;
+        offset.store(9 * 3_600_000, Ordering::SeqCst);
+        sleep(Duration::from_secs(20)).await;
+        assert!(
+            !seen.lock().unwrap().contains(&MonitorHealth::Stalled),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+        assert_eq!(*handle.health().borrow(), MonitorHealth::Running);
+        handle.shutdown().await;
     }
 
     #[tokio::test(start_paused = true)]
