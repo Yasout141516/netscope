@@ -159,6 +159,10 @@ pub struct PcFacts {
     pub wifi_adapter_present: bool,
 }
 
+/// `samples` and `rollups` must not both describe the same window: the
+/// evidence uses raw samples when any are given and falls back to roll-ups only
+/// when there are none. Callers pick one source for the whole window (see
+/// `store::diag_read`).
 pub struct EvidenceInput<'a> {
     pub samples: &'a [Sample],
     pub rollups: &'a [RollupRow],
@@ -249,7 +253,7 @@ pub fn evidence(input: &EvidenceInput) -> LayerEvidence {
             .reduce(f64::max)
     };
     let heavy_own_traffic = match (max_throughput, input.peak_throughput_7d) {
-        (Some(m), Some(peak)) => m > HEAVY_FRACTION * peak,
+        (Some(m), Some(peak)) if peak > 0.0 => m > HEAVY_FRACTION * peak,
         _ => false,
     };
 
@@ -452,5 +456,71 @@ mod tests {
         assert_eq!(ev.facts(Layer::Pc).judgement, Judgement::Bad);
         assert_eq!(ev.facts(Layer::Wifi).judgement, Judgement::NotUsed);
         assert_eq!(ev.facts(Layer::Router).judgement, Judgement::NoData);
+    }
+
+    #[test]
+    fn zero_peak_throughput_is_not_heavy() {
+        let smp = series(SampleKind::Throughput, &[Some(1e6), Some(2e6)]);
+        let mut inp = input(&smp, &[]);
+        inp.peak_throughput_7d = Some(0.0);
+        assert!(!evidence(&inp).heavy_own_traffic);
+        inp.peak_throughput_7d = Some(-1.0);
+        assert!(!evidence(&inp).heavy_own_traffic);
+        inp.peak_throughput_7d = Some(2e6);
+        assert!(evidence(&inp).heavy_own_traffic);
+    }
+
+    #[test]
+    fn loss_boundaries_are_exact() {
+        // Exactly 20% (4 of 20, scattered) is not Bad; it is Slow.
+        let mut v = vec![Some(5.0); 20];
+        for i in [1, 6, 11, 16] {
+            v[i] = None;
+        }
+        assert_eq!(judge(&router(&v), 30.0), Judgement::Slow);
+        // Exactly 3% with 2 lost (2 of 66.67 is not exact; use 3 of 100).
+        let mut v = vec![Some(5.0); 100];
+        for i in [10, 40, 80] {
+            v[i] = None;
+        }
+        assert_eq!(judge(&router(&v), 30.0), Judgement::Slow);
+        // Just under 3% (2 of 100) stays Good.
+        let mut v = vec![Some(5.0); 100];
+        for i in [10, 80] {
+            v[i] = None;
+        }
+        assert_eq!(judge(&router(&v), 30.0), Judgement::Good);
+        // 3% needs at least 2 lost: 1 of 33 is 3.03% but a single timeout.
+        let mut v = vec![Some(5.0); 33];
+        v[7] = None;
+        assert_eq!(judge(&router(&v), 30.0), Judgement::Good);
+    }
+
+    #[test]
+    fn minimum_sample_count_boundary() {
+        assert_eq!(judge(&router(&[Some(5.0); 5]), 30.0), Judgement::NoData);
+        assert_eq!(judge(&router(&[Some(5.0); 6]), 30.0), Judgement::Good);
+    }
+
+    #[test]
+    fn rssi_boundary() {
+        let w = |v: f64| {
+            let smp = series(SampleKind::WifiRssi, &[Some(v); 8]);
+            stats_from_samples(&smp, SampleKind::WifiRssi, None)
+        };
+        assert_eq!(judge_wifi(&w(-75.0), true), Judgement::Good);
+        assert_eq!(judge_wifi(&w(-76.0), true), Judgement::Slow);
+    }
+
+    #[test]
+    fn three_timeouts_in_a_row_with_low_loss_is_bad() {
+        // 3 of 40 lost (7.5%, under 20%) but consecutive.
+        let mut v = vec![Some(5.0); 40];
+        for x in v.iter_mut().skip(20).take(3) {
+            *x = None;
+        }
+        let st = router(&v);
+        assert!(loss_pct(&st) < 20.0);
+        assert_eq!(judge(&st, 30.0), Judgement::Bad);
     }
 }

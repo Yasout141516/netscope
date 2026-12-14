@@ -7,9 +7,10 @@ use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TryS
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::watch;
 
+use crate::diagnose::Mode;
 use crate::model::{LayerState, NetworkId, Profile, Sample, SampleKind};
 use crate::monitor::detector::CloseReason;
 use crate::monitor::record;
@@ -565,8 +566,57 @@ impl Worker {
                 fail_mid = true;
             }
         }
-        write_batch(&mut self.conn, batch, fail_mid)
+        write_batch(&mut self.conn, batch, fail_mid)?;
+        // The batch is committed. A verdict failure must never undo or retry it.
+        let now = self.now_ms();
+        for op in &batch.incidents {
+            if let IncidentOp::Close {
+                network_id, end_ms, ..
+            } = op
+            {
+                if let Err(e) = store_culprit(&self.conn, network_id, *end_ms, now) {
+                    tracing::warn!(error = %e, network = %network_id, "incident verdict failed");
+                }
+            }
+        }
+        Ok(())
     }
+}
+
+/// Runs the verdict over the just-closed incident's window and stores its
+/// culprit and confidence (1.0 High / 0.0 Low).
+fn store_culprit(
+    conn: &Connection,
+    network_id: &str,
+    end_ms: i64,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    let row: Option<(i64, i64, bool)> = conn
+        .query_row(
+            "SELECT id, start_ms, vpn FROM incidents \
+             WHERE network_id = ?1 AND end_ms = ?2 \
+             ORDER BY start_ms DESC, id DESC LIMIT 1",
+            params![network_id, end_ms],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
+        )
+        .optional()?;
+    let Some((id, start_ms, vpn)) = row else {
+        return Ok(());
+    };
+    let (v, _) = super::diag_read::window_verdict(
+        conn,
+        network_id,
+        start_ms,
+        end_ms.max(start_ms),
+        vpn,
+        now_ms,
+        Mode::Past,
+    )?;
+    conn.execute(
+        "UPDATE incidents SET culprit = ?2, confidence = ?3 WHERE id = ?1",
+        params![id, v.culprit.as_str(), v.confidence.as_f64()],
+    )?;
+    Ok(())
 }
 
 const NEWEST_OPEN: &str = "id = (SELECT id FROM incidents WHERE network_id = ?1 \
@@ -1223,5 +1273,89 @@ mod tests {
         w.shutdown();
         let c = Connection::open(&path).unwrap();
         assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 1);
+    }
+
+    #[test]
+    fn closing_an_incident_stores_its_culprit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        let mut samples = Vec::new();
+        for i in 0..60 {
+            for kind in [
+                SampleKind::Router,
+                SampleKind::Isp,
+                SampleKind::Dns,
+                SampleKind::Internet,
+            ] {
+                samples.push(Sample {
+                    network_id: "n".into(),
+                    kind,
+                    ts_ms: 1_000_000 + i * 5_000,
+                    value: None,
+                    ok: false,
+                });
+            }
+        }
+        w.send(WriteBatch {
+            samples,
+            incidents: vec![
+                IncidentOp::Open {
+                    network_id: "n".into(),
+                    start_ms: 1_000_000,
+                    worst: SampleKind::Router,
+                    vpn: false,
+                },
+                IncidentOp::Close {
+                    network_id: "n".into(),
+                    end_ms: 1_300_000,
+                    reason: CloseReason::Recovered,
+                },
+            ],
+            ..Default::default()
+        });
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let (culprit, conf): (String, f64) = c
+            .query_row("SELECT culprit, confidence FROM incidents", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((culprit.as_str(), conf), ("router", 1.0));
+    }
+
+    #[test]
+    fn verdict_failure_never_fails_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        // No samples at all for the incident window.
+        w.send(WriteBatch {
+            incidents: vec![
+                IncidentOp::Open {
+                    network_id: "n".into(),
+                    start_ms: 10,
+                    worst: SampleKind::Router,
+                    vpn: false,
+                },
+                IncidentOp::Close {
+                    network_id: "n".into(),
+                    end_ms: 20,
+                    reason: CloseReason::Recovered,
+                },
+            ],
+            ..Default::default()
+        });
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM incidents WHERE end_ms = 20"),
+            1
+        );
+        let culprit: Option<String> = c
+            .query_row("SELECT culprit FROM incidents", [], |r| r.get(0))
+            .unwrap();
+        assert!(matches!(culprit.as_deref(), None | Some("none")));
+        assert_eq!(*w.health().borrow(), StoreHealth::Ok);
     }
 }
