@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -98,18 +98,27 @@ fn ping_burst(cfg: &LiveConfig, prober: &dyn Prober, target: IpAddr) -> Vec<Roun
     })
 }
 
-/// First TCP reply among `addrs`, tried at the same time.
-fn tcp_any(cfg: &LiveConfig, prober: &dyn Prober, addrs: &[SocketAddr]) -> Round {
-    thread::scope(|s| {
-        let handles: Vec<_> = addrs
-            .iter()
-            .map(|a| s.spawn(move || rtt(&prober.tcp_connect(*a, cfg.probe_timeout))))
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .next()
-    })
+/// First TCP reply among `addrs`, tried at the same time. Returns as soon as
+/// one port answers; a filtered sibling port finishes (and is dropped) in its
+/// own detached thread instead of holding the round for the full timeout.
+fn tcp_any(
+    cfg: &LiveConfig,
+    prober: &Arc<dyn Prober>,
+    addrs: &[SocketAddr],
+) -> Option<(SocketAddr, f64)> {
+    let (tx, rx) = mpsc::channel();
+    for addr in addrs {
+        let (tx, prober) = (tx.clone(), Arc::clone(prober));
+        let (addr, timeout) = (*addr, cfg.probe_timeout);
+        thread::spawn(move || {
+            if let Some(r) = rtt(&prober.tcp_connect(addr, timeout)) {
+                let _ = tx.send((addr, r));
+            }
+        });
+    }
+    drop(tx);
+    // Ends on the first reply, or once every sender is gone with none.
+    rx.recv().ok()
 }
 
 fn sample(kind: SampleKind, r: Round) -> Sample {
@@ -130,7 +139,7 @@ fn samples(kind: SampleKind, rounds: &[Round]) -> Vec<Sample> {
 /// internet answers through it is fine if it answers TCP 80/443.
 fn router_rounds(
     cfg: &LiveConfig,
-    prober: &dyn Prober,
+    prober: &Arc<dyn Prober>,
     gateway: IpAddr,
     mut icmp: Vec<Round>,
     anchors_answered: bool,
@@ -143,12 +152,14 @@ fn router_rounds(
         .map(|p| SocketAddr::new(gateway, *p))
         .collect();
     // One dead round means TCP is silent too: do not wait out every round.
-    let Some(first) = tcp_any(cfg, prober, &addrs) else {
+    let Some((port, first)) = tcp_any(cfg, prober, &addrs) else {
         return icmp;
     };
+    // The remaining rounds ask only the port that answered, so a filtered
+    // sibling port cannot add its timeout to every round.
     icmp.fill(Some(first));
     for r in icmp.iter_mut().skip(1) {
-        *r = tcp_any(cfg, prober, &addrs);
+        *r = rtt(&prober.tcp_connect(port, cfg.probe_timeout));
     }
     icmp
 }
@@ -331,11 +342,11 @@ pub fn run_now(
 
         let a0 = join(a0);
         let a1 = join(a1);
-        let internet = internet_fallback(cfg, prober, best_of(&a0, &a1));
+        let internet = internet_fallback(cfg, &deps.prober, best_of(&a0, &a1));
         let router = match (gateway, join(router_icmp)) {
             (Some(g), Some(icmp)) => {
                 let answered = internet.iter().any(Option::is_some);
-                router_rounds(cfg, prober, g, icmp, answered)
+                router_rounds(cfg, &deps.prober, g, icmp, answered)
             }
             _ => Vec::new(),
         };
@@ -389,7 +400,11 @@ pub fn run_now(
 }
 
 /// Anchors that ignore ICMP but answer TCP 443 are still the internet.
-fn internet_fallback(cfg: &LiveConfig, prober: &dyn Prober, mut rounds: Vec<Round>) -> Vec<Round> {
+fn internet_fallback(
+    cfg: &LiveConfig,
+    prober: &Arc<dyn Prober>,
+    mut rounds: Vec<Round>,
+) -> Vec<Round> {
     if rounds.iter().any(Option::is_some) {
         return rounds;
     }
@@ -398,7 +413,7 @@ fn internet_fallback(cfg: &LiveConfig, prober: &dyn Prober, mut rounds: Vec<Roun
         .iter()
         .map(|ip| SocketAddr::new(*ip, ANCHOR_TCP_PORT))
         .collect();
-    if let Some(r) = tcp_any(cfg, prober, &addrs) {
+    if let Some((_, r)) = tcp_any(cfg, prober, &addrs) {
         rounds.fill(Some(r));
     }
     rounds
@@ -784,5 +799,68 @@ mod tests {
             assert_eq!(v.culprit, Culprit::Router, "{peak:?}: {v:?}");
             assert_eq!(v.confidence, Confidence::High, "{peak:?}: {v:?}");
         }
+    }
+
+    /// Delays TCP connects to chosen ports, like a filtered port that only
+    /// fails after the probe timeout.
+    struct SlowPort {
+        inner: FakeProber,
+        slow: u16,
+        delay: Duration,
+    }
+
+    impl Prober for SlowPort {
+        fn icmp(&self, t: IpAddr, ttl: u8, to: Duration) -> ProbeResult {
+            self.inner.icmp(t, ttl, to)
+        }
+        fn tcp_connect(&self, a: std::net::SocketAddr, to: Duration) -> ProbeResult {
+            if a.port() == self.slow {
+                std::thread::sleep(self.delay);
+                return ProbeResult::Timeout;
+            }
+            self.inner.tcp_connect(a, to)
+        }
+        fn dns(&self, s: IpAddr, n: &str, to: Duration) -> ProbeResult {
+            self.inner.dns(s, n, to)
+        }
+    }
+
+    #[test]
+    fn tcp_rescue_does_not_wait_for_a_filtered_sibling_port() {
+        // Router web UI on 80, 443 filtered (fails after 100 ms). Waiting for
+        // both ports every round would cost 20 x 100 ms = 2 s; probing only
+        // the answering port costs a few ms. The 1 s bound is generous.
+        let inner = healthy()
+            .script(
+                ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                vec![ProbeResult::Timeout],
+            )
+            .script(
+                ProbeKey::Tcp("192.168.0.1:80".parse().unwrap()),
+                vec![reply(3.0, "192.168.0.1")],
+            );
+        let prober = Arc::new(SlowPort {
+            inner,
+            slow: 443,
+            delay: Duration::from_millis(100),
+        });
+        let cfg = LiveConfig {
+            pings: 20,
+            interval: Duration::from_millis(1),
+            probe_timeout: Duration::from_millis(100),
+            wifi_interval: Duration::from_millis(1),
+            ..LiveConfig::default()
+        };
+        let d = LiveDeps {
+            prober,
+            link: wifi_link(),
+            iface: Arc::new(FixedIface(Ok(home(true)))),
+            known_trace: Some(trace_with_provider()),
+        };
+        let start = Instant::now();
+        let (v, _, _) = run(&cfg, &d);
+        let took = start.elapsed();
+        assert_eq!(j(&v, Layer::Router), Judgement::Good, "{v:?}");
+        assert!(took < Duration::from_millis(1000), "took {took:?}");
     }
 }
