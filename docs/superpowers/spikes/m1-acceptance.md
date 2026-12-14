@@ -1,6 +1,6 @@
 # M1 acceptance
 
-Status as of 2026-12-14, branch `feat/m0-m1`. Items marked DONE were run in the
+Status as of 2026-12-15, branch `feat/m0-m1`. Items marked DONE were run in the
 development environment and the evidence is given. Items marked PENDING - USER
 need a real desktop, a real network or wall-clock time, so they are left for you
 to run. Each has exact steps.
@@ -14,11 +14,11 @@ to run. Each has exact steps.
   on the title bar search button (its `aria-label` hid the visible "Ctrl K" text).
   Fixed by removing the `aria-label` so the visible text is the accessible name.
   No contrast violations appeared in any theme.
-- [x] DONE - UI unit tests and typecheck. `pnpm -C ui test`: 28 passed.
+- [x] DONE - UI unit tests and typecheck. `pnpm -C ui test`: 39 passed (5 files).
   `pnpm -C ui typecheck`: clean.
 - [x] DONE - Rust gates. `cargo fmt --all --check` clean, `cargo clippy --workspace
-  --all-targets -- -D warnings` clean, `cargo test --workspace`: 113 passed, 0 failed
-  (core unit 101, app 10, other integration 2).
+  --all-targets -- -D warnings` clean, `cargo test --workspace`: 134 passed, 0 failed
+  (core unit 121, app 11, other integration 2).
 - [x] DONE - `debug_panic_monitor` path at the core level: a probe panic shows
   `paused: restarting` and the monitor is back to `monitoring` within 2 s.
   Test: `cargo test -p netscope-app panic_flag_pauses_then_resumes_within_two_seconds`
@@ -57,9 +57,23 @@ Application logs are in `%LOCALAPPDATA%\NetScope\logs`.
   rows should show millisecond values and the status bar should show `rtr`, `net`
   and `dns` values.
 - [ ] PENDING - USER: incident toast.
-  Steps: with the app running, disconnect the router's WAN cable (or disable the
-  adapter) for about 1 minute, then restore it. Expect a Windows toast when the
-  incident opens, and the incident in the Activity list on Overview afterwards.
+  Steps: with the app running, unplug the router's WAN cable (the cable from the
+  router to the modem or wall socket) for about 1 minute, then plug it back in.
+  If that is not practical, block both internet anchors for a minute instead, in
+  an elevated PowerShell (this step only, not the app, needs admin):
+  `New-NetFirewallRule -DisplayName NetScopeTest -Direction Outbound -RemoteAddress 1.1.1.1,8.8.8.8 -Action Block`,
+  then remove it with `Remove-NetFirewallRule -DisplayName NetScopeTest`.
+  Expect a Windows toast when the incident opens, and the incident in the
+  Activity list on Overview afterwards. Do not disable the network adapter for
+  this step: with no adapter there is no network, so NetScope waits quietly and
+  opens no incident and shows no toast, by design.
+- [ ] PENDING - USER: sleep during an incident, wake on another network.
+  Steps: induce an incident as in the step above and keep it going. While the
+  incident is open, note the time and sleep the laptop. Move to (or switch the
+  Wi-Fi to) another network, for example a phone hotspot, and wake the laptop
+  there. Expect the incident in Activity on the first network to end at the last
+  reading before the sleep (about the time you noted), with the note "network
+  changed" or "asleep", and not at the wake time.
 - [ ] PENDING - USER: 24 h run with sparklines.
   Steps: install and run the release build in the tray for 24 h. Open Overview,
   choose the 24 h range. Expect sparklines across the whole window and any

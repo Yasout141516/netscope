@@ -36,7 +36,7 @@ function Shell() {
   const tick = useLatestTick();
   const network = useNetwork();
   // The last tick's values only describe now while the monitor runs on a network.
-  const live = monitor === 'Running' && network?.network_id !== null;
+  const current = monitor === 'Running' && network?.network_id !== null;
 
   useEffect(() => startIpcSync(qc), [qc]);
 
@@ -71,7 +71,7 @@ function Shell() {
       <StatusBar
         health={monitor ?? { Paused: { reason: 'starting' } }}
         store={store ?? 'Ok'}
-        values={live ? { rtr: tick?.values.Router, net: tick?.values.Internet, dns: tick?.values.Dns } : {}}
+        values={current ? { rtr: tick?.values.Router, net: tick?.values.Internet, dns: tick?.values.Dns } : {}}
       />
     </div>
   );
