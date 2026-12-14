@@ -1,0 +1,71 @@
+import type { Page } from '@playwright/test';
+import type { ThemeChoice } from '../src/ipc/bindings';
+import { overviewFixture, settingsFixture, statusFixture } from '../src/test/fixtures';
+
+const THEME_CHOICE: Record<string, ThemeChoice> = {
+  graphite: 'Graphite',
+  paper: 'Paper',
+  midnight: 'Midnight',
+  forest: 'Forest',
+  dusk: 'Dusk',
+  contrast: 'Contrast',
+};
+
+type Responses = Record<string, unknown>;
+
+/**
+ * Installs a fake `window.__TAURI_INTERNALS__` before the app loads, so the built UI
+ * runs in a plain browser. `theme` is the resolved theme id under test; get_settings
+ * answers with the matching ThemeChoice so the backend never switches it away.
+ */
+export async function installMockIpc(page: Page, theme = 'graphite'): Promise<void> {
+  const responses: Responses = {
+    get_overview: overviewFixture(),
+    get_settings: settingsFixture({ theme: THEME_CHOICE[theme] ?? 'Graphite' }),
+    get_status: statusFixture(),
+    set_theme: null,
+    set_density: null,
+    set_network_profile: null,
+  };
+
+  await page.addInitScript((res: Responses) => {
+    const w = window as unknown as Record<string, any>;
+    const callbacks = new Map<number, (data: unknown) => void>();
+    const listeners = new Map<string, number[]>();
+    let nextId = 1;
+
+    w.__TAURI_INTERNALS__ = {
+      metadata: {
+        currentWindow: { label: 'main' },
+        currentWebview: { windowLabel: 'main', label: 'main' },
+      },
+      transformCallback(cb: (data: unknown) => void) {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      convertFileSrc: (p: string) => p,
+      async invoke(cmd: string, args?: Record<string, any>) {
+        if (cmd === 'plugin:event|listen') {
+          const list = listeners.get(args!.event) ?? [];
+          list.push(args!.handler);
+          listeners.set(args!.event, list);
+          return args!.handler;
+        }
+        if (cmd === 'plugin:event|unlisten') {
+          const list = listeners.get(args!.event) ?? [];
+          const i = list.indexOf(args!.eventId);
+          if (i >= 0) list.splice(i, 1);
+          return null;
+        }
+        if (cmd.startsWith('plugin:window|') || cmd.startsWith('plugin:webview|')) return null;
+        if (!(cmd in res)) throw new Error(`unmocked command: ${cmd}`);
+        return res[cmd];
+      },
+    };
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+  }, responses);
+}

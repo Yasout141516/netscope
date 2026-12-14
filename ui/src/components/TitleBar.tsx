@@ -35,7 +35,7 @@ export function TitleBar() {
       <span className={styles.crumb} data-tauri-drag-region>
         NetScope <span aria-hidden="true">/</span> <span className={styles.here}>{screenName}</span>
       </span>
-      <Button className={styles.search} aria-label="Search or run a command">
+      <Button className={styles.search}>
         Search or run a command <Kbd>Ctrl K</Kbd>
       </Button>
       <Button

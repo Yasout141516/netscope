@@ -16,3 +16,7 @@ Thumbs.db
 
 # Local tooling scratch
 .superpowers/
+
+# Playwright
+ui/test-results/
+ui/playwright-report/
