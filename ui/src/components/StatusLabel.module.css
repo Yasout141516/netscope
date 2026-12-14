@@ -1,0 +1,24 @@
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text2);
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ok .dot {
+  background: var(--ok);
+}
+.warn .dot {
+  background: var(--warn);
+}
+.bad .dot {
+  background: var(--bad);
+}
+.dim .dot {
+  background: var(--dim);
+}

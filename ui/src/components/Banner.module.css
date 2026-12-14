@@ -1,0 +1,17 @@
+.banner {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text2);
+}
+.info {
+  border-left-color: var(--link);
+}
+.warn {
+  border-left-color: var(--warn);
+}
+.bad {
+  border-left-color: var(--bad);
+}

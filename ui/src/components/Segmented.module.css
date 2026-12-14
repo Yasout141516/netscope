@@ -1,0 +1,19 @@
+.group {
+  display: flex;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.opt {
+  min-height: 30px;
+  padding: 0 14px;
+  border: 0;
+  cursor: pointer;
+  font: 500 12px Inter, sans-serif;
+  background: transparent;
+  color: var(--text2);
+}
+.on {
+  background: var(--pri);
+  color: var(--onpri);
+}

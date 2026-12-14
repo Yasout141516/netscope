@@ -1,0 +1,37 @@
+.panel {
+  width: 320px;
+  flex: 0 0 320px;
+  box-sizing: border-box;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.close {
+  border: 0;
+  background: none;
+  color: var(--text2);
+  cursor: pointer;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.close:hover {
+  background: var(--hover);
+}
+.body {
+  padding: 16px;
+  overflow: auto;
+}

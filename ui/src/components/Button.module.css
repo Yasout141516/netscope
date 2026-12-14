@@ -1,0 +1,26 @@
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line2);
+  background: var(--hover);
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.btn:hover {
+  background: var(--sel);
+}
+.primary {
+  background: var(--pri);
+  color: var(--onpri);
+  border-color: var(--pri);
+}
+.primary:hover {
+  background: var(--pri);
+  opacity: 0.9;
+}

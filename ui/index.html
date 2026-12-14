@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" data-theme="graphite">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NetScope</title>
+    <script>
+      // Pre-paint: apply the saved theme before React loads so there is no flash.
+      (function () {
+        var t = 'graphite';
+        try {
+          t = localStorage.getItem('netscope.theme') || 'graphite';
+        } catch (e) {}
+        document.documentElement.setAttribute('data-theme', t);
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

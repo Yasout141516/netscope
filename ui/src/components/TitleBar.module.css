@@ -1,0 +1,59 @@
+.bar {
+  position: relative;
+  height: 38px;
+  flex: 0 0 38px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-left: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.crumb {
+  color: var(--muted);
+}
+.here {
+  color: var(--text);
+}
+.search {
+  margin-left: auto;
+  min-height: 26px;
+  width: 280px;
+  justify-content: space-between;
+  color: var(--muted);
+}
+.themeBtn {
+  min-height: 26px;
+}
+.swatches {
+  display: flex;
+  gap: 2px;
+}
+.swatches span {
+  width: 8px;
+  height: 12px;
+  border-radius: 2px;
+}
+.sw0 {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line2);
+}
+.sw1 {
+  background: var(--s1);
+}
+.sw2 {
+  background: var(--s2);
+}
+.controls {
+  display: flex;
+}
+.controls button {
+  width: 44px;
+  height: 38px;
+  border: 0;
+  background: none;
+  color: var(--text2);
+  cursor: pointer;
+}
+.controls button:hover {
+  background: var(--hover);
+}

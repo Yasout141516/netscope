@@ -1,0 +1,104 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 16px;
+}
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sub {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+.follow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  color: var(--text2);
+}
+.muted {
+  color: var(--muted);
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+  gap: 14px;
+}
+/* Each card carries its own data-preview, so its preview shows that theme's colours. */
+.card {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--line2);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.on {
+  box-shadow: 0 0 0 2px var(--link);
+}
+.preview {
+  grid-column: 1 / -1;
+  display: flex;
+  height: 80px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.bar {
+  width: 26px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.dots {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.dots span {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+.s1 {
+  background: var(--s1);
+}
+.s2 {
+  background: var(--s2);
+}
+.ok {
+  background: var(--ok);
+}
+.name {
+  font-weight: 500;
+}
+.kind {
+  color: var(--muted);
+  font-size: 12px;
+  grid-column: 1;
+}
+.badge {
+  grid-column: 2;
+  grid-row: 2;
+  color: var(--link);
+  font-size: 12px;
+}
