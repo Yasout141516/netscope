@@ -14,7 +14,11 @@ pub struct WifiLink {
 pub enum WifiUnavailable {
     LocationOff,
     ServiceStopped,
+    /// No WLAN adapter, or the WLAN API could not be opened.
     NoAdapter,
+    /// A WLAN adapter exists but is not connected to a network (Wi-Fi off,
+    /// or not joined).
+    NotConnected,
 }
 
 pub trait LinkReader: Send + Sync + 'static {
@@ -171,18 +175,25 @@ mod win {
             // SAFETY: on success `list` points to a WLAN_INTERFACE_INFO_LIST
             // whose `dwNumberOfItems` entries follow inline; it lives until
             // `list_mem` drops, and the guids are copied out before then.
-            let connected: Vec<GUID> = unsafe {
+            let (connected, total): (Vec<GUID>, usize) = unsafe {
                 let n = (*list).dwNumberOfItems as usize;
                 let infos = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), n);
-                infos
+                let connected = infos
                     .iter()
                     .filter(|i| i.isState == wlan_interface_state_connected)
                     .map(|i| i.InterfaceGuid)
-                    .collect()
+                    .collect();
+                (connected, n)
             };
             drop(list_mem);
             let default = default_route_row().map(|r| r.InterfaceGuid);
-            let guid = pick_wlan(&connected, default).ok_or(WifiUnavailable::NoAdapter)?;
+            // An adapter that exists but is not connected is a different fact from no
+            // adapter at all: the diagnosis blames Wi-Fi for one and the PC for the other.
+            let guid = pick_wlan(&connected, default).ok_or(if total > 0 {
+                WifiUnavailable::NotConnected
+            } else {
+                WifiUnavailable::NoAdapter
+            })?;
 
             // RSSI works with Location off; if it fails too, report LocationOff.
             let rssi_dbm = query::<i32>(&h, &guid, wlan_intf_opcode_rssi)
