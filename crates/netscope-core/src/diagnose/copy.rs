@@ -1,0 +1,268 @@
+//! All user-facing wording for verdicts. Calm, plain, specific; no alarm.
+
+use super::{Culprit, Judgement, LayerEvidence, LayerFacts, Mode};
+use crate::model::Layer;
+
+pub const HOP_NORMAL: &str =
+    "The provider's hop is slow to answer pings (normal). Real traffic is not affected.";
+pub const HEAVY_TRAFFIC: &str = "Your own uploads or downloads were heavy at the time.";
+pub const VPN_NOTE: &str = "A VPN was on, so router and provider readings went through it.";
+pub const TOO_FEW: &str = "There were too few readings to be sure.";
+pub const NOT_SURE: &str = "Not sure yet — here's what we saw.";
+
+pub fn badge(culprit: Culprit, low: bool) -> &'static str {
+    if low {
+        return "● Not sure";
+    }
+    match culprit {
+        Culprit::None => "● No culprit",
+        Culprit::Pc => "● Culprit: this PC",
+        Culprit::Wifi => "● Culprit: your Wi-Fi",
+        Culprit::Router => "● Culprit: your router",
+        Culprit::Dns => "● Culprit: DNS",
+        Culprit::Provider => "● Culprit: your provider",
+        Culprit::BeyondProvider => "● Culprit: beyond your provider",
+        Culprit::BeyondRouter => "● Culprit: beyond your router",
+    }
+}
+
+pub fn headline(culprit: Culprit, dns_slow_only: bool, mode: Mode) -> &'static str {
+    let now = mode == Mode::Now;
+    match (culprit, now) {
+        (Culprit::None, true) => "Every layer passed. Nothing is wrong right now.",
+        (Culprit::None, false) => "Every layer looked fine during this period.",
+        (Culprit::Pc, true) => "This PC isn't connected.",
+        (Culprit::Pc, false) => "This PC wasn't connected.",
+        (Culprit::Wifi, true) => "It's your Wi-Fi. The internet itself is fine.",
+        (Culprit::Wifi, false) => "It was your Wi-Fi. The internet itself was fine.",
+        (Culprit::Router, true) => "It's your router. Your Wi-Fi is fine.",
+        (Culprit::Router, false) => "It was your router. Your Wi-Fi was fine.",
+        (Culprit::Dns, true) if dns_slow_only => "It's DNS. Your DNS server is slow to answer.",
+        (Culprit::Dns, false) if dns_slow_only => "It was DNS. Your DNS server was slow to answer.",
+        (Culprit::Dns, true) => "It's DNS. Your DNS server isn't answering.",
+        (Culprit::Dns, false) => "It was DNS. Your DNS server stopped answering.",
+        (Culprit::Provider, true) => "It's your provider. Your Wi-Fi and router are fine.",
+        (Culprit::Provider, false) => "It was your provider. Your Wi-Fi and router were fine.",
+        (Culprit::BeyondProvider, true) => {
+            "The problem is beyond your provider. Your network is fine."
+        }
+        (Culprit::BeyondProvider, false) => {
+            "The problem was beyond your provider. Your network was fine."
+        }
+        (Culprit::BeyondRouter, true) => {
+            "The problem is beyond your router. Your Wi-Fi and router are fine."
+        }
+        (Culprit::BeyondRouter, false) => {
+            "The problem was beyond your router. Your Wi-Fi and router were fine."
+        }
+    }
+}
+
+/// Name used in "The first layer that looked wrong was <name>".
+pub fn culprit_name(culprit: Culprit) -> &'static str {
+    match culprit {
+        Culprit::None => "none",
+        Culprit::Pc => "this PC",
+        Culprit::Wifi => "your Wi-Fi",
+        Culprit::Router => "your router",
+        Culprit::Dns => "DNS",
+        Culprit::Provider => "your provider",
+        Culprit::BeyondProvider | Culprit::BeyondRouter => "the internet",
+    }
+}
+
+fn ms(f: &LayerFacts) -> String {
+    match f.value {
+        Some(v) => format!("{v:.0} ms"),
+        None => "no reading".to_string(),
+    }
+}
+
+fn loss(f: &LayerFacts) -> String {
+    match f.loss_pct {
+        Some(p) => format!("{p:.0}% lost"),
+        None => "loss unknown".to_string(),
+    }
+}
+
+/// The short "Measured" figure for a layer.
+pub fn measured(e: &LayerEvidence, f: &LayerFacts) -> String {
+    match f.judgement {
+        Judgement::NotUsed if f.layer == Layer::Wifi => "Not used (wired)".to_string(),
+        Judgement::NotUsed => "Not used".to_string(),
+        Judgement::NoData => "No data".to_string(),
+        _ => match f.layer {
+            Layer::Pc => {
+                if f.judgement == Judgement::Bad {
+                    "Not connected".to_string()
+                } else {
+                    let parts: Vec<&str> = [e.adapter.as_deref(), e.ipv4.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    if parts.is_empty() {
+                        "Connected".to_string()
+                    } else {
+                        parts.join(" · ")
+                    }
+                }
+            }
+            Layer::Wifi => match f.value {
+                Some(v) => format!("{v:.0} dBm"),
+                None => "No reading".to_string(),
+            },
+            _ => ms(f),
+        },
+    }
+}
+
+/// One plain sentence for a layer, quoting what was measured.
+pub fn layer_evidence(e: &LayerEvidence, f: &LayerFacts, hop_normal: bool) -> String {
+    if hop_normal {
+        return format!("{} It measured {} with {}.", HOP_NORMAL, ms(f), loss(f));
+    }
+    match f.judgement {
+        Judgement::NotUsed if f.layer == Layer::Wifi => {
+            "This PC is on a wired connection, so Wi-Fi was skipped.".to_string()
+        }
+        Judgement::NotUsed => "This layer was not used.".to_string(),
+        Judgement::NoData => format!(
+            "Only {} reading{} in this period, too few to judge.",
+            f.n,
+            if f.n == 1 { "" } else { "s" }
+        ),
+        j => {
+            let verb = match j {
+                Judgement::Good => "looked fine",
+                Judgement::Slow => "was slow",
+                _ => "was failing",
+            };
+            match f.layer {
+                Layer::Pc => {
+                    if j == Judgement::Bad {
+                        if e.wifi_adapter_present {
+                            "The Wi-Fi adapter is present but not connected to a network."
+                                .to_string()
+                        } else {
+                            "No network adapter on this PC is connected.".to_string()
+                        }
+                    } else {
+                        let gw = e
+                            .gateway
+                            .as_deref()
+                            .map(|g| format!(", gateway {g}"))
+                            .unwrap_or_default();
+                        format!("This PC's network connection is up{gw}.")
+                    }
+                }
+                Layer::Wifi => format!(
+                    "Wi-Fi signal {verb}: median {} with {}.",
+                    measured(e, f),
+                    loss(f)
+                ),
+                Layer::Router => format!(
+                    "Your router {verb}: 95th-percentile reply {} with {}.",
+                    ms(f),
+                    loss(f)
+                ),
+                Layer::Dns => format!(
+                    "Your DNS server {verb}: 95th-percentile reply {} with {}.",
+                    ms(f),
+                    loss(f)
+                ),
+                Layer::Isp => format!(
+                    "The first hop at your provider {verb}: 95th-percentile reply {} with {}.",
+                    ms(f),
+                    loss(f)
+                ),
+                Layer::Internet => format!(
+                    "The internet {verb}: 95th-percentile reply {} with {}.",
+                    ms(f),
+                    loss(f)
+                ),
+            }
+        }
+    }
+}
+
+/// The detail paragraph for a confident verdict.
+pub fn confident_detail(e: &LayerEvidence, culprit: Culprit) -> String {
+    let router = e.facts(Layer::Router);
+    let internet = e.facts(Layer::Internet);
+    match culprit {
+        Culprit::None => "Every layer answered normally across the period, with no failed readings that mattered.".to_string(),
+        Culprit::Pc => "No network adapter on this PC is connected, so nothing past this PC could be reached.".to_string(),
+        Culprit::Wifi if e.facts(Layer::Pc).judgement == Judgement::Bad => {
+            "This PC has a Wi-Fi adapter, but it isn't connected to a network.".to_string()
+        }
+        Culprit::Wifi => {
+            let w = e.facts(Layer::Wifi);
+            format!(
+                "Your Wi-Fi signal was the first layer to go wrong: median {} with {}. Everything after it was affected.",
+                measured(e, w),
+                loss(w)
+            )
+        }
+        Culprit::Router => format!(
+            "Your Wi-Fi was fine, but your router answered with a 95th-percentile reply of {} and {}.",
+            ms(router),
+            loss(router)
+        ),
+        Culprit::Dns => {
+            let d = e.facts(Layer::Dns);
+            format!(
+                "Pages couldn't be found by name: DNS replies had a 95th-percentile of {} with {}. Direct connections to the internet were fine ({}).",
+                ms(d),
+                loss(d),
+                ms(internet)
+            )
+        }
+        Culprit::Provider => {
+            let i = e.facts(Layer::Isp);
+            format!(
+                "Your router was fine ({}), but the first hop at your provider had a 95th-percentile reply of {} with {}, and the internet measured {} with {}.",
+                ms(router),
+                ms(i),
+                loss(i),
+                ms(internet),
+                loss(internet)
+            )
+        }
+        Culprit::BeyondProvider => {
+            let i = e.facts(Layer::Isp);
+            format!(
+                "Your router and your provider's first hop were fine ({} and {}), but the internet measured {} with {}.",
+                ms(router),
+                ms(i),
+                ms(internet),
+                loss(internet)
+            )
+        }
+        Culprit::BeyondRouter => format!(
+            "Your router was fine ({}), but the internet measured {} with {}. No provider hop was found to narrow it down.",
+            ms(router),
+            ms(internet),
+            loss(internet)
+        ),
+    }
+}
+
+pub fn low_detail(culprit: Culprit, vpn: bool, heavy: bool, too_few: bool) -> String {
+    let mut s = format!(
+        "The first layer that looked wrong was {}, but the evidence is mixed.",
+        culprit_name(culprit)
+    );
+    if vpn {
+        s.push(' ');
+        s.push_str(VPN_NOTE);
+    }
+    if heavy {
+        s.push(' ');
+        s.push_str(HEAVY_TRAFFIC);
+    }
+    if too_few {
+        s.push(' ');
+        s.push_str(TOO_FEW);
+    }
+    s
+}
