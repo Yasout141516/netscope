@@ -26,8 +26,10 @@ const ALL_KINDS: [SampleKind; 5] = [
     SampleKind::Dns,
     SampleKind::WifiRssi,
 ];
-/// Worst-kind tie-break order.
-const WORST_ORDER: [usize; 4] = [0, 3, 2, 1];
+/// Worst-kind candidates in tie-break order: Router, Dns, Internet. The ISP
+/// hop is never named worst; hop-only evidence is usually ICMP
+/// deprioritisation (eng review §5.3).
+const WORST_ORDER: [usize; 3] = [0, 3, 2];
 /// Kinds that can open or hold open an incident: Router, Internet, Dns.
 const INCIDENT_KINDS: [usize; 3] = [0, 2, 3];
 
@@ -253,12 +255,16 @@ impl Detector {
         self.incident = None;
     }
 
+    /// Closes the open incident, if any, at `ts_ms`. When `ts_ms` is past the
+    /// gap limit after the last sample (or before it), the detector saw
+    /// nothing in between, so the incident ends at that last sample instead.
     pub fn close_now(&mut self, ts_ms: i64, reason: CloseReason) -> Vec<DetectorEvent> {
+        let end_ms = match self.last_ts {
+            Some(last) if ts_ms.saturating_sub(last) > GAP_MS || ts_ms < last => last,
+            _ => ts_ms,
+        };
         match self.incident.take() {
-            Some(_) => vec![DetectorEvent::IncidentClosed {
-                end_ms: ts_ms,
-                reason,
-            }],
+            Some(_) => vec![DetectorEvent::IncidentClosed { end_ms, reason }],
             None => Vec::new(),
         }
     }
@@ -1012,11 +1018,12 @@ mod tests {
                 tick(Obs::Timeout, Obs::Rtt(12.0), Obs::Rtt(19.0), Obs::Rtt(12.0))
             }),
         );
-        let evs = d.close_now(99, CloseReason::NetworkChanged);
+        // Last tick at 15_000; 18_000 is inside the gap limit, so the close is at "now".
+        let evs = d.close_now(18_000, CloseReason::NetworkChanged);
         assert_eq!(
             evs,
             vec![DetectorEvent::IncidentClosed {
-                end_ms: 99,
+                end_ms: 18_000,
                 reason: CloseReason::NetworkChanged
             }]
         );
@@ -1027,6 +1034,62 @@ mod tests {
         let mut t = clean();
         t.ts_ms = 1;
         assert!(d.observe(&t).is_empty());
+    }
+
+    #[test]
+    fn close_now_after_a_gap_ends_at_the_last_sample() {
+        // Lid closed mid-incident, woke 9 h later on another network: the
+        // incident ends at the last tick (70_000), not at wake time.
+        let mut d = Detector::new(Thresholds::default());
+        drive_router_down(&mut d);
+        let evs = d.close_now(70_000 + 9 * 3_600_000, CloseReason::NetworkChanged);
+        assert_eq!(
+            evs,
+            vec![DetectorEvent::IncidentClosed {
+                end_ms: 70_000,
+                reason: CloseReason::NetworkChanged
+            }]
+        );
+    }
+
+    #[test]
+    fn close_now_with_the_clock_behind_the_last_sample_ends_at_the_last_sample() {
+        let mut d = Detector::new(Thresholds::default());
+        drive_router_down(&mut d);
+        let evs = d.close_now(1_000, CloseReason::Shutdown);
+        assert_eq!(
+            evs,
+            vec![DetectorEvent::IncidentClosed {
+                end_ms: 70_000,
+                reason: CloseReason::Shutdown
+            }]
+        );
+    }
+
+    #[test]
+    fn isp_is_never_the_worst_layer_of_an_incident() {
+        // Internet slow opens the incident; the ISP hop is Down at the same
+        // time. The incident still names Internet: hop-only evidence never
+        // takes the blame (eng review §5.3).
+        let mut d = Detector::new(Thresholds::default());
+        let evs = flat(feed(
+            &mut d,
+            &ticks(0, 12, |_| {
+                tick(Obs::Rtt(4.0), Obs::Timeout, Obs::Rtt(200.0), Obs::Rtt(12.0))
+            }),
+        ));
+        assert_eq!(state(&d, SampleKind::Isp), LayerState::Down);
+        assert_eq!(state(&d, SampleKind::Internet), LayerState::Slow);
+        assert_eq!(opened(&evs), 1);
+        for e in &evs {
+            match e {
+                DetectorEvent::IncidentOpened { worst, .. }
+                | DetectorEvent::IncidentUpdated { worst, .. } => {
+                    assert_eq!(*worst, SampleKind::Internet, "{e:?}")
+                }
+                _ => {}
+            }
+        }
     }
 
     #[test]

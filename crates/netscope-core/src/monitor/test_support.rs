@@ -93,6 +93,12 @@ pub fn healthy_prober() -> FakeProber {
         )
 }
 
+/// Healthy except DNS, which never answers: DNS goes Slow on the second tick
+/// (an incident opens) and Down on the third.
+pub fn dns_down_prober() -> FakeProber {
+    healthy_prober().script(ProbeKey::Dns(ip("192.168.0.1")), vec![ProbeResult::Timeout])
+}
+
 pub fn ok_link() -> Arc<FakeLinkReader> {
     let l = FakeLinkReader::new();
     *l.wifi.lock().unwrap() = Ok(WifiLink {

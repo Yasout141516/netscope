@@ -24,12 +24,21 @@ pub(crate) fn outer_limit(cfg: &MonitorConfig) -> Duration {
 const ICMP_FALLBACK_AFTER: u32 = 3;
 const ICMP_RETRY_MS: i64 = 3_600_000;
 const TCP_PORTS: [u16; 2] = [80, 443];
+/// The anchors' port when ICMP to them is blocked.
+const ANCHOR_TCP_PORT: u16 = 443;
 const MAX_DNS_SERVERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouterMode {
     Icmp,
     Tcp(u16),
+}
+
+/// How the internet anchors are probed. `Tcp` lasts for the network episode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InternetMode {
+    Icmp,
+    Tcp,
 }
 
 /// What the probes of a tick need.
@@ -50,12 +59,15 @@ pub struct NetCtx {
     pub isp_hop: Option<IpAddr>,
     pub dns_servers: Vec<IpAddr>,
     pub router_mode: RouterMode,
+    pub internet_mode: InternetMode,
     pub prev_bytes: Option<(i64, u64)>,
     pub dns_index: usize,
     /// Bumped per network so stale ISP discoveries can be discarded.
     pub generation: u64,
     icmp_timeouts: u32,
     last_icmp_retry_ms: i64,
+    /// Consecutive ticks where both anchors ignored ICMP but answered TCP.
+    anchor_icmp_silent: u32,
 }
 
 impl NetCtx {
@@ -77,11 +89,13 @@ impl NetCtx {
             isp_hop: None,
             dns_servers: info.dns_servers.clone(),
             router_mode: RouterMode::Icmp,
+            internet_mode: InternetMode::Icmp,
             prev_bytes: None,
             dns_index: 0,
             generation,
             icmp_timeouts: 0,
             last_icmp_retry_ms: now_ms,
+            anchor_icmp_silent: 0,
         })
     }
 
@@ -165,6 +179,37 @@ fn best(obs: &[Obs]) -> Obs {
         None if !obs.is_empty() && obs.iter().all(|o| matches!(o, Obs::Timeout)) => Obs::Timeout,
         None => Obs::Missing,
     }
+}
+
+/// TCP connects to `addrs`, all at once. The reply on the earliest address
+/// in `addrs` order wins, with its RTT; `None` when nothing answered.
+async fn tcp_any(
+    exec: ProbeExec,
+    limit: Duration,
+    timeout: Duration,
+    prober: &Arc<dyn Prober>,
+    addrs: Vec<SocketAddr>,
+) -> Option<(SocketAddr, f64)> {
+    let handles: Vec<_> = addrs
+        .into_iter()
+        .map(|addr| {
+            let p = Arc::clone(prober);
+            let h = tokio::spawn(probe(exec, limit, move || p.tcp_connect(addr, timeout)));
+            (addr, h)
+        })
+        .collect();
+    let mut found = None;
+    for (addr, h) in handles {
+        match h.await {
+            Ok(ProbeResult::Reply { rtt_ms, .. }) if found.is_none() => {
+                found = Some((addr, rtt_ms))
+            }
+            Ok(_) => {}
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(_) => {}
+        }
+    }
+    found
 }
 
 fn sample(id: &str, kind: SampleKind, ts_ms: i64, obs: Obs) -> Option<Sample> {
@@ -283,9 +328,20 @@ pub async fn run_tick(
             None => Obs::Missing,
         }
     };
+    let internet_mode = ctx.internet_mode;
     let anchor = |ip: IpAddr| {
         let p = Arc::clone(&probes.prober);
-        async move { probe(exec, limit, move || p.icmp(ip, ICMP_TTL, timeout)).await }
+        async move {
+            match internet_mode {
+                InternetMode::Icmp => {
+                    probe(exec, limit, move || p.icmp(ip, ICMP_TTL, timeout)).await
+                }
+                InternetMode::Tcp => {
+                    let addr = SocketAddr::new(ip, ANCHOR_TCP_PORT);
+                    probe(exec, limit, move || p.tcp_connect(addr, timeout)).await
+                }
+            }
+        }
     };
     let dns = spawn_probe_group(
         exec,
@@ -318,7 +374,31 @@ pub async fn run_tick(
         link_read
     );
 
-    let internet = best(&[to_obs(&a, "internet"), to_obs(&b, "internet")]);
+    let mut internet = best(&[to_obs(&a, "internet"), to_obs(&b, "internet")]);
+    if internet_mode == InternetMode::Icmp {
+        if matches!(internet, Obs::Timeout) {
+            // Some networks block outbound ICMP while browsing works: ask the
+            // anchors over TCP on the same tick before calling it a loss.
+            let addrs = cfg
+                .anchors
+                .iter()
+                .map(|ip| SocketAddr::new(*ip, ANCHOR_TCP_PORT))
+                .collect();
+            match tcp_any(exec, limit, timeout, &probes.prober, addrs).await {
+                Some((_, rtt_ms)) => {
+                    internet = Obs::Rtt(rtt_ms);
+                    ctx.anchor_icmp_silent = ctx.anchor_icmp_silent.saturating_add(1);
+                    if ctx.anchor_icmp_silent >= ICMP_FALLBACK_AFTER {
+                        tracing::info!("internet anchors ignore ICMP; checking them over TCP 443");
+                        ctx.internet_mode = InternetMode::Tcp;
+                    }
+                }
+                None => ctx.anchor_icmp_silent = 0,
+            }
+        } else {
+            ctx.anchor_icmp_silent = 0;
+        }
+    }
     let mut router_obs = to_obs(&router.result, "router");
 
     if retry_icmp {
@@ -334,21 +414,23 @@ pub async fn run_tick(
             ProbeResult::Reply { .. } => ctx.icmp_timeouts = 0,
             _ => {}
         }
-        if matches!(router_obs, Obs::Timeout)
-            && ctx.icmp_timeouts >= ICMP_FALLBACK_AFTER
-            && matches!(internet, Obs::Rtt(_))
-        {
+        if matches!(router_obs, Obs::Timeout) && matches!(internet, Obs::Rtt(_)) {
+            // The internet answered through the router, so it is forwarding:
+            // a silent ICMP echo is the router ignoring pings, not loss. Ask
+            // it over TCP on this tick; if that is silent too, record nothing.
+            router_obs = Obs::Missing;
             let gw = IpAddr::V4(ctx.gateway);
-            for port in TCP_PORTS {
-                let p = Arc::clone(&probes.prober);
-                let addr = SocketAddr::new(gw, port);
-                let r = probe(exec, limit, move || p.tcp_connect(addr, timeout)).await;
-                if let ProbeResult::Reply { rtt_ms, .. } = r {
-                    tracing::info!(port, "router ignores ICMP; monitoring it over TCP");
-                    ctx.router_mode = RouterMode::Tcp(port);
+            let addrs = TCP_PORTS.iter().map(|p| SocketAddr::new(gw, *p)).collect();
+            if let Some((addr, rtt_ms)) = tcp_any(exec, limit, timeout, &probes.prober, addrs).await
+            {
+                router_obs = Obs::Rtt(rtt_ms);
+                if ctx.icmp_timeouts >= ICMP_FALLBACK_AFTER {
+                    tracing::info!(
+                        port = addr.port(),
+                        "router ignores ICMP; monitoring it over TCP"
+                    );
+                    ctx.router_mode = RouterMode::Tcp(addr.port());
                     ctx.last_icmp_retry_ms = now_ms;
-                    router_obs = Obs::Rtt(rtt_ms);
-                    break;
                 }
             }
         }

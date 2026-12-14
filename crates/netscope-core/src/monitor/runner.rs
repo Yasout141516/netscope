@@ -528,10 +528,17 @@ mod tests {
         let handle = spawn_supervised(
             test_cfg(),
             move || {
+                // ICMP would answer from tick 4 on: if the mode did not switch
+                // after the third timeout, tick 4 would record 2 ms, not 3 ms.
                 let p = healthy_prober()
                     .script(
                         ProbeKey::Icmp(ip("192.168.0.1"), 64),
-                        vec![ProbeResult::Timeout],
+                        vec![
+                            ProbeResult::Timeout,
+                            ProbeResult::Timeout,
+                            ProbeResult::Timeout,
+                            reply(2.0, "192.168.0.1"),
+                        ],
                     )
                     .script(
                         ProbeKey::Tcp("192.168.0.1:80".parse().unwrap()),
@@ -551,16 +558,174 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         assert_eq!(rows.len(), 6);
-        assert_eq!((rows[0].2, rows[1].2), (0, 0));
-        for r in &rows[2..] {
-            assert_eq!((r.1, r.2), (Some(3.0), 1));
+        // No lost router samples, even on the first ticks: the internet
+        // answered, so the router was checked over TCP on the same tick.
+        for r in &rows {
+            assert_eq!((r.1, r.2), (Some(3.0), 1), "row {r:?}");
         }
+        let incidents: i64 = c
+            .query_row("SELECT COUNT(*) FROM incidents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(incidents, 0);
         handle.shutdown().await;
         for e in drain(&mut ev_rx) {
+            assert!(
+                !matches!(
+                    e,
+                    MonitorEvent::Detector(DetectorEvent::IncidentOpened { .. })
+                ),
+                "no incident for a router that only ignores ICMP"
+            );
             if let MonitorEvent::Tick(t) = e {
-                assert_ne!(t.states[&SampleKind::Router], LayerState::Down);
+                assert_eq!(t.states[&SampleKind::Router], LayerState::Ok);
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_router_is_missing_not_lost_while_the_internet_answers() {
+        // Neither ICMP nor TCP reaches the router, but the internet answers:
+        // the router is evidently forwarding, so its sample is Missing.
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let p = healthy_prober().script(
+                    ProbeKey::Icmp(ip("192.168.0.1"), 64),
+                    vec![ProbeResult::Timeout],
+                );
+                fx2.deps(p, iface.clone())
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(27)).await;
+        let c = fx.db();
+        let routers: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM samples WHERE kind='router'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let internet: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM samples WHERE kind='internet' AND ok=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((routers, internet), (0, 6));
+        handle.shutdown().await;
+        assert!(!drain(&mut ev_rx).iter().any(|e| matches!(
+            e,
+            MonitorEvent::Detector(DetectorEvent::IncidentOpened { .. })
+        )));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn internet_falls_back_to_tcp_443_when_anchors_ignore_icmp() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                // ICMP to the anchors would answer from tick 4 on (10 ms); a
+                // switched mode keeps reading TCP (15 ms).
+                let silent_then = |rtt: f64, from: &str| {
+                    vec![
+                        ProbeResult::Timeout,
+                        ProbeResult::Timeout,
+                        ProbeResult::Timeout,
+                        reply(rtt, from),
+                    ]
+                };
+                let p = healthy_prober()
+                    .script(
+                        ProbeKey::Icmp(ip("1.1.1.1"), 64),
+                        silent_then(10.0, "1.1.1.1"),
+                    )
+                    .script(
+                        ProbeKey::Icmp(ip("8.8.8.8"), 64),
+                        silent_then(10.0, "8.8.8.8"),
+                    )
+                    .script(
+                        ProbeKey::Tcp("1.1.1.1:443".parse().unwrap()),
+                        vec![reply(15.0, "1.1.1.1")],
+                    )
+                    .script(
+                        ProbeKey::Tcp("8.8.8.8:443".parse().unwrap()),
+                        vec![reply(17.0, "8.8.8.8")],
+                    );
+                fx2.deps(p, iface.clone())
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(27)).await;
+        let c = fx.db();
+        let rows: Vec<(Option<f64>, i64)> = c
+            .prepare("SELECT value, ok FROM samples WHERE kind='internet' ORDER BY ts_ms")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows, vec![(Some(15.0), 1); 6]);
+        handle.shutdown().await;
+        for e in drain(&mut ev_rx) {
+            assert!(!matches!(
+                e,
+                MonitorEvent::Detector(DetectorEvent::IncidentOpened { .. })
+            ));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn incident_ends_at_the_last_tick_when_the_next_network_comes_after_a_gap() {
+        // Incident open on A, then no network for a minute (the detector is
+        // frozen), then network B: the incident ends at A's last tick.
+        let fx = Fixture::new();
+        let a = home_iface();
+        let mut b = home_iface();
+        b.gateway_mac = Some([9, 9, 9, 9, 9, 9]);
+        let mut none = home_iface();
+        none.gateway = None;
+        none.gateway_mac = None;
+        let id_a = network_id(a.gateway_mac.unwrap(), &a.adapter);
+        let iface = FakeIface::new(a);
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let (nc_tx, nc_rx) = mpsc::channel(1);
+        let nc_rx = Mutex::new(Some(nc_rx));
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let rx = nc_rx.lock().unwrap().take().unwrap();
+                fx2.deps_with(dns_down_prober(), iface2.clone(), ok_link(), rx)
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await; // ticks 0, 5, 10: incident open
+        iface.set(none);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(60)).await;
+        iface.set(b);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(1)).await;
+        let (end, notes): (i64, String) = fx
+            .db()
+            .query_row(
+                "SELECT end_ms, notes FROM incidents WHERE network_id=?1",
+                [&id_a],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((end, notes.as_str()), (BASE_MS + 10_000, "network changed"));
+        handle.shutdown().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -579,11 +744,7 @@ mod tests {
         let handle = spawn_supervised(
             test_cfg(),
             move || {
-                let p = healthy_prober()
-                    .script(
-                        ProbeKey::Icmp(ip("192.168.0.1"), 64),
-                        vec![ProbeResult::Timeout],
-                    )
+                let p = dns_down_prober()
                     .script(
                         ProbeKey::Icmp(ip("1.1.1.1"), 1),
                         vec![
@@ -606,7 +767,7 @@ mod tests {
             },
             ev_tx,
         );
-        sleep(Duration::from_secs(12)).await; // router Down by the third tick
+        sleep(Duration::from_secs(12)).await; // DNS Down by the third tick
         let open: i64 = fx
             .db()
             .query_row(
@@ -678,16 +839,13 @@ mod tests {
         let handle = spawn_supervised(
             cfg,
             move || {
-                let p = healthy_prober().script(
-                    ProbeKey::Icmp(ip("192.168.0.1"), 64),
-                    vec![ProbeResult::Timeout],
-                );
+                let p = dns_down_prober();
                 let rx = nc_rx.lock().unwrap().take().unwrap();
                 fx2.deps_with(p, iface2.clone(), ok_link(), rx)
             },
             ev_tx,
         );
-        sleep(Duration::from_secs(12)).await; // router Down: incident open
+        sleep(Duration::from_secs(12)).await; // DNS Down: incident open
         iface.set(b);
         nc_tx.send(()).await.unwrap();
         sleep(Duration::from_secs(1)).await; // closes it (network changed)
@@ -699,7 +857,7 @@ mod tests {
         assert_eq!(files.len(), 1, "one incident, one fixture");
         let ticks = record::load_fixture(&files[0]).unwrap();
         assert!(ticks.len() >= 3);
-        assert!(ticks.iter().any(|t| t.router == crate::model::Obs::Timeout));
+        assert!(ticks.iter().any(|t| t.dns == crate::model::Obs::Timeout));
         handle.shutdown().await;
     }
 
@@ -763,13 +921,7 @@ mod tests {
         let fx2 = fx.clone();
         let handle = spawn_supervised(
             test_cfg(),
-            move || {
-                let p = healthy_prober().script(
-                    ProbeKey::Icmp(ip("192.168.0.1"), 64),
-                    vec![ProbeResult::Timeout],
-                );
-                fx2.deps(p, iface.clone())
-            },
+            move || fx2.deps(dns_down_prober(), iface.clone()),
             ev_tx,
         );
         sleep(Duration::from_secs(12)).await;
@@ -818,14 +970,9 @@ mod tests {
     }
 
     fn crashy_prober() -> FakeProber {
-        // 1 discovery call + 5 probes per tick, plus 2 TCP fallback probes on
-        // tick 3: call 17 is the last of tick 3, while the incident is open.
-        healthy_prober()
-            .script(
-                ProbeKey::Icmp(ip("192.168.0.1"), 64),
-                vec![ProbeResult::Timeout],
-            )
-            .panic_on_call(17)
+        // 1 discovery call + 5 probes per tick: call 12 is the first of tick 3
+        // (t = 10 s), after DNS went Slow on tick 2 and opened the incident.
+        dns_down_prober().panic_on_call(12)
     }
 
     fn incident_rows(c: &rusqlite::Connection) -> Vec<(Option<i64>, Option<String>)> {
@@ -855,7 +1002,7 @@ mod tests {
             },
             ev_tx,
         );
-        sleep(Duration::from_secs(20)).await; // incident open, crash at 10 (call 17), restart at 11
+        sleep(Duration::from_secs(20)).await; // incident open, crash at 10 (call 12), restart at 11
         let rows = incident_rows(&fx.db());
         assert_eq!(
             rows,

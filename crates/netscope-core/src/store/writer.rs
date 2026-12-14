@@ -526,6 +526,14 @@ impl Worker {
 const NEWEST_OPEN: &str = "id = (SELECT id FROM incidents WHERE network_id = ?1 \
      AND end_ms IS NULL ORDER BY start_ms DESC, id DESC LIMIT 1)";
 
+/// The newest latency sample of network `?1` before `?2`, or NULL. One
+/// primary-key seek per kind instead of a scan over the network's rows.
+const LAST_SAMPLE_BEFORE: &str = "SELECT MAX(t) FROM (\
+     SELECT (SELECT MAX(ts_ms) FROM samples WHERE network_id = ?1 AND kind = 'router' AND ts_ms < ?2) AS t \
+     UNION ALL SELECT (SELECT MAX(ts_ms) FROM samples WHERE network_id = ?1 AND kind = 'internet' AND ts_ms < ?2) \
+     UNION ALL SELECT (SELECT MAX(ts_ms) FROM samples WHERE network_id = ?1 AND kind = 'dns' AND ts_ms < ?2) \
+     UNION ALL SELECT (SELECT MAX(ts_ms) FROM samples WHERE network_id = ?1 AND kind = 'isp' AND ts_ms < ?2))";
+
 /// `fail_mid` is only ever true under test: fail after samples, before commit.
 fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
@@ -570,9 +578,14 @@ fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rus
                 start_ms,
                 worst,
             } => {
+                // An incident still open here lost its Close. End it at the
+                // network's last sample before the new start (as startup does),
+                // never later, so an orphan cannot stretch over hours.
                 tx.execute(
-                    "UPDATE incidents SET end_ms = ?2, notes = ?3 \
-                     WHERE network_id = ?1 AND end_ms IS NULL",
+                    &format!(
+                        "UPDATE incidents SET end_ms = MAX(start_ms, COALESCE(({LAST_SAMPLE_BEFORE}), start_ms)), \
+                         notes = ?3 WHERE network_id = ?1 AND end_ms IS NULL"
+                    ),
                     params![network_id, start_ms, NOTE_STOPPED],
                 )?;
                 tx.execute(
@@ -715,7 +728,7 @@ mod tests {
                     peak_loss_pct: 40.0,
                     peak_rtt_ms: 250.0,
                 },
-                open(20), // closes the first at 20 with "monitor stopped"
+                open(20), // closes the first with "monitor stopped" (no samples: at its start)
                 IncidentOp::Close {
                     network_id: "n".into(),
                     end_ms: 30,
@@ -741,7 +754,7 @@ mod tests {
             vec![
                 (
                     10,
-                    Some(20),
+                    Some(10),
                     "isp".into(),
                     40.0,
                     Some("monitor stopped".into())
@@ -777,6 +790,54 @@ mod tests {
             )
             .unwrap();
         assert_eq!(r, ("B".into(), "home".into(), 5, 9));
+    }
+
+    #[test]
+    fn open_with_one_already_open_closes_it_at_that_networks_last_sample() {
+        // The old incident's Close was lost. Its network's samples stop at
+        // 9_000; the next Open comes hours later. The orphan must end at
+        // 9_000, not stretch to the new start.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.send(WriteBatch {
+            samples: vec![
+                sample("n", 5000),
+                sample("n", 9000),
+                sample("other", 50_000),
+            ],
+            incidents: vec![IncidentOp::Open {
+                network_id: "n".into(),
+                start_ms: 1000,
+                worst: SampleKind::Dns,
+            }],
+            ..Default::default()
+        });
+        w.send(WriteBatch {
+            samples: vec![sample("n", 7_200_000)],
+            incidents: vec![IncidentOp::Open {
+                network_id: "n".into(),
+                start_ms: 7_200_000,
+                worst: SampleKind::Router,
+            }],
+            ..Default::default()
+        });
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let rows: Vec<(i64, Option<i64>, Option<String>)> = c
+            .prepare("SELECT start_ms, end_ms, notes FROM incidents ORDER BY start_ms")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (1000, Some(9000), Some("monitor stopped".into())),
+                (7_200_000, None, None),
+            ]
+        );
     }
 
     #[test]
