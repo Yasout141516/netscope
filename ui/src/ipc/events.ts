@@ -5,18 +5,36 @@ import type { Network } from './client';
 
 /** Keeps the TanStack cache current from backend events. Returns the unsubscribe. */
 export function startIpcSync(qc: QueryClient): () => void {
+  // While the window is hidden (in the tray) the overview is not refetched on
+  // every tick; it is refetched once when the window shows again.
+  let missed = false;
+  const refreshOverview = () => {
+    if (document.visibilityState === 'hidden') {
+      missed = true;
+      return;
+    }
+    void qc.invalidateQueries({ queryKey: ['overview'] });
+  };
+  const onVisibility = () => {
+    if (document.visibilityState !== 'hidden' && missed) {
+      missed = false;
+      void qc.invalidateQueries({ queryKey: ['overview'] }, { cancelRefetch: false });
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+
   const subs = [
     events.monitorTick.listen((e) => {
       qc.setQueryData(KEYS.tick, e.payload);
-      void qc.invalidateQueries({ queryKey: ['overview'] });
+      refreshOverview();
     }),
     events.monitorHealth.listen((e) => qc.setQueryData(KEYS.monitor, e.payload)),
     events.storeHealth.listen((e) => qc.setQueryData(KEYS.store, e.payload)),
     events.networkChanged.listen((e) => {
       qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: e.payload.network_id ?? null });
-      void qc.invalidateQueries({ queryKey: ['overview'] });
+      refreshOverview();
     }),
-    events.incident.listen(() => void qc.invalidateQueries({ queryKey: ['overview'] })),
+    events.incident.listen(() => refreshOverview()),
   ];
 
   // Events sent while the window was loading are gone, so ask for a snapshot.
@@ -30,11 +48,13 @@ export function startIpcSync(qc: QueryClient): () => void {
       seed(KEYS.monitor, s.monitor);
       seed(KEYS.store, s.store);
       if (s.network) seed(KEYS.network, s.network);
+      seed(KEYS.recovered, s.recovered_from ?? null);
     })
     .catch((e) => console.warn('could not read status', e));
 
   return () => {
     live = false;
+    document.removeEventListener('visibilitychange', onVisibility);
     subs.forEach((p) => void p.then((unlisten) => unlisten()));
   };
 }

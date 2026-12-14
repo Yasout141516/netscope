@@ -36,12 +36,6 @@ pub struct NetworkChanged {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct Incident(pub DetectorEvent);
 
-/// One-time notice that a corrupt database was moved aside at startup.
-#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
-pub struct StoreRecovered {
-    pub moved_to: String,
-}
-
 const STORM_TOAST: &str =
     "NetScope's monitor keeps restarting. Logs are in %LOCALAPPDATA%\\NetScope\\logs.";
 

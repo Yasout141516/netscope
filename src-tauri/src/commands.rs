@@ -3,7 +3,7 @@
 
 use netscope_core::model::{MonitorHealth, Profile, Range};
 use netscope_core::monitor::system_clock;
-use netscope_core::store::{Overview, StoreHealth};
+use netscope_core::store::{Overview, StoreError, StoreHealth};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
@@ -12,6 +12,8 @@ use crate::events::NetworkChanged;
 use crate::state::AppState;
 
 const KEY_THEME: &str = "theme";
+/// The UI treats this error text as "waiting for the first reading".
+pub const NO_NETWORK_YET: &str = "No network yet";
 const KEY_DENSITY: &str = "density";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -88,6 +90,9 @@ pub struct Status {
     pub monitor: MonitorHealth,
     pub store: StoreHealth,
     pub network: Option<NetworkChanged>,
+    /// Set when a corrupt database was moved aside at startup: where the old
+    /// file was kept. The UI shows a one-time notice.
+    pub recovered_from: Option<String>,
 }
 
 pub fn get_status_impl(state: &AppState) -> Status {
@@ -95,19 +100,21 @@ pub fn get_status_impl(state: &AppState) -> Status {
         monitor: state.monitor_health(),
         store: state.writer.health().borrow().clone(),
         network: state.network_status(),
+        recovered_from: state.recovered_from(),
     }
 }
 
 pub async fn get_overview_impl(state: &AppState, range: Range) -> Result<Overview, String> {
     let Some(id) = state.current_network() else {
-        return Err("No network yet".to_string());
+        return Err(NO_NETWORK_YET.to_string());
     };
     let now_ms = system_clock()();
-    state
-        .reads
-        .overview(&id, range, now_ms)
-        .await
-        .map_err(|e| e.to_string())
+    match state.reads.overview(&id, range, now_ms).await {
+        Ok(o) => Ok(o),
+        // A new network is announced before its first batch is written.
+        Err(StoreError::NotFound) => Err(NO_NETWORK_YET.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub async fn get_settings_impl(state: &AppState) -> Settings {
@@ -270,6 +277,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overview_of_a_network_not_written_yet_is_waiting_not_an_error() {
+        // NetworkChanged arrives before the network's first batch is stored.
+        let fx = fixture();
+        fx.state.set_current_network(Some("fresh".into()));
+        let err = get_overview_impl(&fx.state, Range::H1).await.unwrap_err();
+        assert_eq!(err, NO_NETWORK_YET);
+    }
+
+    #[tokio::test]
     async fn settings_default_to_graphite_comfortable_and_persist() {
         let fx = fixture();
         let s = get_settings_impl(&fx.state).await;
@@ -300,6 +316,7 @@ mod tests {
         );
         assert_eq!(s.store, StoreHealth::Ok);
         assert_eq!(s.network, None);
+        assert_eq!(s.recovered_from, None);
 
         let (_tx, rx) = tokio::sync::watch::channel(MonitorHealth::Running);
         fx.state.set_monitor_health(rx);
@@ -313,6 +330,13 @@ mod tests {
         let s = get_status_impl(&fx.state);
         assert_eq!(s.monitor, MonitorHealth::Running);
         assert_eq!(s.network, Some(payload));
+
+        fx.state
+            .set_recovered_from(Some(r"C:\data\netscope.db.corrupt-20261214-090000".into()));
+        assert_eq!(
+            get_status_impl(&fx.state).recovered_from.as_deref(),
+            Some(r"C:\data\netscope.db.corrupt-20261214-090000")
+        );
 
         // Setting a profile keeps the cached payload current.
         set_network_profile_impl(&fx.state, "a", Profile::Home).await;

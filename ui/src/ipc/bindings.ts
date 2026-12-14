@@ -23,7 +23,6 @@ export const events = {
 	monitorTick: makeEvent<MonitorTick, MonitorTick>("monitor-tick"),
 	networkChanged: makeEvent<NetworkChanged_Serialize, NetworkChanged_Deserialize>("network-changed"),
 	storeHealth: makeEvent<StoreHealthChanged, StoreHealthChanged>("store-health"),
-	storeRecovered: makeEvent<StoreRecovered, StoreRecovered>("store-recovered"),
 };
 
 /** Built-in Tauri events */
@@ -114,7 +113,8 @@ export type LayerRow = LayerRow_Serialize | LayerRow_Deserialize;
 
 export type LayerRow_Deserialize = {
 	layer: Layer,
-	state: LayerState,
+	/**  `None`: no recent reading, so no current state to show. */
+	state?: LayerState | null,
 	now?: number | null,
 	unit: Unit,
 	spark: (number | null)[],
@@ -124,7 +124,8 @@ export type LayerRow_Deserialize = {
 
 export type LayerRow_Serialize = {
 	layer: Layer,
-	state: LayerState,
+	/**  `None`: no recent reading, so no current state to show. */
+	state: LayerState | null,
 	now: number | null,
 	unit: Unit,
 	spark: (number | null)[],
@@ -205,6 +206,11 @@ export type Status_Deserialize = {
 	monitor: MonitorHealth,
 	store: StoreHealth,
 	network?: NetworkChanged_Deserialize | null,
+	/**
+	 *  Set when a corrupt database was moved aside at startup: where the old
+	 *  file was kept. The UI shows a one-time notice.
+	 */
+	recovered_from?: string | null,
 };
 
 /**
@@ -215,6 +221,11 @@ export type Status_Serialize = {
 	monitor: MonitorHealth,
 	store: StoreHealth,
 	network: NetworkChanged_Serialize | null,
+	/**
+	 *  Set when a corrupt database was moved aside at startup: where the old
+	 *  file was kept. The UI shows a one-time notice.
+	 */
+	recovered_from: string | null,
 };
 
 export type StoreHealth = "Ok" | { Failing: {
@@ -223,11 +234,6 @@ export type StoreHealth = "Ok" | { Failing: {
 } };
 
 export type StoreHealthChanged = StoreHealth;
-
-/**  One-time notice that a corrupt database was moved aside at startup. */
-export type StoreRecovered = {
-	moved_to: string,
-};
 
 export type ThemeChoice = "Graphite" | "Paper" | "Midnight" | "Forest" | "Dusk" | "Contrast" | "FollowWindows";
 

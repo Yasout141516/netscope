@@ -14,9 +14,9 @@ use super::rollup::nearest_rank;
 use super::{parse_profile, StoreError};
 
 const SPARK_BUCKETS: usize = 24;
-/// The monitor writes `monitor_state` every tick; older than this means it is
-/// not running.
-const PC_FRESH_MS: i64 = 15_000;
+/// The monitor writes `monitor_state` every tick; older than this means there
+/// is no recent reading (store failing, monitor in backoff, or just woken).
+const FRESH_MS: i64 = 15_000;
 const RECENT_INCIDENTS: i64 = 10;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -30,7 +30,8 @@ pub enum Unit {
 #[derive(serde::Serialize, Debug, Clone, PartialEq)]
 pub struct LayerRow {
     pub layer: Layer,
-    pub state: LayerState,
+    /// `None`: no recent reading, so no current state to show.
+    pub state: Option<LayerState>,
     pub now: Option<f64>,
     pub unit: Unit,
     pub spark: Vec<Option<f64>>,
@@ -362,10 +363,9 @@ fn overview_sync(
         .as_ref()
         .and_then(|(_, j)| serde_json::from_str(j).ok())
         .unwrap_or_default();
-    let pc_state = match &state_row {
-        Some((at, _)) if now_ms - at <= PC_FRESH_MS => LayerState::Ok,
-        _ => LayerState::Down,
-    };
+    let fresh = matches!(&state_row, Some((at, _)) if now_ms - at <= FRESH_MS);
+    // The PC row is "this PC is monitoring", which a fresh reading proves.
+    let pc_state = fresh.then_some(LayerState::Ok);
 
     let dur = range.duration_ms();
     let from = now_ms - dur;
@@ -389,9 +389,11 @@ fn overview_sync(
             Range::H24 | Range::D7 => rollup_stats(c, id, kind, from, now_ms, width)?,
         };
         let state = if layer == Layer::Wifi && !stats.has_data {
-            LayerState::NotUsed
+            Some(LayerState::NotUsed)
+        } else if fresh {
+            Some(states.get(kind.as_str()).copied().unwrap_or(LayerState::Ok))
         } else {
-            states.get(kind.as_str()).copied().unwrap_or(LayerState::Ok)
+            None
         };
         layers.push(LayerRow {
             layer,
@@ -511,11 +513,11 @@ mod tests {
             assert_eq!(l.spark.len(), 24);
         }
         let pc = &o.layers[0];
-        assert_eq!(pc.state, LayerState::Ok);
+        assert_eq!(pc.state, Some(LayerState::Ok));
         assert!(pc.now.is_none() && pc.spark.iter().all(|s| s.is_none()));
         let router = &o.layers[2];
         assert_eq!(router.now, Some(719.0));
-        assert_eq!(router.state, LayerState::Slow);
+        assert_eq!(router.state, Some(LayerState::Slow));
         assert_eq!(router.unit, Unit::Ms);
         assert_eq!(router.loss_pct, 0.0);
         // 720 values 0..=719: nearest-rank p95 = rank 684 -> 683.
@@ -524,8 +526,8 @@ mod tests {
         assert_eq!(router.spark[0], Some(14.5));
         let wifi = &o.layers[1];
         assert_eq!((wifi.unit, wifi.now), (Unit::Dbm, Some(-60.0)));
-        assert_eq!(wifi.state, LayerState::Ok);
-        assert_eq!(o.layers[3].state, LayerState::Ok); // dns: not in states_json
+        assert_eq!(wifi.state, Some(LayerState::Ok));
+        assert_eq!(o.layers[3].state, Some(LayerState::Ok)); // dns: not in states_json
     }
 
     #[tokio::test]
@@ -535,7 +537,7 @@ mod tests {
         let pool = ReadPool::open(&d.path).unwrap();
         let o = pool.overview("n", Range::H1, NOW).await.unwrap();
         let wifi = &o.layers[1];
-        assert_eq!(wifi.state, LayerState::NotUsed);
+        assert_eq!(wifi.state, Some(LayerState::NotUsed));
         assert_eq!(wifi.now, None);
         assert!(wifi.spark.iter().all(|s| s.is_none()));
     }
@@ -568,13 +570,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overview_unknown_network_is_not_found_and_pc_goes_down_when_stale() {
+    async fn overview_unknown_network_is_not_found() {
         let d = db();
         let pool = ReadPool::open(&d.path).unwrap();
         let err = pool.overview("nope", Range::H1, NOW).await.unwrap_err();
         assert!(matches!(err, crate::store::StoreError::NotFound));
+    }
+
+    #[tokio::test]
+    async fn stale_monitor_state_means_no_recent_reading_not_down() {
+        // monitor_state is 62 s old: the store failed, the monitor is in
+        // backoff, or the window opened on wake. No layer is Down or
+        // Healthy; each simply has no recent reading.
+        let d = db();
+        seed_hour(&d.c, true);
+        let pool = ReadPool::open(&d.path).unwrap();
         let o = pool.overview("n", Range::H1, NOW + 60_000).await.unwrap();
-        assert_eq!(o.layers[0].state, LayerState::Down);
+        for l in &o.layers {
+            assert_eq!(l.state, None, "{:?}", l.layer);
+        }
+        // Values from the range are still shown.
+        assert_eq!(o.layers[2].now, Some(719.0));
+        // A layer with no data in the range stays "not used".
+        let d = db();
+        put(&d.c, "router", NOW - 5000, Some(3.0));
+        let pool = ReadPool::open(&d.path).unwrap();
+        let o = pool.overview("n", Range::H1, NOW + 60_000).await.unwrap();
+        assert_eq!(o.layers[1].state, Some(LayerState::NotUsed));
     }
 
     #[tokio::test]
@@ -600,7 +622,7 @@ mod tests {
             (1..=2).contains(&filled),
             "the hour spans one or two 1-h buckets"
         );
-        assert_eq!(o.layers[1].state, LayerState::Ok);
+        assert_eq!(o.layers[1].state, Some(LayerState::Ok));
     }
 
     #[tokio::test]

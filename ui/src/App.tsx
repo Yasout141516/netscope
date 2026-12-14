@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/reac
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { TitleBar } from './components/TitleBar';
-import { getSettings, useLatestTick, useMonitorHealth, useStoreHealth } from './ipc/client';
+import { getSettings, useLatestTick, useMonitorHealth, useNetwork, useStoreHealth } from './ipc/client';
 import { startIpcSync } from './ipc/events';
 import { AppRoutes } from './routes';
 import { fromBackendTheme, setThemeChoice, syncTheme } from './theme/theme';
@@ -34,6 +34,9 @@ function Shell() {
   const monitor = useMonitorHealth();
   const store = useStoreHealth();
   const tick = useLatestTick();
+  const network = useNetwork();
+  // The last tick's values only describe now while the monitor runs on a network.
+  const live = monitor === 'Running' && network?.network_id !== null;
 
   useEffect(() => startIpcSync(qc), [qc]);
 
@@ -68,7 +71,7 @@ function Shell() {
       <StatusBar
         health={monitor ?? { Paused: { reason: 'starting' } }}
         store={store ?? 'Ok'}
-        values={{ rtr: tick?.values.Router, net: tick?.values.Internet, dns: tick?.values.Dns }}
+        values={live ? { rtr: tick?.values.Router, net: tick?.values.Internet, dns: tick?.values.Dns } : {}}
       />
     </div>
   );

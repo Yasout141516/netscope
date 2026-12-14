@@ -55,6 +55,14 @@
 .statusDot.bad {
   background: var(--bad);
 }
+.statusDot.dim {
+  background: var(--dim);
+}
+.empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text2);
+}
 .dim {
   color: var(--dim);
 }

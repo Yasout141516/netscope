@@ -22,6 +22,8 @@ pub struct AppState {
     network_status: Mutex<Option<NetworkChanged>>,
     /// The supervisor's health channel, for `get_status`.
     monitor_health: Mutex<Option<watch::Receiver<MonitorHealth>>>,
+    /// Where a corrupt database was moved at startup, for `get_status`.
+    recovered_from: Mutex<Option<String>>,
     /// Taken on quit so the monitor can shut down cleanly.
     pub supervisor: tokio::sync::Mutex<Option<SupervisorHandle>>,
     /// Set by the first Quit; later Quits are ignored.
@@ -39,6 +41,7 @@ impl AppState {
             current_network: Mutex::new(None),
             network_status: Mutex::new(None),
             monitor_health: Mutex::new(None),
+            recovered_from: Mutex::new(None),
             supervisor: tokio::sync::Mutex::new(None),
             quitting: AtomicBool::new(false),
             #[cfg(debug_assertions)]
@@ -86,6 +89,20 @@ impl AppState {
         {
             n.profile = profile;
         }
+    }
+
+    pub fn recovered_from(&self) -> Option<String> {
+        self.recovered_from
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_recovered_from(&self, moved_to: Option<String>) {
+        *self
+            .recovered_from
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = moved_to;
     }
 
     pub fn set_monitor_health(&self, rx: watch::Receiver<MonitorHealth>) {

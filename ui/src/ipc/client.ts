@@ -31,6 +31,8 @@ export const KEYS = {
   store: ['store-health'] as const,
   network: ['network'] as const,
   tick: ['tick'] as const,
+  /** Where a corrupt database was kept at startup; `null` once dismissed. */
+  recovered: ['store-recovered'] as const,
 };
 
 const NO_NETWORK = 'No network yet';
@@ -62,6 +64,7 @@ export const useMonitorHealth = () => useFed<MonitorHealth>(KEYS.monitor);
 export const useStoreHealth = () => useFed<StoreHealth>(KEYS.store);
 export const useNetwork = () => useFed<Network>(KEYS.network);
 export const useLatestTick = () => useFed<TickSummary>(KEYS.tick);
+export const useRecoveredFrom = () => useFed<string | null>(KEYS.recovered);
 
 export function useSetProfile() {
   const qc = useQueryClient();

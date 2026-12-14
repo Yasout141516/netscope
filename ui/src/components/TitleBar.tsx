@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { useNetwork } from '../ipc/client';
 import { NAV } from '../routes';
 import { THEMES, useActiveTheme } from '../theme/theme';
 import { Button } from './Button';
@@ -25,6 +26,8 @@ export function TitleBar() {
   const screenName = NAV.find((n) => n.path === pathname)?.label ?? 'Overview';
   const active = useActiveTheme();
   const themeName = THEMES.find((t) => t.id === active)?.name;
+  const network = useNetwork();
+  const place = network?.network_id ? network.label : 'NetScope';
 
   return (
     <header className={styles.bar} data-tauri-drag-region>
@@ -33,7 +36,7 @@ export function TitleBar() {
         <circle cx="8" cy="8" r="2" fill="currentColor" />
       </svg>
       <span className={styles.crumb} data-tauri-drag-region>
-        NetScope <span aria-hidden="true">/</span> <span className={styles.here}>{screenName}</span>
+        {place} <span aria-hidden="true">/</span> <span className={styles.here}>{screenName}</span>
       </span>
       <Button className={styles.search}>
         Search or run a command <Kbd>Ctrl K</Kbd>

@@ -89,20 +89,27 @@ export function incidentDetail(i: IncidentRow): string {
   return parts.join(', ') || 'trouble recorded';
 }
 
-export type Headline = { tone: 'ok' | 'warn' | 'bad'; text: string };
+export type Headline = { tone: 'ok' | 'warn' | 'bad' | 'dim'; text: string };
 
 /** The one-line summary above the table. */
 export function headline(layers: LayerRow[], open: IncidentRow | null): Headline {
-  const bad = (s: LayerState) => s === 'Slow' || s === 'Down';
+  const bad = (s: LayerState | null | undefined) => s === 'Slow' || s === 'Down';
   const word = (s: LayerState) => (s === 'Down' ? 'down' : 'slow');
+  // Without a recent reading there is nothing current to summarise.
+  if (layers.some((l) => l.state === null)) {
+    return { tone: 'dim', text: 'No recent reading. This updates when the monitor reports again.' };
+  }
   if (open) {
     const layer = layerOf(open.worst);
     const state = layers.find((l) => l.layer === layer)?.state ?? 'Slow';
     const s = bad(state) ? state : 'Slow';
     return { tone: s === 'Down' ? 'bad' : 'warn', text: `${kindName(open.worst)} is ${word(s)} since ${clock(open.start_ms)}.` };
   }
-  const first = layers.find((l) => bad(l.state));
-  if (first) {
+  // A slow ISP hop on its own is usually the hop deprioritising pings, not the
+  // ISP: it only leads the line when the internet is bad too (eng review §5.3).
+  const internetBad = bad(layers.find((l) => l.layer === 'Internet')?.state);
+  const first = layers.find((l) => bad(l.state) && (l.layer !== 'Isp' || internetBad));
+  if (first?.state) {
     return { tone: first.state === 'Down' ? 'bad' : 'warn', text: `${LAYER_NAMES[first.layer]} is ${word(first.state)} now.` };
   }
   return { tone: 'ok', text: 'All layers healthy now.' };

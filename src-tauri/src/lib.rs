@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use netscope_core::monitor::system_clock;
 use netscope_core::store::{open_store, ReadPool};
-use tauri::{AppHandle, Manager, WindowEvent};
-use tauri_specta::{collect_commands, collect_events, Builder, Event};
+use tauri::{Manager, WindowEvent};
+use tauri_specta::{collect_commands, collect_events, Builder};
 use tokio::sync::mpsc;
 
 use crate::state::AppState;
@@ -30,7 +30,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::StoreHealthChanged,
             events::NetworkChanged,
             events::Incident,
-            events::StoreRecovered,
         ]);
     #[cfg(debug_assertions)]
     let builder = builder.commands(collect_commands![
@@ -72,15 +71,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let writer = Arc::new(writer);
     let reads = ReadPool::open(&db_path)?;
     let handle = app.handle().clone();
-    if let Some(moved) = &report.recovered_from {
-        let notice = events::StoreRecovered {
-            moved_to: moved.display().to_string(),
-        };
-        // The window may not be listening yet, so retry once it has loaded.
-        tauri::async_runtime::spawn(emit_recovered_later(handle.clone(), notice));
-    }
 
     let state = AppState::new(reads, Arc::clone(&writer));
+    // The UI reads this from get_status and shows a one-time notice.
+    state.set_recovered_from(
+        report
+            .recovered_from
+            .as_ref()
+            .map(|p| p.display().to_string()),
+    );
     #[cfg(debug_assertions)]
     let panic_flag = Arc::clone(&state.panic_flag);
     app.manage(state);
@@ -115,16 +114,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     tray::build(&handle)?;
     Ok(())
-}
-
-async fn emit_recovered_later(app: AppHandle, notice: events::StoreRecovered) {
-    // Emit a few times over the first seconds; the UI treats it as idempotent.
-    for _ in 0..3 {
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        if let Err(e) = notice.emit(&app) {
-            tracing::warn!(error = %e, "store-recovered emit failed");
-        }
-    }
 }
 
 pub fn run() {

@@ -1,9 +1,9 @@
 import { vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { Sparkline } from '../components/Sparkline';
-import { overviewFixture } from './fixtures';
+import { overviewFixture, statusFixture } from './fixtures';
 import { emitEvent, invoke, listening, mockInvoke } from './tauriMock';
 
 test('renders six layers with text status', async () => {
@@ -138,4 +138,102 @@ test('the activity log shows at most ten entries', async () => {
   render(<App initialPath="/" />);
   await screen.findAllByRole('row');
   expect(within(screen.getByRole('region', { name: 'Activity log' })).getAllByText(/dns\.loss/)).toHaveLength(10);
+});
+
+test('a stale reading shows "No recent reading", never Down, and a neutral headline', async () => {
+  // The monitor has not written for a while (store failing, backoff, just woke).
+  const o = overviewFixture();
+  o.layers = o.layers.map((l) => ({ ...l, state: null }));
+  mockInvoke('get_overview', o);
+  render(<App initialPath="/" />);
+  expect(await screen.findByText(/^No recent reading\. This updates when the monitor reports again\.$/)).toBeInTheDocument();
+  expect(screen.getAllByText('No recent reading')).toHaveLength(6);
+  expect(screen.queryByText('Down')).not.toBeInTheDocument();
+  expect(screen.queryByText(/is down now/)).not.toBeInTheDocument();
+});
+
+test('a slow ISP hop alone does not lead the headline', async () => {
+  const o = overviewFixture();
+  o.layers[4] = { ...o.layers[4], state: 'Slow' };
+  mockInvoke('get_overview', o);
+  render(<App initialPath="/" />);
+  expect(await screen.findByText('All layers healthy now.')).toBeInTheDocument();
+  expect(screen.queryByText(/ISP is slow/)).not.toBeInTheDocument();
+  expect(screen.getByText('Slow')).toBeInTheDocument(); // the ISP row itself
+});
+
+test('a slow ISP hop leads the headline when the internet is bad too', async () => {
+  const o = overviewFixture();
+  o.layers[4] = { ...o.layers[4], state: 'Slow' };
+  o.layers[5] = { ...o.layers[5], state: 'Slow' };
+  mockInvoke('get_overview', o);
+  render(<App initialPath="/" />);
+  expect(await screen.findByText('ISP is slow now.')).toBeInTheDocument();
+});
+
+test('the inspector shows the newest incident by default and calls it the worst layer', async () => {
+  render(<App initialPath="/" />);
+  const inspector = await screen.findByRole('complementary', { name: /ISP had trouble/ });
+  expect(within(inspector).getByText('worst layer')).toBeInTheDocument();
+  expect(within(inspector).queryByText('culprit')).not.toBeInTheDocument();
+  expect(within(inspector).queryByRole('button', { name: 'Close details' })).not.toBeInTheDocument();
+});
+
+test('with no incidents the inspector says so calmly', async () => {
+  mockInvoke('get_overview', overviewFixture({ recent: [] }));
+  render(<App initialPath="/" />);
+  const inspector = await screen.findByRole('complementary', { name: 'Incident details' });
+  expect(within(inspector).getByText('No incidents recorded on this network yet.')).toBeInTheDocument();
+});
+
+test('a recovered database shows a one-time notice that can be dismissed', async () => {
+  mockInvoke('get_status', statusFixture({ recovered_from: 'C:\\Users\\me\\AppData\\Roaming\\NetScope\\netscope.db.corrupt-20261214-090000' }));
+  render(<App initialPath="/" />);
+  expect(await screen.findByText(/found its history file damaged/)).toBeInTheDocument();
+  expect(screen.getByText(/netscope\.db\.corrupt-20261214-090000/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  expect(screen.queryByText(/found its history file damaged/)).not.toBeInTheDocument();
+});
+
+test('no recovery notice when nothing was recovered', async () => {
+  render(<App initialPath="/" />);
+  await screen.findAllByRole('row');
+  expect(screen.queryByText(/history file damaged/)).not.toBeInTheDocument();
+});
+
+test('ticks while the window is hidden do not refetch; showing it refetches once', async () => {
+  render(<App initialPath="/" />);
+  await screen.findAllByRole('row');
+  await listening('monitor-tick');
+  const calls = () => invoke.mock.calls.filter((c) => c[0] === 'get_overview').length;
+  const before = calls();
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  try {
+    for (let i = 0; i < 3; i++) {
+      emitEvent('monitor-tick', { network_id: 'a1b2', ts_ms: i, states: {}, values: { Router: 4 } });
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls()).toBe(before);
+    visibility.mockReturnValue('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await vi.waitFor(() => expect(calls()).toBeGreaterThan(before));
+  } finally {
+    visibility.mockRestore();
+  }
+});
+
+test('status bar values clear when the network goes away or the monitor pauses', async () => {
+  render(<App initialPath="/" />);
+  await listening('monitor-tick');
+  emitEvent('monitor-tick', { network_id: 'a1b2', ts_ms: 1, states: {}, values: { Router: 4, Internet: 19, Dns: 12 } });
+  expect(await screen.findByText('rtr 4ms')).toBeInTheDocument();
+  emitEvent('network-changed', { network_id: null, label: 'No network', profile: 'Unknown', vpn: false });
+  expect(await screen.findByText('rtr –')).toBeInTheDocument();
+  expect(screen.getByText('net –')).toBeInTheDocument();
+  emitEvent('network-changed', { network_id: 'a1b2', label: 'HomeNet', profile: 'Home', vpn: false });
+  expect(await screen.findByText('rtr 4ms')).toBeInTheDocument();
+  emitEvent('monitor-health', { Paused: { reason: 'restarting' } });
+  expect(await screen.findByText('rtr –')).toBeInTheDocument();
 });

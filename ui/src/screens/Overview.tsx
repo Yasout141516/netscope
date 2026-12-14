@@ -1,11 +1,12 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
 import { Inspector } from '../components/Inspector';
 import { Segmented } from '../components/Segmented';
 import { Sparkline } from '../components/Sparkline';
 import { StatusLabel } from '../components/StatusLabel';
-import { useNetwork, useOverview, useSetProfile, useStoreHealth } from '../ipc/client';
+import { KEYS, useNetwork, useOverview, useRecoveredFrom, useSetProfile, useStoreHealth } from '../ipc/client';
 import type { IncidentRow, LayerRow, Overview as OverviewData, Range } from '../ipc/client';
 import {
   clock,
@@ -31,12 +32,16 @@ export function Overview() {
   const overview = useOverview(range);
   const network = useNetwork();
   const store = useStoreHealth();
+  const recoveredFrom = useRecoveredFrom();
+  const qc = useQueryClient();
   const setProfile = useSetProfile();
   const data = overview.data;
   const rangeInfo = RANGES.find((r) => r.value === range)!;
 
   const incidents = data ? [...(data.open_incident ? [data.open_incident] : []), ...data.recent].slice(0, MAX_LOG) : [];
-  const shown = incidents.find((i) => i.id === selectedId) ?? data?.open_incident ?? null;
+  // The open incident, else the newest one; a click picks another.
+  const fallback = data?.open_incident ?? data?.recent[0] ?? null;
+  const shown = incidents.find((i) => i.id === selectedId) ?? fallback;
   const now = overview.dataUpdatedAt || Date.now();
 
   return (
@@ -52,6 +57,12 @@ export function Overview() {
           />
         </div>
 
+        {recoveredFrom && (
+          <Banner onDismiss={() => qc.setQueryData(KEYS.recovered, null)}>
+            NetScope found its history file damaged, so it started a new one. Readings from now on are saved as usual.
+            The old file was kept at <span className="mono">{recoveredFrom}</span>.
+          </Banner>
+        )}
         {store && store !== 'Ok' && (
           <Banner tone="bad">History isn’t being saved — {store.Failing.reason}</Banner>
         )}
@@ -130,15 +141,21 @@ export function Overview() {
         </section>
       </div>
 
-      {shown && (
-        <div className={styles.inspector}>
+      <div className={styles.inspector}>
+        {shown ? (
           <IncidentInspector
             incident={shown}
             now={now}
             onClose={shown.id === selectedId ? () => setSelectedId(null) : undefined}
           />
-        </div>
-      )}
+        ) : (
+          <Inspector title="Incident details">
+            <p className={styles.empty}>
+              {data ? 'No incidents recorded on this network yet.' : 'Nothing to show until the first reading.'}
+            </p>
+          </Inspector>
+        )}
+      </div>
     </div>
   );
 }
@@ -189,7 +206,7 @@ function IncidentInspector({ incident, now, onClose }: { incident: IncidentRow; 
   return (
     <Inspector title={`${kindName(incident.worst)} ${open ? 'has trouble' : 'had trouble'} · ${span}`} onClose={onClose}>
       <dl className={`${styles.facts} mono`}>
-        <dt>culprit</dt>
+        <dt>worst layer</dt>
         <dd>{kindName(incident.worst)}</dd>
         <dt>loss</dt>
         <dd>{incident.peak_loss_pct == null ? '—' : formatLoss(incident.peak_loss_pct)}</dd>

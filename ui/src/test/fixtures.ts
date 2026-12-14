@@ -66,6 +66,7 @@ export function statusFixture(overrides: Partial<Status> = {}): Status {
     monitor: 'Running',
     store: 'Ok',
     network: { network_id: 'a1b2', label: 'HomeNet', profile: 'Home', vpn: false },
+    recovered_from: null,
     ...overrides,
   };
 }

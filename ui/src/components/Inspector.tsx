@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import styles from './Inspector.module.css';
 
-/** Right-hand detail panel. Rendered only when there is something to show. */
+/** Right-hand detail panel. */
 export function Inspector({ title, onClose, children }: { title: string; onClose?: () => void; children: ReactNode }) {
   return (
     <aside className={styles.panel} aria-label={title}>

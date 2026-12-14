@@ -1,10 +1,30 @@
 .banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-left-width: 3px;
   border-radius: 8px;
   background: var(--panel);
   color: var(--text2);
+}
+.text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dismiss {
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  color: var(--text2);
+  font: inherit;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.dismiss:hover {
+  background: var(--hover);
 }
 .info {
   border-left-color: var(--link);

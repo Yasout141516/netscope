@@ -17,12 +17,12 @@ const TONE: Record<LayerState, string> = {
   NotUsed: styles.dim,
 };
 
-/** State as a dot plus a word, so colour is never the only signal. */
-export function StatusLabel({ state }: { state: LayerState }) {
+/** State as a dot plus a word, so colour is never the only signal. `null`: no recent reading. */
+export function StatusLabel({ state }: { state: LayerState | null }) {
   return (
-    <span className={`${styles.label} ${TONE[state]}`}>
+    <span className={`${styles.label} ${state ? TONE[state] : styles.dim}`}>
       <span className={styles.dot} aria-hidden="true" />
-      {LABELS[state]}
+      {state ? LABELS[state] : 'No recent reading'}
     </span>
   );
 }
