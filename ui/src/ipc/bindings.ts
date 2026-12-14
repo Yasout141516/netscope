@@ -8,6 +8,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	getOverview: (range: Range, options?: InvokeOptions) => __TAURI_INVOKE<Overview_Serialize>("get_overview", { range }, options),
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("get_settings", undefined, options),
+	getStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("get_status", undefined, options),
 	setTheme: (theme: ThemeChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_theme", { theme }, options),
 	setDensity: (density: Density, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_density", { density }, options),
 	setNetworkProfile: (networkId: string, profile: Profile, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_network_profile", { networkId, profile }, options),
@@ -188,6 +189,32 @@ export type SampleKind = "Router" | "Isp" | "Internet" | "Dns" | "WifiRssi" | "T
 export type Settings = {
 	theme: ThemeChoice,
 	density: Density,
+};
+
+/**
+ *  Everything the UI would otherwise learn from events it may have missed
+ *  while the window was loading.
+ */
+export type Status = Status_Serialize | Status_Deserialize;
+
+/**
+ *  Everything the UI would otherwise learn from events it may have missed
+ *  while the window was loading.
+ */
+export type Status_Deserialize = {
+	monitor: MonitorHealth,
+	store: StoreHealth,
+	network?: NetworkChanged_Deserialize | null,
+};
+
+/**
+ *  Everything the UI would otherwise learn from events it may have missed
+ *  while the window was loading.
+ */
+export type Status_Serialize = {
+	monitor: MonitorHealth,
+	store: StoreHealth,
+	network: NetworkChanged_Serialize | null,
 };
 
 export type StoreHealth = "Ok" | { Failing: {

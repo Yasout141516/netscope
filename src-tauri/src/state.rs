@@ -5,14 +5,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::watch;
+
+use netscope_core::model::{MonitorHealth, Profile};
 use netscope_core::monitor::SupervisorHandle;
 use netscope_core::store::{ReadPool, StoreWriter};
+
+use crate::events::NetworkChanged;
 
 pub struct AppState {
     pub reads: ReadPool,
     pub writer: Arc<StoreWriter>,
     /// The network the monitor last reported; `get_overview` reads this.
     pub current_network: Mutex<Option<String>>,
+    /// The last `network-changed` payload, for `get_status`.
+    network_status: Mutex<Option<NetworkChanged>>,
+    /// The supervisor's health channel, for `get_status`.
+    monitor_health: Mutex<Option<watch::Receiver<MonitorHealth>>>,
     /// Taken on quit so the monitor can shut down cleanly.
     pub supervisor: tokio::sync::Mutex<Option<SupervisorHandle>>,
     /// Set by the first Quit; later Quits are ignored.
@@ -28,6 +37,8 @@ impl AppState {
             reads,
             writer,
             current_network: Mutex::new(None),
+            network_status: Mutex::new(None),
+            monitor_health: Mutex::new(None),
             supervisor: tokio::sync::Mutex::new(None),
             quitting: AtomicBool::new(false),
             #[cfg(debug_assertions)]
@@ -49,6 +60,55 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner()) = id;
     }
 
+    pub fn network_status(&self) -> Option<NetworkChanged> {
+        self.network_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_network_status(&self, status: NetworkChanged) {
+        *self
+            .network_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(status);
+    }
+
+    /// Keeps the cached payload in step after the user sets a profile.
+    pub fn update_network_profile(&self, network_id: &str, profile: Profile) {
+        let mut guard = self
+            .network_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = guard
+            .as_mut()
+            .filter(|n| n.network_id.as_deref() == Some(network_id))
+        {
+            n.profile = profile;
+        }
+    }
+
+    pub fn set_monitor_health(&self, rx: watch::Receiver<MonitorHealth>) {
+        *self
+            .monitor_health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    }
+
+    /// The monitor's current health; "starting" until the supervisor exists.
+    pub fn monitor_health(&self) -> MonitorHealth {
+        self.monitor_health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or_else(
+                || MonitorHealth::Paused {
+                    reason: "starting".to_string(),
+                },
+                |rx| rx.borrow().clone(),
+            )
+    }
+
     /// Runs the shutdown sequence once: stops the monitor (closing any open
     /// incident), bounded by `timeout`, then flushes the store. Returns
     /// `false` without doing anything if a quit is already under way, so the
@@ -62,9 +122,12 @@ impl AppState {
             bounded(handle.shutdown(), timeout, "monitor shutdown").await;
         }
         let writer = Arc::clone(&self.writer);
-        if let Err(e) = tokio::task::spawn_blocking(move || writer.flush()).await {
-            tracing::warn!(error = %e, "final store flush failed");
-        }
+        let flush = async move {
+            if let Err(e) = tokio::task::spawn_blocking(move || writer.flush()).await {
+                tracing::warn!(error = %e, "final store flush failed");
+            }
+        };
+        bounded(flush, timeout, "final store flush").await;
         true
     }
 }

@@ -36,6 +36,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
     let builder = builder.commands(collect_commands![
         commands::get_overview,
         commands::get_settings,
+        commands::get_status,
         commands::set_theme,
         commands::set_density,
         commands::set_network_profile,
@@ -45,6 +46,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
     let builder = builder.commands(collect_commands![
         commands::get_overview,
         commands::get_settings,
+        commands::get_status,
         commands::set_theme,
         commands::set_density,
         commands::set_network_profile,
@@ -93,6 +95,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             panic_flag,
         )
     })?;
+    app.state::<AppState>()
+        .set_monitor_health(supervisor.health());
     tauri::async_runtime::spawn(events::forward_watch(
         handle.clone(),
         supervisor.health(),

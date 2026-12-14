@@ -25,7 +25,7 @@ pub struct MonitorHealthChanged(pub MonitorHealth);
 #[tauri_specta(event_name = "store-health")]
 pub struct StoreHealthChanged(pub StoreHealth);
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
 pub struct NetworkChanged {
     pub network_id: Option<String>,
     pub label: String,
@@ -107,27 +107,25 @@ async fn handle(app: &AppHandle, state: &AppState, event: MonitorEvent) {
                     .map_or(Profile::Unknown, |(_, p)| p),
                 None => Profile::Unknown,
             };
-            emit(
-                app,
-                NetworkChanged {
-                    network_id,
-                    label,
-                    profile,
-                    vpn,
-                },
-            );
+            let payload = NetworkChanged {
+                network_id,
+                label,
+                profile,
+                vpn,
+            };
+            state.set_network_status(payload.clone());
+            emit(app, payload);
         }
         MonitorEvent::NoNetwork => {
             state.set_current_network(None);
-            emit(
-                app,
-                NetworkChanged {
-                    network_id: None,
-                    label: "No network".to_string(),
-                    profile: Profile::Unknown,
-                    vpn: false,
-                },
-            );
+            let payload = NetworkChanged {
+                network_id: None,
+                label: "No network".to_string(),
+                profile: Profile::Unknown,
+                vpn: false,
+            };
+            state.set_network_status(payload.clone());
+            emit(app, payload);
         }
         MonitorEvent::RestartStorm { .. } => {}
     }

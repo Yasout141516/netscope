@@ -1,13 +1,14 @@
 //! IPC commands. Each `#[tauri::command]` is a thin wrapper over a plain async
 //! `*_impl` function so tests can drive the logic without a Tauri runtime.
 
-use netscope_core::model::{Profile, Range};
+use netscope_core::model::{MonitorHealth, Profile, Range};
 use netscope_core::monitor::system_clock;
-use netscope_core::store::Overview;
+use netscope_core::store::{Overview, StoreHealth};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
+use crate::events::NetworkChanged;
 use crate::state::AppState;
 
 const KEY_THEME: &str = "theme";
@@ -80,6 +81,23 @@ pub struct Settings {
     pub density: Density,
 }
 
+/// Everything the UI would otherwise learn from events it may have missed
+/// while the window was loading.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct Status {
+    pub monitor: MonitorHealth,
+    pub store: StoreHealth,
+    pub network: Option<NetworkChanged>,
+}
+
+pub fn get_status_impl(state: &AppState) -> Status {
+    Status {
+        monitor: state.monitor_health(),
+        store: state.writer.health().borrow().clone(),
+        network: state.network_status(),
+    }
+}
+
 pub async fn get_overview_impl(state: &AppState, range: Range) -> Result<Overview, String> {
     let Some(id) = state.current_network() else {
         return Err("No network yet".to_string());
@@ -129,11 +147,17 @@ pub async fn set_density_impl(state: &AppState, density: Density) {
 
 pub async fn set_network_profile_impl(state: &AppState, network_id: &str, profile: Profile) {
     write_through(state, |s| s.writer.set_profile(network_id, profile)).await;
+    state.update_network_profile(network_id, profile);
 }
 
 #[tauri::command]
 pub async fn get_overview(state: State<'_, AppState>, range: Range) -> Result<Overview, String> {
     get_overview_impl(&state, range).await
+}
+
+#[tauri::command]
+pub async fn get_status(state: State<'_, AppState>) -> Result<Status, String> {
+    Ok(get_status_impl(&state))
 }
 
 #[tauri::command]
@@ -261,6 +285,39 @@ mod tests {
         let s = get_settings_impl(&reopened).await;
         assert_eq!(s.theme, ThemeChoice::Dusk);
         assert_eq!(s.density, Density::Compact);
+    }
+
+    #[tokio::test]
+    async fn get_status_reports_health_and_last_network() {
+        let fx = fixture();
+        // Before anything has been reported: monitor not up yet, store fine, no network.
+        let s = get_status_impl(&fx.state);
+        assert_eq!(
+            s.monitor,
+            MonitorHealth::Paused {
+                reason: "starting".into()
+            }
+        );
+        assert_eq!(s.store, StoreHealth::Ok);
+        assert_eq!(s.network, None);
+
+        let (_tx, rx) = tokio::sync::watch::channel(MonitorHealth::Running);
+        fx.state.set_monitor_health(rx);
+        let payload = NetworkChanged {
+            network_id: Some("a".into()),
+            label: "Home Wi-Fi".into(),
+            profile: Profile::Unknown,
+            vpn: true,
+        };
+        fx.state.set_network_status(payload.clone());
+        let s = get_status_impl(&fx.state);
+        assert_eq!(s.monitor, MonitorHealth::Running);
+        assert_eq!(s.network, Some(payload));
+
+        // Setting a profile keeps the cached payload current.
+        set_network_profile_impl(&fx.state, "a", Profile::Home).await;
+        let s = get_status_impl(&fx.state);
+        assert_eq!(s.network.unwrap().profile, Profile::Home);
     }
 
     #[tokio::test]
