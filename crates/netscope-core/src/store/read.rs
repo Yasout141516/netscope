@@ -8,8 +8,11 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
-use crate::model::{Layer, LayerState, Profile, Range, SampleKind};
+use crate::diagnose::{Confidence, Culprit};
+use crate::model::{Layer, LayerState, Profile, Range, Sample, SampleKind};
+use crate::net::isp::RouteTrace;
 
+use super::diag_read::{self, Diagnosis};
 use super::rollup::nearest_rank;
 use super::{parse_profile, StoreError};
 
@@ -49,6 +52,9 @@ pub struct IncidentRow {
     pub peak_loss_pct: f64,
     pub peak_rtt_ms: f64,
     pub notes: Option<String>,
+    /// Stored by the writer when the incident closes; `NULL` while open.
+    pub culprit: Option<Culprit>,
+    pub confidence: Option<Confidence>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -153,6 +159,60 @@ impl ReadPool {
                 None
             }
         }
+    }
+
+    /// Rebuilds the incident's verdict from its evidence (raw samples while
+    /// they exist, else roll-ups), with the chart and route trace.
+    /// `NotFound` for an unknown id or another network's incident.
+    pub async fn incident_diagnosis(
+        &self,
+        network_id: &str,
+        incident_id: i64,
+    ) -> Result<Diagnosis, StoreError> {
+        let id = network_id.to_string();
+        let now = chrono::Utc::now().timestamp_millis();
+        self.run(move |c| diag_read::incident_diagnosis_sync(c, &id, incident_id, now))
+            .await
+    }
+
+    /// Newest first, the open incident included.
+    pub async fn recent_incidents(&self, network_id: &str, limit: u32) -> Vec<IncidentRow> {
+        let id = network_id.to_string();
+        let r = self
+            .run(move |c| Ok(diag_read::recent_incidents_sync(c, &id, limit)?))
+            .await;
+        r.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "recent incidents read failed");
+            Vec::new()
+        })
+    }
+
+    pub async fn latest_trace(&self, network_id: &str) -> Option<RouteTrace> {
+        let id = network_id.to_string();
+        let r = self
+            .run(move |c| Ok(diag_read::latest_trace_sync(c, &id)?))
+            .await;
+        r.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "trace read failed");
+            None
+        })
+    }
+
+    /// The samples in `[to_ms - span_ms, to_ms]` and the 7-day peak throughput.
+    pub async fn recent_window(
+        &self,
+        network_id: &str,
+        to_ms: i64,
+        span_ms: i64,
+    ) -> (Vec<Sample>, Option<f64>) {
+        let id = network_id.to_string();
+        let r = self
+            .run(move |c| Ok(diag_read::recent_window_sync(c, &id, to_ms, span_ms)?))
+            .await;
+        r.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "recent window read failed");
+            (Vec::new(), None)
+        })
     }
 
     pub async fn settings(&self) -> HashMap<String, String> {
@@ -323,7 +383,7 @@ fn latest(
     })
 }
 
-fn incident_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<IncidentRow> {
+pub(super) fn incident_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<IncidentRow> {
     let worst: String = r.get(3)?;
     Ok(IncidentRow {
         id: r.get(0)?,
@@ -333,10 +393,15 @@ fn incident_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<IncidentRow> {
         peak_loss_pct: r.get(4)?,
         peak_rtt_ms: r.get(5)?,
         notes: r.get(6)?,
+        culprit: r
+            .get::<_, Option<String>>(7)?
+            .and_then(|c| Culprit::parse(&c)),
+        confidence: r.get::<_, Option<f64>>(8)?.map(Confidence::from_f64),
     })
 }
 
-const INCIDENT_COLS: &str = "id, start_ms, end_ms, worst_kind, peak_loss_pct, peak_rtt_ms, notes";
+pub(super) const INCIDENT_COLS: &str =
+    "id, start_ms, end_ms, worst_kind, peak_loss_pct, peak_rtt_ms, notes, culprit, confidence";
 
 fn overview_sync(
     c: &Connection,

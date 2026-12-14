@@ -69,7 +69,8 @@ pub struct TraceHop {
     pub role: HopRole,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
 pub struct RouteTrace {
     pub ts_ms: i64,
     pub hops: Vec<TraceHop>,

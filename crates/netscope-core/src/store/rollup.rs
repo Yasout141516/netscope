@@ -5,7 +5,7 @@ use rusqlite::{params, Connection};
 
 pub(crate) const DAY_MS: i64 = 86_400_000;
 const MINUTE_MS: i64 = 60_000;
-const SAMPLE_RETENTION_MS: i64 = 7 * DAY_MS;
+pub(crate) const SAMPLE_RETENTION_MS: i64 = 7 * DAY_MS;
 const ROLLUP_RETENTION_MS: i64 = 90 * DAY_MS;
 pub(crate) const PRUNE_BATCH: usize = 10_000;
 
