@@ -23,10 +23,10 @@ pub(crate) fn outer_limit(cfg: &MonitorConfig) -> Duration {
 }
 const ICMP_FALLBACK_AFTER: u32 = 3;
 const ICMP_RETRY_MS: i64 = 3_600_000;
-const TCP_PORTS: [u16; 2] = [80, 443];
+pub(crate) const TCP_PORTS: [u16; 2] = [80, 443];
 /// The anchors' port when ICMP to them is blocked.
-const ANCHOR_TCP_PORT: u16 = 443;
-const MAX_DNS_SERVERS: usize = 4;
+pub(crate) const ANCHOR_TCP_PORT: u16 = 443;
+pub(crate) const MAX_DNS_SERVERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouterMode {

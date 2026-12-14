@@ -3,6 +3,7 @@
 
 mod copy;
 pub mod evidence;
+pub mod live;
 mod verdict;
 
 pub use evidence::{evidence, EvidenceInput, PcFacts, RollupRow};
