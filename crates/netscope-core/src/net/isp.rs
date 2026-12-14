@@ -20,6 +20,8 @@ pub struct IspDiscovery {
 }
 
 const MAX_TTL: u8 = 15;
+/// A detailed trace stops after this many consecutive fully silent TTLs.
+const MAX_SILENT_TTLS: u8 = 4;
 const HOP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// True for addresses that are not RFC 1918, CGNAT (100.64/10), loopback or
@@ -82,14 +84,17 @@ pub fn trace_route(
     anchor: IpAddr,
     probes_per_hop: u8,
 ) -> (IspDiscovery, Vec<TraceHop>) {
-    walk(prober, iface, anchor, probes_per_hop, false)
+    // Only the detailed (multi-probe) trace gives up on a dead path; the
+    // single-probe discovery keeps walking so it cannot miss a later ISP hop.
+    let max_silent = (probes_per_hop > 1).then_some(MAX_SILENT_TTLS);
+    walk(prober, iface, anchor, probes_per_hop, false, max_silent)
 }
 
 /// Walks TTL 1..=15 towards `anchor`. The first responding hop outside the LAN
 /// is the ISP hop (even if private/CGNAT); the walk continues to the first
 /// public hop (or the anchor) so the trace log can record it.
 pub fn discover_isp_hop(prober: &dyn Prober, iface: &IfaceInfo, anchor: IpAddr) -> IspDiscovery {
-    walk(prober, iface, anchor, 1, true).0
+    walk(prober, iface, anchor, 1, true, None).0
 }
 
 fn walk(
@@ -98,11 +103,13 @@ fn walk(
     anchor: IpAddr,
     probes_per_hop: u8,
     stop_at_first_public: bool,
+    max_silent: Option<u8>,
 ) -> (IspDiscovery, Vec<TraceHop>) {
     let probes = probes_per_hop.max(1);
     let mut hop = IspHop::Unavailable;
     let mut first_public = None;
     let mut hops = Vec::new();
+    let mut silent_run = 0u8;
     for ttl in 1..=MAX_TTL {
         let mut found: Option<(IpAddr, bool)> = None;
         let mut rtts = Vec::new();
@@ -122,6 +129,7 @@ fn walk(
             }
         }
         let loss_pct = (probes > 1).then(|| f64::from(silent) * 100.0 / f64::from(probes));
+        silent_run = if found.is_some() { 0 } else { silent_run + 1 };
         let Some((from, is_anchor)) = found else {
             hops.push(TraceHop {
                 ttl,
@@ -130,6 +138,9 @@ fn walk(
                 loss_pct,
                 role: HopRole::Transit,
             });
+            if max_silent.is_some_and(|k| silent_run >= k) {
+                break;
+            }
             continue;
         };
         let outside = outside_lan(from, iface);
@@ -163,7 +174,8 @@ fn walk(
                 }
             }
         }
-        if is_anchor {
+        // The discovery walk never stopped on an in-LAN anchor reply; keep it so.
+        if is_anchor && (outside || !stop_at_first_public) {
             break;
         }
     }
@@ -338,6 +350,25 @@ mod tests {
         assert!((loss - 33.333).abs() < 0.01, "{loss}");
         assert_eq!(hops[0].loss_pct, Some(0.0));
         assert_eq!(hops[2].rtt_ms, Some(5.0));
+    }
+
+    #[test]
+    fn silent_path_stops_early_in_a_detailed_trace_only() {
+        let a: IpAddr = "1.1.1.1".parse().unwrap();
+        let (_, hops) = trace_route(&FakeProber::new(), &iface(), a, 3);
+        assert_eq!(hops.len(), 4, "stops after 4 silent TTLs");
+        assert!(hops
+            .iter()
+            .all(|h| h.addr.is_none() && h.loss_pct == Some(100.0) && h.role == HopRole::Transit));
+        // A single-probe discovery trace still walks every TTL.
+        let (_, full) = trace_route(&FakeProber::new(), &iface(), a, 1);
+        assert_eq!(full.len(), 15);
+        // A reply resets the silent run.
+        let p = FakeProber::new()
+            .script(ProbeKey::Icmp(a, 1), vec![ttl("192.168.0.1")])
+            .script(ProbeKey::Icmp(a, 5), vec![ttl("10.1.1.1")]);
+        let (_, hops) = trace_route(&p, &iface(), a, 3);
+        assert_eq!(hops.len(), 9);
     }
 
     #[test]

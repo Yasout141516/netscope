@@ -76,6 +76,8 @@ struct Monitor {
     /// Consecutive ticks that read a gateway without a MAC while waiting.
     mac_waits: u32,
     discovering: bool,
+    /// Generation of the network whose incident trace is still walking.
+    incident_trace_gen: Option<u64>,
     isp_retry_at: Option<i64>,
     isp_tx: mpsc::UnboundedSender<IspMsg>,
     #[cfg(test)]
@@ -368,8 +370,9 @@ impl Monitor {
             .iter()
             .any(|e| matches!(e, DetectorEvent::IncidentOpened { .. }));
         let Some(ctx) = &self.ctx else { return };
-        if opened && !ctx.identity_fallback {
+        if opened && !ctx.identity_fallback && self.incident_trace_gen != Some(ctx.generation) {
             let generation = ctx.generation;
+            self.incident_trace_gen = Some(generation);
             self.launch_trace(generation, TraceKind::Incident, INCIDENT_PROBES_PER_HOP);
         }
     }
@@ -381,6 +384,9 @@ impl Monitor {
         (d, hops): (IspDiscovery, Vec<TraceHop>),
         now: i64,
     ) {
+        if kind == TraceKind::Incident && self.incident_trace_gen == Some(generation) {
+            self.incident_trace_gen = None;
+        }
         let Some(ctx) = &mut self.ctx else { return };
         if ctx.generation != generation {
             tracing::debug!("discarding route trace from an older network");
@@ -523,6 +529,7 @@ pub(crate) async fn run(
         no_network: false,
         mac_waits: 0,
         discovering: false,
+        incident_trace_gen: None,
         isp_retry_at: None,
         isp_tx,
     };
@@ -1180,10 +1187,10 @@ mod tests {
 
     fn crashy_prober() -> FakeProber {
         // 15 discovery calls (the walk runs to TTL 15 on a silent path) + 5 probes
-        // per tick + 45 for the incident's detailed trace (15 hops x 3): call
-        // 71 is the first of tick 3 (t = 10 s), after DNS went Slow on tick 2
+        // per tick + 45 for the incident trace (TTL 1 plus 4 silent TTLs x 3 probes = 15): call
+        // 41 is the first of tick 3 (t = 10 s), after DNS went Slow on tick 2
         // and opened the incident.
-        dns_down_prober().panic_on_call(71)
+        dns_down_prober().panic_on_call(41)
     }
 
     fn incident_rows(c: &rusqlite::Connection) -> Vec<(Option<i64>, Option<String>)> {
@@ -1213,7 +1220,7 @@ mod tests {
             },
             ev_tx,
         );
-        sleep(Duration::from_secs(20)).await; // incident open, crash at 10 (call 71), restart at 11
+        sleep(Duration::from_secs(20)).await; // incident open, crash at 10 (call 41), restart at 11
         let rows = incident_rows(&fx.db());
         assert_eq!(
             rows,
