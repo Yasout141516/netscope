@@ -22,6 +22,8 @@ use crate::probe::{ProbeResult, Prober};
 
 const TOTAL_STEPS: u32 = 6;
 const WIFI_READS: u32 = 6;
+/// Consecutive TCP timeouts after which the router rescue gives up.
+const MAX_TCP_MISSES: u32 = 3;
 const DNS_QUERIES_PER_SERVER: usize = 6;
 
 #[derive(Clone, Debug)]
@@ -157,9 +159,17 @@ fn router_rounds(
     };
     // The remaining rounds ask only the port that answered, so a filtered
     // sibling port cannot add its timeout to every round.
-    icmp.fill(Some(first));
+    // Three misses in a row already make the layer Bad, so stop there and
+    // leave the rest lost rather than wait out every remaining timeout.
+    icmp.fill(None);
+    icmp[0] = Some(first);
+    let mut misses = 0;
     for r in icmp.iter_mut().skip(1) {
         *r = rtt(&prober.tcp_connect(port, cfg.probe_timeout));
+        misses = if r.is_some() { 0 } else { misses + 1 };
+        if misses >= MAX_TCP_MISSES {
+            break;
+        }
     }
     icmp
 }
@@ -862,5 +872,66 @@ mod tests {
         let took = start.elapsed();
         assert_eq!(j(&v, Layer::Router), Judgement::Good, "{v:?}");
         assert!(took < Duration::from_millis(1000), "took {took:?}");
+    }
+
+    /// Router TCP answers once, then every connect takes `delay` and fails.
+    struct AnswersOnce {
+        inner: FakeProber,
+        tcp_calls: AtomicU32,
+        delay: Duration,
+    }
+
+    impl Prober for AnswersOnce {
+        fn icmp(&self, t: IpAddr, ttl: u8, to: Duration) -> ProbeResult {
+            self.inner.icmp(t, ttl, to)
+        }
+        fn tcp_connect(&self, a: std::net::SocketAddr, to: Duration) -> ProbeResult {
+            if a.ip() == ip("192.168.0.1") && a.port() == 80 {
+                if self.tcp_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return reply(3.0, "192.168.0.1");
+                }
+                std::thread::sleep(self.delay);
+                return ProbeResult::Timeout;
+            }
+            self.inner.tcp_connect(a, to)
+        }
+        fn dns(&self, s: IpAddr, n: &str, to: Duration) -> ProbeResult {
+            self.inner.dns(s, n, to)
+        }
+    }
+
+    #[test]
+    fn tcp_rescue_gives_up_after_three_misses_on_a_failing_router() {
+        // 20 rounds at 100 ms each would take 2 s; the rescue stops after 3
+        // misses (~0.3 s). The 1.2 s bound leaves headroom for a loaded machine.
+        let inner = healthy().script(
+            ProbeKey::Icmp(ip("192.168.0.1"), 64),
+            vec![ProbeResult::Timeout],
+        );
+        let prober = Arc::new(AnswersOnce {
+            inner,
+            tcp_calls: AtomicU32::new(0),
+            delay: Duration::from_millis(100),
+        });
+        let cfg = LiveConfig {
+            pings: 20,
+            interval: Duration::from_millis(1),
+            probe_timeout: Duration::from_millis(100),
+            wifi_interval: Duration::from_millis(1),
+            ..LiveConfig::default()
+        };
+        let d = LiveDeps {
+            prober: prober.clone(),
+            link: wifi_link(),
+            iface: Arc::new(FixedIface(Ok(home(true)))),
+            known_trace: Some(trace_with_provider()),
+        };
+        let start = Instant::now();
+        let (v, _, _) = run(&cfg, &d);
+        let took = start.elapsed();
+        assert_eq!(j(&v, Layer::Router), Judgement::Bad, "{v:?}");
+        assert!(took < Duration::from_millis(1200), "took {took:?}");
+        // 1 answered round + 3 misses; the 443 sibling is never retried.
+        assert_eq!(prober.tcp_calls.load(Ordering::SeqCst), 4);
     }
 }
