@@ -1,0 +1,277 @@
+//! IPC commands. Each `#[tauri::command]` is a thin wrapper over a plain async
+//! `*_impl` function so tests can drive the logic without a Tauri runtime.
+
+use netscope_core::model::{Profile, Range};
+use netscope_core::monitor::system_clock;
+use netscope_core::store::Overview;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::State;
+
+use crate::state::AppState;
+
+const KEY_THEME: &str = "theme";
+const KEY_DENSITY: &str = "density";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum ThemeChoice {
+    Graphite,
+    Paper,
+    Midnight,
+    Forest,
+    Dusk,
+    Contrast,
+    FollowWindows,
+}
+
+impl ThemeChoice {
+    fn as_str(self) -> &'static str {
+        match self {
+            ThemeChoice::Graphite => "graphite",
+            ThemeChoice::Paper => "paper",
+            ThemeChoice::Midnight => "midnight",
+            ThemeChoice::Forest => "forest",
+            ThemeChoice::Dusk => "dusk",
+            ThemeChoice::Contrast => "contrast",
+            ThemeChoice::FollowWindows => "follow-windows",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "graphite" => ThemeChoice::Graphite,
+            "paper" => ThemeChoice::Paper,
+            "midnight" => ThemeChoice::Midnight,
+            "forest" => ThemeChoice::Forest,
+            "dusk" => ThemeChoice::Dusk,
+            "contrast" => ThemeChoice::Contrast,
+            "follow-windows" => ThemeChoice::FollowWindows,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum Density {
+    Compact,
+    Comfortable,
+}
+
+impl Density {
+    fn as_str(self) -> &'static str {
+        match self {
+            Density::Compact => "compact",
+            Density::Comfortable => "comfortable",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "compact" => Some(Density::Compact),
+            "comfortable" => Some(Density::Comfortable),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    pub density: Density,
+}
+
+pub async fn get_overview_impl(state: &AppState, range: Range) -> Result<Overview, String> {
+    let Some(id) = state.current_network() else {
+        return Err("No network yet".to_string());
+    };
+    let now_ms = system_clock()();
+    state
+        .reads
+        .overview(&id, range, now_ms)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn get_settings_impl(state: &AppState) -> Settings {
+    let map = state.reads.settings().await;
+    Settings {
+        theme: map
+            .get(KEY_THEME)
+            .and_then(|v| ThemeChoice::parse(v))
+            .unwrap_or(ThemeChoice::Graphite),
+        density: map
+            .get(KEY_DENSITY)
+            .and_then(|v| Density::parse(v))
+            .unwrap_or(Density::Comfortable),
+    }
+}
+
+/// Queues a write, then waits until the writer has applied it so the next read
+/// sees it.
+async fn write_through(state: &AppState, write: impl FnOnce(&AppState)) {
+    write(state);
+    let writer = std::sync::Arc::clone(&state.writer);
+    if let Err(e) = tokio::task::spawn_blocking(move || writer.flush()).await {
+        tracing::warn!(error = %e, "store flush task failed");
+    }
+}
+
+pub async fn set_theme_impl(state: &AppState, theme: ThemeChoice) {
+    write_through(state, |s| s.writer.set_setting(KEY_THEME, theme.as_str())).await;
+}
+
+pub async fn set_density_impl(state: &AppState, density: Density) {
+    write_through(state, |s| {
+        s.writer.set_setting(KEY_DENSITY, density.as_str())
+    })
+    .await;
+}
+
+pub async fn set_network_profile_impl(state: &AppState, network_id: &str, profile: Profile) {
+    write_through(state, |s| s.writer.set_profile(network_id, profile)).await;
+}
+
+#[tauri::command]
+pub async fn get_overview(state: State<'_, AppState>, range: Range) -> Result<Overview, String> {
+    get_overview_impl(&state, range).await
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
+    Ok(get_settings_impl(&state).await)
+}
+
+#[tauri::command]
+pub async fn set_theme(state: State<'_, AppState>, theme: ThemeChoice) -> Result<(), String> {
+    set_theme_impl(&state, theme).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_density(state: State<'_, AppState>, density: Density) -> Result<(), String> {
+    set_density_impl(&state, density).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_network_profile(
+    state: State<'_, AppState>,
+    network_id: String,
+    profile: Profile,
+) -> Result<(), String> {
+    set_network_profile_impl(&state, &network_id, profile).await;
+    Ok(())
+}
+
+/// Debug builds only: the next probe call panics, to exercise the supervisor.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn debug_panic_monitor(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .panic_flag
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use netscope_core::model::{LayerState, Sample, SampleKind};
+    use netscope_core::store::{open_store, ReadPool, WriteBatch};
+
+    use super::*;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+        state: AppState,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netscope.db");
+        let (writer, _) = open_store(&path, 0).unwrap();
+        let reads = ReadPool::open(&path).unwrap();
+        let state = AppState::new(reads, Arc::new(writer));
+        Fixture {
+            _dir: dir,
+            path,
+            state,
+        }
+    }
+
+    /// Two minutes of 5 s ticks ending now, for network "a".
+    fn seed_two_minutes(state: &AppState, now_ms: i64) {
+        let mut samples = Vec::new();
+        for i in 0..24i64 {
+            let ts_ms = now_ms - (24 - i) * 5_000;
+            for kind in [
+                SampleKind::Router,
+                SampleKind::Isp,
+                SampleKind::Internet,
+                SampleKind::Dns,
+            ] {
+                samples.push(Sample {
+                    network_id: "a".into(),
+                    kind,
+                    ts_ms,
+                    value: Some(10.0),
+                    ok: true,
+                });
+            }
+        }
+        state.writer.send(WriteBatch {
+            samples,
+            state: Some((
+                "a".into(),
+                now_ms,
+                [(SampleKind::Router, LayerState::Ok)].into_iter().collect(),
+            )),
+            incidents: Vec::new(),
+            network_seen: Some(("a".into(), "Home Wi-Fi".into(), now_ms)),
+        });
+        state.writer.flush();
+    }
+
+    #[tokio::test]
+    async fn get_overview_returns_six_layers_for_current_network() {
+        let fx = fixture();
+        seed_two_minutes(&fx.state, system_clock()());
+        assert!(get_overview_impl(&fx.state, Range::H1).await.is_err());
+        fx.state.set_current_network(Some("a".into()));
+        let o = get_overview_impl(&fx.state, Range::H1).await.unwrap();
+        assert_eq!(o.network_id, "a");
+        assert_eq!(o.layers.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn settings_default_to_graphite_comfortable_and_persist() {
+        let fx = fixture();
+        let s = get_settings_impl(&fx.state).await;
+        assert_eq!(s.theme, ThemeChoice::Graphite);
+        assert_eq!(s.density, Density::Comfortable);
+
+        set_theme_impl(&fx.state, ThemeChoice::Dusk).await;
+        set_density_impl(&fx.state, Density::Compact).await;
+        let reopened = AppState::new(
+            ReadPool::open(&fx.path).unwrap(),
+            Arc::clone(&fx.state.writer),
+        );
+        let s = get_settings_impl(&reopened).await;
+        assert_eq!(s.theme, ThemeChoice::Dusk);
+        assert_eq!(s.density, Density::Compact);
+    }
+
+    #[tokio::test]
+    async fn set_network_profile_updates_profile() {
+        let fx = fixture();
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.set_current_network(Some("a".into()));
+        let before = get_overview_impl(&fx.state, Range::H1).await.unwrap();
+        assert_eq!(before.profile, Profile::Unknown);
+        set_network_profile_impl(&fx.state, "a", Profile::Home).await;
+        let after = get_overview_impl(&fx.state, Range::H1).await.unwrap();
+        assert_eq!(after.profile, Profile::Home);
+    }
+}

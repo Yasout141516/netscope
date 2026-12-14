@@ -19,13 +19,15 @@ const SPARK_BUCKETS: usize = 24;
 const PC_FRESH_MS: i64 = 15_000;
 const RECENT_INCIDENTS: i64 = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     Ms,
     Dbm,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
 pub struct LayerRow {
     pub layer: Layer,
     pub state: LayerState,
@@ -36,7 +38,8 @@ pub struct LayerRow {
     pub loss_pct: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
 pub struct IncidentRow {
     pub id: i64,
     pub start_ms: i64,
@@ -47,7 +50,8 @@ pub struct IncidentRow {
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
 pub struct Overview {
     pub network_id: String,
     pub label: String,

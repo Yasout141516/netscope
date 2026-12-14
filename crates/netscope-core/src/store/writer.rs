@@ -57,7 +57,8 @@ pub enum IncidentOp {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum StoreHealth {
     Ok,
     Failing { reason: String, buffered: usize },

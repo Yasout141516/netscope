@@ -60,6 +60,7 @@ pub struct Tick {
     pub wifi_rssi: Option<i32>,
 }
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CloseReason {
     Recovered,
@@ -79,6 +80,7 @@ impl CloseReason {
     }
 }
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DetectorEvent {
     StateChanged {

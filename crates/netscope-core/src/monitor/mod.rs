@@ -98,7 +98,8 @@ pub struct MonitorDeps {
     pub clock: Clock,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct TickSummary {
     pub network_id: NetworkId,
     pub ts_ms: i64,
