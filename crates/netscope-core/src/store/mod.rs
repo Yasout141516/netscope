@@ -17,6 +17,7 @@ use rusqlite::{Connection, ErrorCode};
 use crate::model::Profile;
 
 pub use read::{IncidentRow, LayerRow, Overview, ReadPool, Unit};
+pub(crate) use rollup::nearest_rank;
 pub use rollup::{prune, rollup_minute};
 pub use writer::{IncidentOp, RetryBuffer, StoreHealth, StoreWriter, WriteBatch};
 

@@ -277,6 +277,7 @@ mod tests {
     fn hop_only_loss_is_normal_and_blames_no_one() {
         let v = now(&[(Layer::Isp, Bad), (Layer::Internet, Good)]);
         assert_eq!(v.culprit, Culprit::None);
+        assert_eq!(v.confidence, Confidence::High);
         let isp = &v.layers[layer_index(Layer::Isp)];
         assert!(isp.hop_normal);
         assert!(isp
@@ -393,6 +394,17 @@ mod tests {
     #[test]
     fn dns_bad_with_internet_no_data_is_not_an_all_clear() {
         let v = now(&[(Layer::Dns, Bad), (Layer::Internet, NoData)]);
+        assert_not_sure_none(&v);
+        assert!(v
+            .detail
+            .starts_with("The first layer that looked wrong was DNS, but the evidence is mixed."));
+    }
+
+    #[test]
+    fn slow_only_layer_with_no_culprit_is_not_sure() {
+        // Slow DNS is only blamed while the internet is good; with the
+        // internet unmeasured nobody is blamed, and it is not an all-clear.
+        let v = now(&[(Layer::Dns, Slow), (Layer::Internet, NoData)]);
         assert_not_sure_none(&v);
         assert!(v
             .detail

@@ -173,12 +173,19 @@ fn window_stats(ring: &VecDeque<Obs>) -> (f64, Option<f64>) {
         return (loss, None);
     }
     rtts.sort_by(|a, b| a.total_cmp(b));
-    // Linear interpolation (numpy default, R-7).
-    let pos = 0.95 * (rtts.len() - 1) as f64;
+    (loss, p95_sorted(&rtts))
+}
+
+/// p95 of an ascending slice by linear interpolation (numpy default, R-7).
+pub(crate) fn p95_sorted(sorted: &[f64]) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let pos = 0.95 * (sorted.len() - 1) as f64;
     let lo = pos.floor() as usize;
-    let hi = (lo + 1).min(rtts.len() - 1);
+    let hi = (lo + 1).min(sorted.len() - 1);
     let frac = pos - lo as f64;
-    (loss, Some(rtts[lo] + (rtts[hi] - rtts[lo]) * frac))
+    Some(sorted[lo] + (sorted[hi] - sorted[lo]) * frac)
 }
 
 fn classify(ring: &VecDeque<Obs>, threshold: f64) -> Class {

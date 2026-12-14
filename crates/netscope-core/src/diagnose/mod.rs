@@ -2,8 +2,10 @@
 //! failing layer. Pure and synchronous; evidence is built elsewhere.
 
 mod copy;
+pub mod evidence;
 mod verdict;
 
+pub use evidence::{evidence, EvidenceInput, PcFacts, RollupRow};
 pub use verdict::verdict;
 
 use crate::model::Layer;

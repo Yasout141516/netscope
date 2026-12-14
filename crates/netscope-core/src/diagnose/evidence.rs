@@ -1,0 +1,456 @@
+//! Turns stored samples (or 1-minute roll-ups once raw samples have aged out)
+//! into the per-layer evidence the verdict engine reads.
+
+use super::{layer_index, Judgement, LayerEvidence, LayerFacts, LAYER_ORDER};
+use crate::model::{Layer, Sample, SampleKind};
+use crate::monitor::detector::p95_sorted;
+use crate::monitor::Thresholds;
+use crate::store::nearest_rank;
+
+const MIN_SAMPLES: u32 = 6;
+const WIFI_SLOW_BELOW: f64 = -75.0;
+const HEAVY_FRACTION: f64 = 0.8;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KindStats {
+    pub n: u32,
+    pub lost: u32,
+    pub p95: Option<f64>,
+    pub median: Option<f64>,
+    /// Samples over the threshold (roll-ups: minutes whose p95 is over it).
+    pub over_threshold: u32,
+    /// Longest run of consecutive timeouts; `None` when built from roll-ups.
+    pub max_timeout_run: Option<u32>,
+}
+
+fn sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    v
+}
+
+/// Median of an ascending slice.
+fn median_sorted(v: &[f64]) -> Option<f64> {
+    let n = v.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(v[n / 2]),
+        _ => Some((v[n / 2 - 1] + v[n / 2]) / 2.0),
+    }
+}
+
+/// `samples` must be in `ts_ms` order. A sample without a finite value counts
+/// as lost, the same as the detector.
+pub fn stats_from_samples(
+    samples: &[Sample],
+    kind: SampleKind,
+    threshold: Option<f64>,
+) -> KindStats {
+    let mut n = 0;
+    let mut lost = 0;
+    let mut run = 0;
+    let mut max_run = 0;
+    let mut over = 0;
+    let mut vals = Vec::new();
+    for smp in samples.iter().filter(|s| s.kind == kind) {
+        n += 1;
+        match smp.value.filter(|v| smp.ok && v.is_finite()) {
+            Some(v) => {
+                run = 0;
+                vals.push(v);
+                if threshold.is_some_and(|t| v > t) {
+                    over += 1;
+                }
+            }
+            None => {
+                lost += 1;
+                run += 1;
+                max_run = max_run.max(run);
+            }
+        }
+    }
+    let vals = sorted(vals);
+    KindStats {
+        n,
+        lost,
+        p95: p95_sorted(&vals),
+        median: median_sorted(&vals),
+        over_threshold: over,
+        max_timeout_run: Some(max_run),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RollupRow {
+    pub kind: SampleKind,
+    pub n: u32,
+    pub lost: u32,
+    pub p50: Option<f64>,
+    pub p95: Option<f64>,
+}
+
+/// p95 is the nearest-rank p95 over the minute p95s, as Overview does.
+/// `over_threshold` counts minutes whose p95 is over `threshold`. (Deviation
+/// from the brief's signature, which had no way to pass the threshold.)
+pub fn stats_from_rollups(
+    rows: &[RollupRow],
+    kind: SampleKind,
+    threshold: Option<f64>,
+) -> KindStats {
+    let rows: Vec<&RollupRow> = rows.iter().filter(|r| r.kind == kind).collect();
+    let p95s = sorted(rows.iter().filter_map(|r| r.p95).collect());
+    let p50s = sorted(rows.iter().filter_map(|r| r.p50).collect());
+    KindStats {
+        n: rows.iter().map(|r| r.n).sum(),
+        lost: rows.iter().map(|r| r.lost).sum(),
+        p95: nearest_rank(&p95s, 95),
+        median: median_sorted(&p50s),
+        over_threshold: threshold.map_or(0, |t| p95s.iter().filter(|&&p| p > t).count() as u32),
+        max_timeout_run: None,
+    }
+}
+
+fn loss_pct(s: &KindStats) -> f64 {
+    if s.n == 0 {
+        0.0
+    } else {
+        f64::from(s.lost) / f64::from(s.n) * 100.0
+    }
+}
+
+/// The layer-judgement rules over an evidence window (RTT kinds only).
+pub fn judge(s: &KindStats, threshold: f64) -> Judgement {
+    if s.n < MIN_SAMPLES {
+        return Judgement::NoData;
+    }
+    let loss = loss_pct(s);
+    if loss > 20.0 || s.max_timeout_run.is_some_and(|r| r >= 3) {
+        Judgement::Bad
+    } else if (loss >= 3.0 && s.lost >= 2)
+        || (s.p95.is_some_and(|p| p > threshold) && s.over_threshold >= 2)
+    {
+        Judgement::Slow
+    } else {
+        Judgement::Good
+    }
+}
+
+pub fn judge_wifi(s: &KindStats, is_wifi: bool) -> Judgement {
+    if !is_wifi {
+        return Judgement::NotUsed;
+    }
+    match s.median {
+        Some(m) if s.n >= MIN_SAMPLES => {
+            if m < WIFI_SLOW_BELOW {
+                Judgement::Slow
+            } else {
+                Judgement::Good
+            }
+        }
+        _ => Judgement::NoData,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PcFacts {
+    pub connected: bool,
+    pub adapter: Option<String>,
+    pub ipv4: Option<String>,
+    pub gateway: Option<String>,
+    pub wifi_adapter_present: bool,
+}
+
+pub struct EvidenceInput<'a> {
+    pub samples: &'a [Sample],
+    pub rollups: &'a [RollupRow],
+    pub thresholds: Thresholds,
+    pub is_wifi: bool,
+    pub isp_hop_known: bool,
+    pub vpn: bool,
+    pub peak_throughput_7d: Option<f64>,
+    pub pc: PcFacts,
+}
+
+pub fn evidence(input: &EvidenceInput) -> LayerEvidence {
+    let use_samples = !input.samples.is_empty();
+    let stats = |kind: SampleKind, thr: Option<f64>| {
+        if use_samples {
+            stats_from_samples(input.samples, kind, thr)
+        } else {
+            stats_from_rollups(input.rollups, kind, thr)
+        }
+    };
+    let t = &input.thresholds;
+    let facts = |layer: Layer, judgement: Judgement, st: &KindStats, value: Option<f64>| {
+        let has = !matches!(judgement, Judgement::NotUsed);
+        LayerFacts {
+            layer,
+            judgement,
+            value,
+            loss_pct: (has && st.n > 0).then(|| loss_pct(st)),
+            n: if has { st.n } else { 0 },
+        }
+    };
+    let rtt = |layer: Layer, kind: SampleKind, thr: f64| {
+        let st = stats(kind, Some(thr));
+        facts(layer, judge(&st, thr), &st, st.p95)
+    };
+
+    let wifi_st = stats(SampleKind::WifiRssi, None);
+    let wifi_j = judge_wifi(&wifi_st, input.is_wifi);
+    let mut wifi = facts(Layer::Wifi, wifi_j, &wifi_st, wifi_st.median);
+    wifi.loss_pct = None;
+
+    let pc = LayerFacts {
+        layer: Layer::Pc,
+        judgement: if input.pc.connected {
+            Judgement::Good
+        } else {
+            Judgement::Bad
+        },
+        value: None,
+        loss_pct: None,
+        n: 0,
+    };
+
+    let mut layers = [pc; 6];
+    for (layer, f) in [
+        (Layer::Wifi, wifi),
+        (
+            Layer::Router,
+            rtt(Layer::Router, SampleKind::Router, t.router_ms),
+        ),
+        (Layer::Dns, rtt(Layer::Dns, SampleKind::Dns, t.dns_ms)),
+        (Layer::Isp, rtt(Layer::Isp, SampleKind::Isp, t.isp_ms)),
+        (
+            Layer::Internet,
+            rtt(Layer::Internet, SampleKind::Internet, t.internet_ms),
+        ),
+    ] {
+        layers[layer_index(layer)] = f;
+    }
+    debug_assert!(LAYER_ORDER
+        .iter()
+        .enumerate()
+        .all(|(i, l)| layers[i].layer == *l));
+
+    let max_throughput = if use_samples {
+        input
+            .samples
+            .iter()
+            .filter(|s| s.kind == SampleKind::Throughput && s.ok)
+            .filter_map(|s| s.value)
+            .reduce(f64::max)
+    } else {
+        input
+            .rollups
+            .iter()
+            .filter(|r| r.kind == SampleKind::Throughput)
+            .filter_map(|r| r.p95)
+            .reduce(f64::max)
+    };
+    let heavy_own_traffic = match (max_throughput, input.peak_throughput_7d) {
+        (Some(m), Some(peak)) => m > HEAVY_FRACTION * peak,
+        _ => false,
+    };
+
+    LayerEvidence {
+        layers,
+        adapter: input.pc.adapter.clone(),
+        ipv4: input.pc.ipv4.clone(),
+        gateway: input.pc.gateway.clone(),
+        isp_hop_known: input.isp_hop_known,
+        vpn: input.vpn,
+        heavy_own_traffic,
+        wifi_adapter_present: input.pc.wifi_adapter_present,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnose::{verdict, Confidence, Culprit, Mode};
+
+    fn s(kind: SampleKind, i: i64, value: Option<f64>) -> Sample {
+        Sample {
+            network_id: "n".into(),
+            kind,
+            ts_ms: i * 5_000,
+            value,
+            ok: value.is_some(),
+        }
+    }
+
+    fn series(kind: SampleKind, vals: &[Option<f64>]) -> Vec<Sample> {
+        vals.iter()
+            .enumerate()
+            .map(|(i, v)| s(kind, i as i64, *v))
+            .collect()
+    }
+
+    fn router(vals: &[Option<f64>]) -> KindStats {
+        stats_from_samples(
+            &series(SampleKind::Router, vals),
+            SampleKind::Router,
+            Some(30.0),
+        )
+    }
+
+    fn input<'a>(samples: &'a [Sample], rollups: &'a [RollupRow]) -> EvidenceInput<'a> {
+        EvidenceInput {
+            samples,
+            rollups,
+            thresholds: Thresholds::default(),
+            is_wifi: false,
+            isp_hop_known: true,
+            vpn: false,
+            peak_throughput_7d: None,
+            pc: PcFacts {
+                connected: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn stats_count_loss_runs_and_threshold_hits() {
+        let mut v = vec![Some(5.0); 4];
+        v.extend([None, None, None]);
+        v.extend([Some(5.0), Some(40.0), Some(5.0), Some(5.0), Some(5.0)]);
+        let st = router(&v);
+        assert_eq!(st.n, 12);
+        assert_eq!(st.lost, 3);
+        assert_eq!(st.max_timeout_run, Some(3));
+        assert_eq!(st.over_threshold, 1);
+        assert!(st.p95.unwrap() > 5.0);
+    }
+
+    #[test]
+    fn judge_matches_the_detector_rules() {
+        let ok = |n: usize| vec![Some(5.0); n];
+        // 3 in a row -> Bad
+        let mut v = ok(9);
+        v.extend([None, None, None]);
+        assert_eq!(judge(&router(&v), 30.0), Judgement::Bad);
+        // 1 timeout of 12 -> Good
+        let mut v = ok(11);
+        v.push(None);
+        assert_eq!(judge(&router(&v), 30.0), Judgement::Good);
+        // 2 over 30 ms of 12, p95 over 30 -> Slow
+        let mut v = ok(10);
+        v.extend([Some(50.0), Some(60.0)]);
+        assert_eq!(judge(&router(&v), 30.0), Judgement::Slow);
+        // 5 samples -> NoData
+        assert_eq!(judge(&router(&ok(5)), 30.0), Judgement::NoData);
+        // 2 scattered timeouts of 12 (16.7%) -> Slow
+        let mut v = ok(12);
+        v[2] = None;
+        v[8] = None;
+        assert_eq!(judge(&router(&v), 30.0), Judgement::Slow);
+    }
+
+    fn minute(n: u32, lost: u32, p95: f64) -> RollupRow {
+        RollupRow {
+            kind: SampleKind::Router,
+            n,
+            lost,
+            p50: Some(p95 / 2.0),
+            p95: Some(p95),
+        }
+    }
+
+    #[test]
+    fn rollups_judge_on_loss_and_p95_only() {
+        let rows: Vec<_> = (0..10).map(|_| minute(12, 3, 5.0)).collect();
+        let st = stats_from_rollups(&rows, SampleKind::Router, Some(30.0));
+        assert_eq!((st.n, st.lost), (120, 30));
+        assert_eq!(st.max_timeout_run, None);
+        assert_eq!(judge(&st, 30.0), Judgement::Bad);
+        // Loss-free minutes with a slow p95 in two of them -> Slow.
+        let mut rows: Vec<_> = (0..10).map(|_| minute(12, 0, 5.0)).collect();
+        rows[3].p95 = Some(80.0);
+        rows[4].p95 = Some(90.0);
+        let st = stats_from_rollups(&rows, SampleKind::Router, Some(30.0));
+        assert_eq!(st.over_threshold, 2);
+        assert_eq!(judge(&st, 30.0), Judgement::Slow);
+    }
+
+    #[test]
+    fn rollup_p95_is_nearest_rank_over_minute_p95s() {
+        let rows: Vec<_> = (1..=10).map(|i| minute(12, 0, f64::from(i))).collect();
+        let st = stats_from_rollups(&rows, SampleKind::Router, None);
+        // rank ceil(0.95 * 10) = 10 -> the largest minute p95.
+        assert_eq!(st.p95, Some(10.0));
+    }
+
+    #[test]
+    fn wifi_median_below_minus_75_is_slow() {
+        let w = |v: f64| {
+            let smp = series(SampleKind::WifiRssi, &[Some(v); 8]);
+            stats_from_samples(&smp, SampleKind::WifiRssi, None)
+        };
+        assert_eq!(judge_wifi(&w(-80.0), true), Judgement::Slow);
+        assert_eq!(judge_wifi(&w(-60.0), true), Judgement::Good);
+        assert_eq!(judge_wifi(&w(-80.0), false), Judgement::NotUsed);
+        let few = stats_from_samples(
+            &series(SampleKind::WifiRssi, &[Some(-80.0); 3]),
+            SampleKind::WifiRssi,
+            None,
+        );
+        assert_eq!(judge_wifi(&few, true), Judgement::NoData);
+    }
+
+    fn healthy(kind: SampleKind, v: f64) -> Vec<Sample> {
+        series(kind, &[Some(v); 60])
+    }
+
+    fn all_healthy() -> Vec<Sample> {
+        let mut out = healthy(SampleKind::Router, 4.0);
+        out.extend(healthy(SampleKind::Isp, 12.0));
+        out.extend(healthy(SampleKind::Dns, 12.0));
+        out
+    }
+
+    #[test]
+    fn heavy_own_traffic_lowers_confidence() {
+        let mut smp = all_healthy();
+        let mut inet = vec![Some(19.0); 20];
+        inet.extend(vec![None; 40]);
+        smp.extend(series(SampleKind::Internet, &inet));
+        smp.extend(series(
+            SampleKind::Throughput,
+            &[Some(1e6), Some(9e6), Some(2e6)],
+        ));
+        let mut inp = input(&smp, &[]);
+        let calm = verdict(&evidence(&inp), Mode::Now);
+        assert_eq!(calm.culprit, Culprit::BeyondProvider);
+        assert_eq!(calm.confidence, Confidence::High);
+        inp.peak_throughput_7d = Some(10e6);
+        let ev = evidence(&inp);
+        assert!(ev.heavy_own_traffic);
+        assert_eq!(verdict(&ev, Mode::Now).confidence, Confidence::Low);
+        inp.peak_throughput_7d = Some(20e6);
+        assert!(!evidence(&inp).heavy_own_traffic);
+    }
+
+    #[test]
+    fn samples_win_over_rollups_when_both_exist() {
+        let smp = healthy(SampleKind::Router, 4.0);
+        let rows: Vec<_> = (0..10).map(|_| minute(12, 12, 500.0)).collect();
+        let ev = evidence(&input(&smp, &rows));
+        assert_eq!(ev.facts(Layer::Router).judgement, Judgement::Good);
+        assert_eq!(ev.facts(Layer::Router).n, 60);
+        let ev = evidence(&input(&[], &rows));
+        assert_eq!(ev.facts(Layer::Router).judgement, Judgement::Bad);
+        assert_eq!(ev.facts(Layer::Router).n, 120);
+    }
+
+    #[test]
+    fn pc_is_bad_when_not_connected() {
+        let mut inp = input(&[], &[]);
+        inp.pc.connected = false;
+        let ev = evidence(&inp);
+        assert_eq!(ev.facts(Layer::Pc).judgement, Judgement::Bad);
+        assert_eq!(ev.facts(Layer::Wifi).judgement, Judgement::NotUsed);
+        assert_eq!(ev.facts(Layer::Router).judgement, Judgement::NoData);
+    }
+}
