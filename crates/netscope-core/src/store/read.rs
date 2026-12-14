@@ -52,7 +52,7 @@ pub struct IncidentRow {
     pub peak_loss_pct: f64,
     pub peak_rtt_ms: f64,
     pub notes: Option<String>,
-    /// Set when the incident closes (and refreshed by diagnosis reads).
+    /// Stored by the writer when the incident closes; `NULL` while open.
     pub culprit: Option<Culprit>,
     pub confidence: Option<Confidence>,
 }

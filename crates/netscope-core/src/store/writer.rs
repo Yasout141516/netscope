@@ -566,17 +566,12 @@ impl Worker {
                 fail_mid = true;
             }
         }
-        write_batch(&mut self.conn, batch, fail_mid)?;
+        let closed = write_batch(&mut self.conn, batch, fail_mid)?;
         // The batch is committed. A verdict failure must never undo or retry it.
         let now = self.now_ms();
-        for op in &batch.incidents {
-            if let IncidentOp::Close {
-                network_id, end_ms, ..
-            } = op
-            {
-                if let Err(e) = store_culprit(&self.conn, network_id, *end_ms, now) {
-                    tracing::warn!(error = %e, network = %network_id, "incident verdict failed");
-                }
+        for id in closed {
+            if let Err(e) = store_culprit(&self.conn, id, now) {
+                tracing::warn!(error = %e, incident = id, "incident verdict failed");
             }
         }
         Ok(())
@@ -585,29 +580,18 @@ impl Worker {
 
 /// Runs the verdict over the just-closed incident's window and stores its
 /// culprit and confidence (1.0 High / 0.0 Low).
-fn store_culprit(
-    conn: &Connection,
-    network_id: &str,
-    end_ms: i64,
-    now_ms: i64,
-) -> rusqlite::Result<()> {
-    let row: Option<(i64, i64, bool)> = conn
-        .query_row(
-            "SELECT id, start_ms, vpn FROM incidents \
-             WHERE network_id = ?1 AND end_ms = ?2 \
-             ORDER BY start_ms DESC, id DESC LIMIT 1",
-            params![network_id, end_ms],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
-        )
-        .optional()?;
-    let Some((id, start_ms, vpn)) = row else {
-        return Ok(());
-    };
+fn store_culprit(conn: &Connection, id: i64, now_ms: i64) -> rusqlite::Result<()> {
+    let (network_id, start_ms, end_ms, vpn): (String, i64, Option<i64>, bool) = conn.query_row(
+        "SELECT network_id, start_ms, end_ms, vpn FROM incidents WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
+    )?;
+    let end_ms = end_ms.unwrap_or(start_ms).max(start_ms);
     let (v, _) = super::diag_read::window_verdict(
         conn,
-        network_id,
+        &network_id,
         start_ms,
-        end_ms.max(start_ms),
+        end_ms,
         vpn,
         now_ms,
         Mode::Past,
@@ -631,7 +615,13 @@ const LAST_SAMPLE_BEFORE: &str = "SELECT MAX(t) FROM (\
      UNION ALL SELECT (SELECT MAX(ts_ms) FROM samples WHERE network_id = ?1 AND kind = 'isp' AND ts_ms < ?2))";
 
 /// `fail_mid` is only ever true under test: fail after samples, before commit.
-fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rusqlite::Result<()> {
+/// Returns the ids of the incidents the batch closed.
+fn write_batch(
+    conn: &mut Connection,
+    batch: &WriteBatch,
+    fail_mid: bool,
+) -> rusqlite::Result<Vec<i64>> {
+    let mut closed = Vec::new();
     let tx = conn.transaction()?;
     {
         let mut ins = tx.prepare_cached(
@@ -710,10 +700,20 @@ fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rus
                 end_ms,
                 reason,
             } => {
-                tx.execute(
-                    &format!("UPDATE incidents SET end_ms = ?2, notes = ?3 WHERE {NEWEST_OPEN}"),
-                    params![network_id, end_ms, reason.note()],
-                )?;
+                let id: Option<i64> = tx
+                    .query_row(
+                        &format!("SELECT id FROM incidents WHERE {NEWEST_OPEN}"),
+                        [network_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(id) = id {
+                    tx.execute(
+                        "UPDATE incidents SET end_ms = ?2, notes = ?3 WHERE id = ?1",
+                        params![id, end_ms, reason.note()],
+                    )?;
+                    closed.push(id);
+                }
             }
         }
     }
@@ -726,7 +726,8 @@ fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rus
             params![id, label, profile_str(Profile::Unknown), ts],
         )?;
     }
-    tx.commit()
+    tx.commit()?;
+    Ok(closed)
 }
 
 #[cfg(test)]

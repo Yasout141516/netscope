@@ -16,6 +16,26 @@ use super::read::{incident_row, IncidentRow, INCIDENT_COLS};
 use super::rollup::{DAY_MS, SAMPLE_RETENTION_MS};
 use super::StoreError;
 
+const ALL_KINDS: [SampleKind; 6] = [
+    SampleKind::Router,
+    SampleKind::Isp,
+    SampleKind::Internet,
+    SampleKind::Dns,
+    SampleKind::WifiRssi,
+    SampleKind::Throughput,
+];
+/// Every query below names `network_id` and `kind`, so each is a primary-key
+/// range seek (the EXPLAIN QUERY PLAN test pins this).
+const RAW_SAMPLES_SQL: &str = "SELECT ts_ms, value, ok FROM samples \
+     WHERE network_id = ?1 AND kind = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4 ORDER BY ts_ms";
+const ROLLUP_ROWS_SQL: &str = "SELECT minute_ms, n, lost, p50, p95 FROM rollup_1m \
+     WHERE network_id = ?1 AND kind = ?2 AND minute_ms >= ?3 AND minute_ms <= ?4 ORDER BY minute_ms";
+const PEAK_RAW_SQL: &str = "SELECT MAX(value) FROM samples \
+     WHERE network_id = ?1 AND kind = 'throughput' AND ok = 1 AND ts_ms >= ?2 AND ts_ms <= ?3";
+const PEAK_ROLLUP_SQL: &str = "SELECT MAX(p95) FROM rollup_1m \
+     WHERE network_id = ?1 AND kind = 'throughput' AND minute_ms >= ?2 AND minute_ms <= ?3";
+const EXISTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM samples \
+     WHERE network_id = ?1 AND kind = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4)";
 const CHART_BUCKETS: usize = 24;
 const MINUTE_MS: i64 = 60_000;
 /// Least context shown on either side of an incident in its chart.
@@ -60,12 +80,18 @@ pub(super) fn use_raw(
     if start_ms < now_ms - SAMPLE_RETENTION_MS {
         return Ok(false);
     }
-    c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM samples \
-         WHERE network_id = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3)",
-        params![network_id, start_ms, end_ms],
-        |r| r.get(0),
-    )
+    // One primary-key seek per kind; never a scan of the network's rows.
+    for kind in ALL_KINDS {
+        let any: bool = c.query_row(
+            EXISTS_SQL,
+            params![network_id, kind.as_str(), start_ms, end_ms],
+            |r| r.get(0),
+        )?;
+        if any {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn raw_samples(
@@ -74,18 +100,14 @@ fn raw_samples(
     from: i64,
     to: i64,
 ) -> rusqlite::Result<Vec<Sample>> {
-    let mut st = c.prepare_cached(
-        "SELECT kind, ts_ms, value, ok FROM samples \
-         WHERE network_id = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3 ORDER BY ts_ms",
-    )?;
-    let rows = st.query_map(params![network_id, from, to], |r| {
-        let kind: String = r.get(0)?;
-        Ok((kind, r.get::<_, i64>(1)?, r.get(2)?, r.get::<_, i64>(3)?))
-    })?;
+    let mut st = c.prepare_cached(RAW_SAMPLES_SQL)?;
     let mut out = Vec::new();
-    for row in rows {
-        let (kind, ts_ms, value, ok) = row?;
-        if let Some(kind) = SampleKind::parse(&kind) {
+    for kind in ALL_KINDS {
+        let rows = st.query_map(params![network_id, kind.as_str(), from, to], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, i64>(2)?))
+        })?;
+        for row in rows {
+            let (ts_ms, value, ok) = row?;
             out.push(Sample {
                 network_id: network_id.to_string(),
                 kind,
@@ -95,6 +117,8 @@ fn raw_samples(
             });
         }
     }
+    // Stable: each kind stays in time order.
+    out.sort_by_key(|s| s.ts_ms);
     Ok(out)
 }
 
@@ -106,25 +130,20 @@ fn rollup_rows(
     to: i64,
 ) -> rusqlite::Result<Vec<(i64, RollupRow)>> {
     let first_minute = from - from.rem_euclid(MINUTE_MS);
-    let mut st = c.prepare_cached(
-        "SELECT kind, minute_ms, n, lost, p50, p95 FROM rollup_1m \
-         WHERE network_id = ?1 AND minute_ms >= ?2 AND minute_ms <= ?3 ORDER BY minute_ms",
-    )?;
-    let rows = st.query_map(params![network_id, first_minute, to], |r| {
-        let kind: String = r.get(0)?;
-        Ok((
-            kind,
-            r.get::<_, i64>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get(4)?,
-            r.get(5)?,
-        ))
-    })?;
+    let mut st = c.prepare_cached(ROLLUP_ROWS_SQL)?;
     let mut out = Vec::new();
-    for row in rows {
-        let (kind, minute, n, lost, p50, p95) = row?;
-        if let Some(kind) = SampleKind::parse(&kind) {
+    for kind in ALL_KINDS {
+        let rows = st.query_map(params![network_id, kind.as_str(), first_minute, to], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (minute, n, lost, p50, p95) = row?;
             out.push((
                 minute,
                 RollupRow {
@@ -137,6 +156,7 @@ fn rollup_rows(
             ));
         }
     }
+    out.sort_by_key(|(minute, _)| *minute);
     Ok(out)
 }
 
@@ -148,18 +168,12 @@ pub(super) fn peak_throughput_7d(
     to_ms: i64,
 ) -> rusqlite::Result<Option<f64>> {
     let from = to_ms - 7 * DAY_MS;
-    let raw: Option<f64> = c.query_row(
-        "SELECT MAX(value) FROM samples \
-         WHERE network_id = ?1 AND kind = 'throughput' AND ok = 1 AND ts_ms >= ?2 AND ts_ms <= ?3",
-        params![network_id, from, to_ms],
-        |r| r.get(0),
-    )?;
-    let rolled: Option<f64> = c.query_row(
-        "SELECT MAX(p95) FROM rollup_1m \
-         WHERE network_id = ?1 AND kind = 'throughput' AND minute_ms >= ?2 AND minute_ms <= ?3",
-        params![network_id, from, to_ms],
-        |r| r.get(0),
-    )?;
+    let raw: Option<f64> =
+        c.query_row(PEAK_RAW_SQL, params![network_id, from, to_ms], |r| r.get(0))?;
+    let rolled: Option<f64> =
+        c.query_row(PEAK_ROLLUP_SQL, params![network_id, from, to_ms], |r| {
+            r.get(0)
+        })?;
     Ok(match (raw, rolled) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
@@ -645,6 +659,79 @@ mod tests {
             .unwrap();
         assert_eq!(d.verdict.culprit, Culprit::Dns);
         assert_eq!(d.chart.second, SampleKind::Dns);
+    }
+
+    #[test]
+    fn diagnosis_queries_seek_the_primary_key() {
+        let f = fixture();
+        for (name, sql) in [
+            ("exists", EXISTS_SQL),
+            ("raw", RAW_SAMPLES_SQL),
+            ("rollup", ROLLUP_ROWS_SQL),
+            ("peak raw", PEAK_RAW_SQL),
+            ("peak rollup", PEAK_ROLLUP_SQL),
+        ] {
+            let mut st = f
+                .conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap();
+            let args: Vec<Box<dyn rusqlite::ToSql>> = match name {
+                "peak raw" | "peak rollup" => vec![Box::new("n"), Box::new(0i64), Box::new(1i64)],
+                _ => vec![
+                    Box::new("n"),
+                    Box::new("router"),
+                    Box::new(0i64),
+                    Box::new(1i64),
+                ],
+            };
+            let plan: Vec<String> = st
+                .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let plan = plan.join(" | ");
+            assert!(plan.contains("SEARCH"), "{name}: {plan}");
+            assert!(plan.contains("PRIMARY KEY"), "{name}: {plan}");
+            assert!(
+                !plan.contains("SCAN samples") && !plan.contains("SCAN rollup_1m"),
+                "{name}: {plan}"
+            );
+            assert!(!plan.contains("TEMP B-TREE"), "{name}: {plan}");
+        }
+    }
+
+    #[tokio::test]
+    async fn chart_padding_never_changes_the_verdict() {
+        // A short router outage inside a long healthy span: the verdict
+        // comes from the incident window only, matching the stored culprit.
+        let f = fixture();
+        let t0 = now() - 3_600_000;
+        let mut samples = five_minutes("n", t0, &[]);
+        samples.extend(five_minutes("n", t0 + 300_000, &[]));
+        samples.extend(five_minutes("n", t0 + 600_000, &[]));
+        let out_start = t0 + 300_000;
+        for s in samples.iter_mut() {
+            if s.kind == SampleKind::Router && s.ts_ms >= out_start && s.ts_ms < out_start + 60_000
+            {
+                s.value = None;
+                s.ok = false;
+            }
+        }
+        f.w.send(WriteBatch {
+            samples,
+            incidents: open_close("n", out_start, out_start + 60_000),
+            ..Default::default()
+        });
+        f.w.flush();
+        let d = f
+            .pool
+            .incident_diagnosis("n", incident_id(&f))
+            .await
+            .unwrap();
+        assert_eq!(d.verdict.culprit, Culprit::Router);
+        assert_eq!(d.incident.unwrap().culprit, Some(d.verdict.culprit));
     }
 
     #[tokio::test]
