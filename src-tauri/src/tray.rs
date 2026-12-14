@@ -1,5 +1,7 @@
 //! Tray icon, its menu, and the quit path.
 
+use std::time::Duration;
+
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
@@ -50,16 +52,21 @@ pub fn show_main(app: &AppHandle) {
     let _ = window.set_focus();
 }
 
-/// Stops the monitor first (closing any open incident and flushing the
-/// store), then exits.
+/// Longest Quit waits for the monitor to stop before exiting anyway.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Stops the monitor first (closing any open incident), flushes the store,
+/// then exits. A second Quit while one is in progress does nothing.
 pub fn quit_app(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let handle = app.state::<AppState>().supervisor.lock().await.take();
-        if let Some(handle) = handle {
-            handle.shutdown().await;
+        if app
+            .state::<AppState>()
+            .shutdown_once(SHUTDOWN_TIMEOUT)
+            .await
+        {
+            tracing::info!("quitting");
+            app.exit(0);
         }
-        tracing::info!("quitting");
-        app.exit(0);
     });
 }
