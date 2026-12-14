@@ -53,54 +53,84 @@ fn flush_group(conn: &Connection, g: Group) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Rolls every whole minute in `[from_ms, to_ms)` (both minute-aligned) with a
-/// single scan. Returns the number of rollup rows upserted.
+/// Every distinct `(network_id, kind)` in `table` (`samples` or `rollup_1m`),
+/// found by seeking from one primary-key prefix to the next instead of
+/// scanning rows, so the cost is one index probe per series.
+fn series(conn: &Connection, table: &str) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT network_id, kind FROM {table} \
+         WHERE (network_id, kind) > (?1, ?2) ORDER BY network_id, kind LIMIT 1"
+    ))?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    // Empty strings sort before any real id/kind.
+    let mut last = (String::new(), String::new());
+    loop {
+        let next = st
+            .query_row(params![last.0, last.1], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        match next {
+            Some(pair) => {
+                last = pair.clone();
+                out.push(pair);
+            }
+            None => return Ok(out),
+        }
+    }
+}
+
+/// Rolls every whole minute in `[from_ms, to_ms)` (both minute-aligned), one
+/// primary-key-prefix range scan per `(network, kind)` series. Returns the
+/// number of rollup rows upserted.
 pub(crate) fn rollup_range(conn: &Connection, from_ms: i64, to_ms: i64) -> rusqlite::Result<usize> {
     let tx = conn.unchecked_transaction()?;
     let mut upserted = 0;
     {
         let mut st = tx.prepare_cached(
-            "SELECT network_id, kind, ts_ms, value, ok FROM samples \
-             WHERE ts_ms >= ?1 AND ts_ms < ?2 ORDER BY network_id, kind, ts_ms",
+            "SELECT ts_ms, value, ok FROM samples \
+             WHERE network_id = ?1 AND kind = ?2 AND ts_ms >= ?3 AND ts_ms < ?4 \
+             ORDER BY ts_ms",
         )?;
-        let mut rows = st.query(params![from_ms, to_ms])?;
-        let mut cur: Option<Group> = None;
-        while let Some(r) = rows.next()? {
-            let network_id: String = r.get(0)?;
-            let kind: String = r.get(1)?;
-            let ts: i64 = r.get(2)?;
-            let value: Option<f64> = r.get(3)?;
-            let ok: i64 = r.get(4)?;
-            let minute_ms = ts - ts.rem_euclid(MINUTE_MS);
-            let same = cur.as_ref().is_some_and(|g| {
-                g.network_id == network_id && g.kind == kind && g.minute_ms == minute_ms
-            });
-            if !same {
-                if let Some(g) = cur.take() {
-                    flush_group(&tx, g)?;
-                    upserted += 1;
+        for (network_id, kind) in series(&tx, "samples")? {
+            let mut rows = st.query(params![network_id, kind, from_ms, to_ms])?;
+            let mut cur: Option<Group> = None;
+            while let Some(r) = rows.next()? {
+                let ts: i64 = r.get(0)?;
+                let value: Option<f64> = r.get(1)?;
+                let ok: i64 = r.get(2)?;
+                let minute_ms = ts - ts.rem_euclid(MINUTE_MS);
+                let g = match cur {
+                    Some(ref mut g) if g.minute_ms == minute_ms => g,
+                    _ => {
+                        if let Some(done) = cur.take() {
+                            flush_group(&tx, done)?;
+                            upserted += 1;
+                        }
+                        cur.insert(Group {
+                            network_id: network_id.clone(),
+                            kind: kind.clone(),
+                            minute_ms,
+                            n: 0,
+                            lost: 0,
+                            values: Vec::new(),
+                        })
+                    }
+                };
+                g.n += 1;
+                if ok == 0 {
+                    g.lost += 1;
                 }
-                cur = Some(Group {
-                    network_id,
-                    kind,
-                    minute_ms,
-                    n: 0,
-                    lost: 0,
-                    values: Vec::new(),
-                });
+                if let (1, Some(v)) = (ok, value) {
+                    g.values.push(v);
+                }
             }
-            let g = cur.as_mut().expect("group set above");
-            g.n += 1;
-            if ok == 0 {
-                g.lost += 1;
+            if let Some(g) = cur.take() {
+                flush_group(&tx, g)?;
+                upserted += 1;
             }
-            if let (1, Some(v)) = (ok, value) {
-                g.values.push(v);
-            }
-        }
-        if let Some(g) = cur.take() {
-            flush_group(&tx, g)?;
-            upserted += 1;
         }
     }
     tx.commit()?;
@@ -115,31 +145,36 @@ pub fn rollup_minute(conn: &Connection, minute_ms: i64) -> rusqlite::Result<usiz
 /// Deletes samples older than 7 days and rollups older than 90 days, 10 000
 /// rows per transaction. Returns `(samples, rollups)` deleted.
 pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<(usize, usize)> {
-    let samples = delete_batches(
-        conn,
-        "DELETE FROM samples WHERE (network_id, kind, ts_ms) IN \
-         (SELECT network_id, kind, ts_ms FROM samples WHERE ts_ms < ?1 LIMIT ?2)",
-        now_ms - SAMPLE_RETENTION_MS,
-    )?;
-    let rollups = delete_batches(
-        conn,
-        "DELETE FROM rollup_1m WHERE (network_id, kind, minute_ms) IN \
-         (SELECT network_id, kind, minute_ms FROM rollup_1m WHERE minute_ms < ?1 LIMIT ?2)",
-        now_ms - ROLLUP_RETENTION_MS,
-    )?;
+    let samples = prune_table(conn, "samples", "ts_ms", now_ms - SAMPLE_RETENTION_MS)?;
+    let rollups = prune_table(conn, "rollup_1m", "minute_ms", now_ms - ROLLUP_RETENTION_MS)?;
     Ok((samples, rollups))
 }
 
-fn delete_batches(conn: &Connection, sql: &str, cutoff: i64) -> rusqlite::Result<usize> {
+/// Deletes rows older than `cutoff` one `(network, kind)` series at a time, so
+/// every subselect is a primary-key-prefix range scan.
+fn prune_table(
+    conn: &Connection,
+    table: &str,
+    ts_col: &str,
+    cutoff: i64,
+) -> rusqlite::Result<usize> {
+    let sql = format!(
+        "DELETE FROM {table} WHERE (network_id, kind, {ts_col}) IN \
+         (SELECT network_id, kind, {ts_col} FROM {table} \
+          WHERE network_id = ?1 AND kind = ?2 AND {ts_col} < ?3 LIMIT ?4)"
+    );
     let mut total = 0;
-    loop {
-        // Each statement is its own transaction.
-        let n = conn.execute(sql, params![cutoff, PRUNE_BATCH as i64])?;
-        total += n;
-        if n < PRUNE_BATCH {
-            return Ok(total);
+    for (network_id, kind) in series(conn, table)? {
+        loop {
+            // Each statement is its own transaction.
+            let n = conn.execute(&sql, params![network_id, kind, cutoff, PRUNE_BATCH as i64])?;
+            total += n;
+            if n < PRUNE_BATCH {
+                break;
+            }
         }
     }
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -221,5 +256,27 @@ mod tests {
         tx.commit().unwrap();
         assert_eq!(prune(&c, now).unwrap().0, PRUNE_BATCH + 5);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 0);
+    }
+
+    #[test]
+    fn rollup_and_prune_cover_every_network_and_kind() {
+        let (_d, c) = setup();
+        let now = 200 * DAY_MS;
+        let m = now - DAY_MS - (now - DAY_MS).rem_euclid(MINUTE_MS);
+        for (net, kind) in [("a", "dns"), ("a", "router"), ("b", "router")] {
+            c.execute(
+                "INSERT INTO samples VALUES (?1, ?2, ?3, 1.0, 1)",
+                params![net, kind, m],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO samples VALUES (?1, ?2, ?3, 1.0, 1)",
+                params![net, kind, now - 8 * DAY_MS],
+            )
+            .unwrap();
+        }
+        assert_eq!(rollup_range(&c, m, m + MINUTE_MS).unwrap(), 3);
+        assert_eq!(prune(&c, now).unwrap(), (3, 0));
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 3);
     }
 }

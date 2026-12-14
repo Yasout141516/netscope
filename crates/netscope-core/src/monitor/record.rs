@@ -186,7 +186,11 @@ mod tests {
 
     #[test]
     fn fixture_round_trips() {
-        let ticks = load_fixture(Path::new("tests/fixtures/handmade_router_outage.json")).unwrap();
+        let ticks = load_fixture(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/handmade_router_outage.json"),
+        )
+        .unwrap();
         assert_eq!(ticks.len(), 120);
         assert_eq!(ticks[60].router, Obs::Timeout);
         let mut d = Detector::new(Thresholds::default());
