@@ -147,6 +147,11 @@ pub fn rollup_minute(conn: &Connection, minute_ms: i64) -> rusqlite::Result<usiz
 pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<(usize, usize)> {
     let samples = prune_table(conn, "samples", "ts_ms", now_ms - SAMPLE_RETENTION_MS)?;
     let rollups = prune_table(conn, "rollup_1m", "minute_ms", now_ms - ROLLUP_RETENTION_MS)?;
+    // Traces keep the raw-sample retention; they are not part of the counts.
+    conn.execute(
+        "DELETE FROM traces WHERE ts_ms < ?1",
+        params![now_ms - SAMPLE_RETENTION_MS],
+    )?;
     Ok((samples, rollups))
 }
 
@@ -243,6 +248,26 @@ mod tests {
         assert_eq!(prune(&c, now).unwrap(), (1, 1));
         assert_eq!(count(&c, "SELECT COUNT(*) FROM samples"), 1);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM rollup_1m"), 1);
+    }
+
+    #[test]
+    fn traces_are_pruned_with_samples() {
+        let (_d, c) = setup();
+        let now = 200 * DAY_MS;
+        for age in [8, 6] {
+            c.execute(
+                "INSERT INTO traces VALUES ('n', ?1, '[]')",
+                [now - age * DAY_MS],
+            )
+            .unwrap();
+        }
+        prune(&c, now).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM traces"), 1);
+        assert_eq!(
+            count(&c, "SELECT ts_ms FROM traces"),
+            now - 6 * DAY_MS,
+            "the recent trace stays"
+        );
     }
 
     #[test]

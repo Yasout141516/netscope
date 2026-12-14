@@ -56,14 +56,67 @@ CREATE TABLE settings(
 );
 ";
 
+const V2: &str = "
+CREATE TABLE traces(
+    network_id TEXT NOT NULL,
+    ts_ms INTEGER NOT NULL,
+    hops_json TEXT NOT NULL,
+    PRIMARY KEY(network_id, ts_ms)
+) WITHOUT ROWID;
+
+ALTER TABLE incidents ADD COLUMN vpn INTEGER NOT NULL DEFAULT 0;
+";
+
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(V1)])
+    Migrations::new(vec![M::up(V1), M::up(V2)])
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{Migrations, M};
+    use rusqlite::Connection;
+
     #[test]
     fn migrations_are_valid() {
         super::migrations().validate().unwrap();
+    }
+
+    #[test]
+    fn migration_v2_adds_traces_and_incident_vpn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.db");
+        {
+            let mut c = Connection::open(&path).unwrap();
+            let v1_only = Migrations::new(vec![M::up(super::V1)]);
+            v1_only.to_latest(&mut c).unwrap();
+            c.execute(
+                "INSERT INTO incidents(network_id, start_ms, worst_kind) VALUES ('n', 5, 'dns')",
+                [],
+            )
+            .unwrap();
+            c.execute("INSERT INTO samples VALUES ('n','router',1,1.0,1)", [])
+                .unwrap();
+        }
+        let (w, _) = crate::store::open_store(&path, 0).unwrap();
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let (start, vpn): (i64, i64) = c
+            .query_row("SELECT start_ms, vpn FROM incidents", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            (start, vpn),
+            (5, 0),
+            "existing row survives, vpn defaults to 0"
+        );
+        let samples: i64 = c
+            .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(samples, 1);
+        let traces: i64 = c
+            .query_row("SELECT COUNT(*) FROM traces", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(traces, 0);
     }
 }

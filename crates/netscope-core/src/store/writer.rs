@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use crate::model::{LayerState, NetworkId, Profile, Sample, SampleKind};
 use crate::monitor::detector::CloseReason;
 use crate::monitor::record;
+use crate::net::isp::RouteTrace;
 
 use super::rollup::{prune, rollup_range};
 use super::{profile_str, NOTE_STOPPED};
@@ -42,6 +43,8 @@ pub enum IncidentOp {
         network_id: NetworkId,
         start_ms: i64,
         worst: SampleKind,
+        /// The default route was a VPN when the incident opened.
+        vpn: bool,
     },
     /// Applies to the network's newest open incident.
     Update {
@@ -140,6 +143,10 @@ pub(crate) enum WriterJob {
     SetSetting {
         key: String,
         value: String,
+    },
+    RecordTrace {
+        network_id: NetworkId,
+        trace: RouteTrace,
     },
     /// Dumps the network's samples in `[from_ms, to_ms]` into `dir`.
     RecordDump {
@@ -255,6 +262,17 @@ impl StoreWriter {
                 value: value.to_string(),
             }),
             "set_setting",
+        );
+    }
+
+    /// Non-blocking; stores one route trace for the network.
+    pub fn record_trace(&self, network_id: &str, trace: RouteTrace) {
+        self.try_send(
+            Msg::Job(WriterJob::RecordTrace {
+                network_id: network_id.to_string(),
+                trace,
+            }),
+            "record_trace",
         );
     }
 
@@ -403,6 +421,16 @@ impl Worker {
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     params![key, value],
                 )
+                .map(|_| ()),
+            WriterJob::RecordTrace { network_id, trace } => serde_json::to_string(&trace.hops)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+                .and_then(|json| {
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO traces(network_id, ts_ms, hops_json) \
+                             VALUES (?1, ?2, ?3)",
+                        params![network_id, trace.ts_ms, json],
+                    )
+                })
                 .map(|_| ()),
             WriterJob::RecordDump {
                 network_id,
@@ -595,6 +623,7 @@ fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rus
                 network_id,
                 start_ms,
                 worst,
+                vpn,
             } => {
                 // An incident still open here lost its Close. End it at the
                 // network's last sample before the new start (as startup does),
@@ -607,8 +636,9 @@ fn write_batch(conn: &mut Connection, batch: &WriteBatch, fail_mid: bool) -> rus
                     params![network_id, start_ms, NOTE_STOPPED],
                 )?;
                 tx.execute(
-                    "INSERT INTO incidents(network_id, start_ms, worst_kind) VALUES (?1, ?2, ?3)",
-                    params![network_id, start_ms, worst.as_str()],
+                    "INSERT INTO incidents(network_id, start_ms, worst_kind, vpn) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![network_id, start_ms, worst.as_str(), *vpn as i64],
                 )?;
             }
             IncidentOp::Update {
@@ -699,6 +729,7 @@ mod tests {
                 network_id: "n1".into(),
                 start_ms: 2,
                 worst: SampleKind::Router,
+                vpn: false,
             }],
             network_seen: Some(("n1".into(), "Home".into(), 3)),
         });
@@ -730,6 +761,7 @@ mod tests {
             network_id: "n".into(),
             start_ms: s,
             worst: SampleKind::Dns,
+            vpn: false,
         };
         w.send(WriteBatch {
             incidents: vec![
@@ -783,6 +815,46 @@ mod tests {
     }
 
     #[test]
+    fn record_trace_stores_hops_json_and_open_stores_vpn() {
+        use crate::net::isp::{HopRole, TraceHop};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.send(WriteBatch {
+            incidents: vec![IncidentOp::Open {
+                network_id: "n".into(),
+                start_ms: 1,
+                worst: SampleKind::Dns,
+                vpn: true,
+            }],
+            ..Default::default()
+        });
+        w.record_trace(
+            "n",
+            RouteTrace {
+                ts_ms: 7,
+                hops: vec![TraceHop {
+                    ttl: 1,
+                    addr: Some("192.168.0.1".into()),
+                    rtt_ms: Some(2.0),
+                    loss_pct: None,
+                    role: HopRole::Router,
+                }],
+            },
+        );
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(count(&c, "SELECT vpn FROM incidents"), 1);
+        let json: String = c
+            .query_row("SELECT hops_json FROM traces WHERE ts_ms = 7", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let hops: Vec<TraceHop> = serde_json::from_str(&json).unwrap();
+        assert_eq!(hops[0].role, HopRole::Router);
+    }
+
+    #[test]
     fn network_seen_never_changes_profile() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("n.db");
@@ -828,6 +900,7 @@ mod tests {
                 network_id: "n".into(),
                 start_ms: 1000,
                 worst: SampleKind::Dns,
+                vpn: false,
             }],
             ..Default::default()
         });
@@ -837,6 +910,7 @@ mod tests {
                 network_id: "n".into(),
                 start_ms: 7_200_000,
                 worst: SampleKind::Router,
+                vpn: false,
             }],
             ..Default::default()
         });
@@ -869,6 +943,7 @@ mod tests {
                 network_id: "n".into(),
                 start_ms: 1000,
                 worst: SampleKind::Isp,
+                vpn: false,
             }],
             ..Default::default()
         });
@@ -945,6 +1020,7 @@ mod tests {
                     network_id: format!("n{i}"),
                     start_ms: 100 - i, // descending ts: order must not come from ts
                     worst: SampleKind::Router,
+                    vpn: false,
                 }],
                 ..Default::default()
             });

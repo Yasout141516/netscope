@@ -44,34 +44,130 @@ fn outside_lan(ip: IpAddr, iface: &IfaceInfo) -> bool {
     }
 }
 
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopRole {
+    Router,
+    Lan,
+    /// The discovered ISP hop.
+    Provider,
+    Transit,
+    /// The anchor's own reply.
+    Internet,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct TraceHop {
+    pub ttl: u8,
+    pub addr: Option<String>,
+    pub rtt_ms: Option<f64>,
+    /// Share of the hop's probes that got no reply; `None` for a single probe.
+    pub loss_pct: Option<f64>,
+    pub role: HopRole,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteTrace {
+    pub ts_ms: i64,
+    pub hops: Vec<TraceHop>,
+}
+
+/// Walks TTL 1..=15 towards `anchor`, sending `probes_per_hop` probes per TTL,
+/// and stops after the anchor replies. A silent hop has no address and the
+/// `Transit` role.
+pub fn trace_route(
+    prober: &dyn Prober,
+    iface: &IfaceInfo,
+    anchor: IpAddr,
+    probes_per_hop: u8,
+) -> (IspDiscovery, Vec<TraceHop>) {
+    walk(prober, iface, anchor, probes_per_hop, false)
+}
+
 /// Walks TTL 1..=15 towards `anchor`. The first responding hop outside the LAN
 /// is the ISP hop (even if private/CGNAT); the walk continues to the first
 /// public hop (or the anchor) so the trace log can record it.
 pub fn discover_isp_hop(prober: &dyn Prober, iface: &IfaceInfo, anchor: IpAddr) -> IspDiscovery {
+    walk(prober, iface, anchor, 1, true).0
+}
+
+fn walk(
+    prober: &dyn Prober,
+    iface: &IfaceInfo,
+    anchor: IpAddr,
+    probes_per_hop: u8,
+    stop_at_first_public: bool,
+) -> (IspDiscovery, Vec<TraceHop>) {
+    let probes = probes_per_hop.max(1);
     let mut hop = IspHop::Unavailable;
     let mut first_public = None;
+    let mut hops = Vec::new();
     for ttl in 1..=MAX_TTL {
-        let (from, is_anchor) = match prober.icmp(anchor, ttl, HOP_TIMEOUT) {
-            ProbeResult::TtlExpired { from, .. } => (from, false),
-            ProbeResult::Reply { from, .. } => (from, true),
-            // Silent hops are normal; probe errors tell us nothing.
-            ProbeResult::Timeout | ProbeResult::Error(_) => continue,
-        };
-        if !outside_lan(from, iface) {
+        let mut found: Option<(IpAddr, bool)> = None;
+        let mut rtts = Vec::new();
+        let mut silent = 0u32;
+        for _ in 0..probes {
+            match prober.icmp(anchor, ttl, HOP_TIMEOUT) {
+                ProbeResult::TtlExpired { from, rtt_ms } => {
+                    found.get_or_insert((from, false));
+                    rtts.push(rtt_ms);
+                }
+                ProbeResult::Reply { from, rtt_ms } => {
+                    found.get_or_insert((from, true));
+                    rtts.push(rtt_ms);
+                }
+                // Silent hops are normal; probe errors tell us nothing.
+                ProbeResult::Timeout | ProbeResult::Error(_) => silent += 1,
+            }
+        }
+        let loss_pct = (probes > 1).then(|| f64::from(silent) * 100.0 / f64::from(probes));
+        let Some((from, is_anchor)) = found else {
+            hops.push(TraceHop {
+                ttl,
+                addr: None,
+                rtt_ms: None,
+                loss_pct,
+                role: HopRole::Transit,
+            });
             continue;
-        }
-        if hop == IspHop::Unavailable {
-            hop = IspHop::Hop(from);
-        }
-        if is_public(from) {
-            first_public = Some((ttl, from));
-            break;
+        };
+        let outside = outside_lan(from, iface);
+        let is_gateway = matches!(from, IpAddr::V4(v4) if Some(v4) == iface.gateway);
+        let role = if is_anchor {
+            HopRole::Internet
+        } else if is_gateway {
+            HopRole::Router
+        } else if !outside {
+            HopRole::Lan
+        } else if hop == IspHop::Unavailable {
+            HopRole::Provider
+        } else {
+            HopRole::Transit
+        };
+        hops.push(TraceHop {
+            ttl,
+            addr: Some(from.to_string()),
+            rtt_ms: Some(rtts.iter().sum::<f64>() / rtts.len() as f64),
+            loss_pct,
+            role,
+        });
+        if outside {
+            if hop == IspHop::Unavailable {
+                hop = IspHop::Hop(from);
+            }
+            if first_public.is_none() && is_public(from) {
+                first_public = Some((ttl, from));
+                if stop_at_first_public {
+                    break;
+                }
+            }
         }
         if is_anchor {
             break;
         }
     }
-    IspDiscovery { hop, first_public }
+    (IspDiscovery { hop, first_public }, hops)
 }
 
 #[cfg(test)]
@@ -188,6 +284,60 @@ mod tests {
         let a: IpAddr = "1.1.1.1".parse().unwrap();
         let p = FakeProber::new().script(ProbeKey::Icmp(a, 1), vec![ttl("192.168.0.1")]);
         assert_eq!(discover_isp_hop(&p, &iface(), a).hop, IspHop::Unavailable);
+    }
+
+    fn reply_from(ip: IpAddr, rtt: f64) -> ProbeResult {
+        ProbeResult::Reply {
+            rtt_ms: rtt,
+            from: ip,
+        }
+    }
+
+    #[test]
+    fn trace_lists_every_ttl_until_the_anchor() {
+        let a: IpAddr = "1.1.1.1".parse().unwrap();
+        let p = FakeProber::new()
+            .script(ProbeKey::Icmp(a, 1), vec![ttl("192.168.0.1")])
+            .script(ProbeKey::Icmp(a, 3), vec![ttl("10.1.1.1")])
+            .script(ProbeKey::Icmp(a, 4), vec![ttl("203.0.113.9")])
+            .script(ProbeKey::Icmp(a, 5), vec![reply_from(a, 9.0)])
+            .script(ProbeKey::Icmp(a, 6), vec![ttl("203.0.113.77")]);
+        let (d, hops) = trace_route(&p, &iface(), a, 1);
+        assert_eq!(d.hop, IspHop::Hop("10.1.1.1".parse().unwrap()));
+        let roles: Vec<HopRole> = hops.iter().map(|h| h.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                HopRole::Router,
+                HopRole::Transit,
+                HopRole::Provider,
+                HopRole::Transit,
+                HopRole::Internet
+            ]
+        );
+        assert_eq!(hops[1].addr, None);
+        assert_eq!(hops[1].rtt_ms, None);
+        assert_eq!(hops[2].addr.as_deref(), Some("10.1.1.1"));
+        assert!(hops.iter().all(|h| h.loss_pct.is_none()));
+    }
+
+    #[test]
+    fn three_probes_per_hop_give_loss() {
+        let a: IpAddr = "1.1.1.1".parse().unwrap();
+        let p = FakeProber::new()
+            .script(ProbeKey::Icmp(a, 1), vec![ttl("192.168.0.1")])
+            .script(ProbeKey::Icmp(a, 2), vec![ttl("10.1.1.1")])
+            .script(
+                ProbeKey::Icmp(a, 3),
+                vec![ttl("203.0.113.9"), ProbeResult::Timeout, ttl("203.0.113.9")],
+            )
+            .script(ProbeKey::Icmp(a, 4), vec![reply_from(a, 9.0)]);
+        let (_, hops) = trace_route(&p, &iface(), a, 3);
+        assert_eq!(hops.len(), 4);
+        let loss = hops[2].loss_pct.unwrap();
+        assert!((loss - 33.333).abs() < 0.01, "{loss}");
+        assert_eq!(hops[0].loss_pct, Some(0.0));
+        assert_eq!(hops[2].rtt_ms, Some(5.0));
     }
 
     #[test]

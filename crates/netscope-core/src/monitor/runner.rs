@@ -15,7 +15,7 @@ use super::tick::{outer_limit, run_tick, NetCtx, Probes};
 use super::{Clock, IfaceSource, MonitorConfig, MonitorDeps, MonitorEvent, ProbeExec, TickSummary};
 use crate::model::{MonitorHealth, NetworkId};
 use crate::net::iface::IfaceInfo;
-use crate::net::isp::{discover_isp_hop, IspDiscovery, IspHop};
+use crate::net::isp::{trace_route, IspDiscovery, IspHop, RouteTrace, TraceHop};
 use crate::probe::Prober;
 use crate::store::{IncidentOp, StoreWriter, WriteBatch};
 
@@ -44,7 +44,19 @@ pub(crate) async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
     }
 }
 
-type IspMsg = (u64, Result<IspDiscovery, Box<dyn Any + Send>>);
+/// Which background walk a result belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TraceKind {
+    /// Hourly/ISP discovery: one probe per hop.
+    Discovery,
+    /// Detailed trace taken when an incident opens.
+    Incident,
+}
+
+const INCIDENT_PROBES_PER_HOP: u8 = 3;
+
+type TraceOutcome = Result<(IspDiscovery, Vec<TraceHop>), Box<dyn Any + Send>>;
+type IspMsg = (u64, TraceKind, TraceOutcome);
 
 struct Monitor {
     cfg: MonitorConfig,
@@ -79,7 +91,7 @@ impl Drop for Monitor {
             .detector
             .close_now((self.clock)(), CloseReason::Shutdown);
         if let Some(ctx) = &self.ctx {
-            let ops = incident_ops(&ctx.network_id, &events);
+            let ops = incident_ops(&ctx.network_id, ctx.vpn, &events);
             if !ops.is_empty() {
                 self.store.send(WriteBatch {
                     incidents: ops,
@@ -90,7 +102,7 @@ impl Drop for Monitor {
     }
 }
 
-fn incident_ops(id: &NetworkId, events: &[DetectorEvent]) -> Vec<IncidentOp> {
+fn incident_ops(id: &NetworkId, vpn: bool, events: &[DetectorEvent]) -> Vec<IncidentOp> {
     events
         .iter()
         .filter_map(|e| match e {
@@ -98,6 +110,7 @@ fn incident_ops(id: &NetworkId, events: &[DetectorEvent]) -> Vec<IncidentOp> {
                 network_id: id.clone(),
                 start_ms: *start_ms,
                 worst: *worst,
+                vpn,
             }),
             DetectorEvent::IncidentUpdated {
                 worst,
@@ -150,7 +163,8 @@ impl Monitor {
     }
 
     fn send_incident_events(&mut self, id: &NetworkId, events: Vec<DetectorEvent>) {
-        let ops = incident_ops(id, &events);
+        let vpn = self.ctx.as_ref().is_some_and(|c| c.vpn);
+        let ops = incident_ops(id, vpn, &events);
         if !ops.is_empty() {
             self.store.send(WriteBatch {
                 incidents: ops,
@@ -307,12 +321,20 @@ impl Monitor {
 
     /// Never blocks the caller (except under the test-only inline executor).
     fn launch_discovery(&mut self) {
-        let (Some(info), Some(ctx)) = (self.last_info.clone(), &self.ctx) else {
-            return;
-        };
+        let Some(ctx) = &self.ctx else { return };
         let generation = ctx.generation;
         self.discovering = true;
         self.isp_retry_at = None;
+        self.launch_trace(generation, TraceKind::Discovery, 1);
+    }
+
+    /// Runs `trace_route` in the background and sends the result back through
+    /// the generation check. Never blocks the caller (except under the
+    /// test-only inline executor).
+    fn launch_trace(&mut self, generation: u64, kind: TraceKind, probes_per_hop: u8) {
+        let Some(info) = self.last_info.clone() else {
+            return;
+        };
         let prober: Arc<dyn Prober> = Arc::clone(&self.probes.prober);
         let anchor = self.cfg.anchors[0];
         match self.cfg.probe_exec {
@@ -320,7 +342,7 @@ impl Monitor {
                 let tx = self.isp_tx.clone();
                 tokio::spawn(async move {
                     let r = tokio::task::spawn_blocking(move || {
-                        discover_isp_hop(&*prober, &info, anchor)
+                        trace_route(&*prober, &info, anchor, probes_per_hop)
                     })
                     .await;
                     let outcome = match r {
@@ -328,15 +350,46 @@ impl Monitor {
                         Err(e) if e.is_panic() => Err(e.into_panic()),
                         Err(_) => return,
                     };
-                    let _ = tx.send((generation, outcome));
+                    let _ = tx.send((generation, kind, outcome));
                 });
             }
             #[cfg(test)]
             ProbeExec::Inline => {
-                let d = discover_isp_hop(&*prober, &info, anchor);
+                let d = trace_route(&*prober, &info, anchor, probes_per_hop);
                 let now = (self.clock)();
-                self.apply_isp(generation, d, now);
+                self.apply_trace(generation, kind, d, now);
             }
+        }
+    }
+
+    /// One detailed trace per opened incident, never on a fallback-id network.
+    fn trace_for_opened_incident(&mut self, events: &[DetectorEvent]) {
+        let opened = events
+            .iter()
+            .any(|e| matches!(e, DetectorEvent::IncidentOpened { .. }));
+        let Some(ctx) = &self.ctx else { return };
+        if opened && !ctx.identity_fallback {
+            let generation = ctx.generation;
+            self.launch_trace(generation, TraceKind::Incident, INCIDENT_PROBES_PER_HOP);
+        }
+    }
+
+    fn apply_trace(
+        &mut self,
+        generation: u64,
+        kind: TraceKind,
+        (d, hops): (IspDiscovery, Vec<TraceHop>),
+        now: i64,
+    ) {
+        let Some(ctx) = &mut self.ctx else { return };
+        if ctx.generation != generation {
+            tracing::debug!("discarding route trace from an older network");
+            return;
+        }
+        self.store
+            .record_trace(&ctx.network_id, RouteTrace { ts_ms: now, hops });
+        if kind == TraceKind::Discovery {
+            self.apply_isp(generation, d, now);
         }
     }
 
@@ -359,8 +412,8 @@ impl Monitor {
 
     fn on_isp_msg(&mut self, msg: IspMsg, now: i64) {
         match msg {
-            (generation, Ok(d)) => self.apply_isp(generation, d, now),
-            (_, Err(payload)) => std::panic::resume_unwind(payload),
+            (generation, kind, Ok(d)) => self.apply_trace(generation, kind, d, now),
+            (_, _, Err(payload)) => std::panic::resume_unwind(payload),
         }
     }
 
@@ -406,10 +459,11 @@ impl Monitor {
         self.store.send(WriteBatch {
             samples,
             state: Some((id.clone(), now, states.clone())),
-            incidents: incident_ops(&id, &events),
+            incidents: incident_ops(&id, ctx.vpn, &events),
             network_seen: Some((id.clone(), label, now)),
         });
         self.record_closed(&id, &events);
+        self.trace_for_opened_incident(&events);
         for e in events {
             self.emit(MonitorEvent::Detector(e));
         }
@@ -787,6 +841,102 @@ mod tests {
         handle.shutdown().await;
     }
 
+    fn traces(c: &rusqlite::Connection) -> Vec<Vec<TraceHop>> {
+        c.prepare("SELECT hops_json FROM traces ORDER BY ts_ms")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| serde_json::from_str(&r.unwrap()).unwrap())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discovery_stores_a_trace() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(healthy_prober(), iface.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(2)).await;
+        let t = traces(&fx.db());
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0][0].addr.as_deref(), Some("203.0.113.9"));
+        assert!(t[0].iter().all(|h| h.loss_pct.is_none()));
+        handle.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn incident_open_records_one_detailed_trace() {
+        let fx = Fixture::new();
+        let iface = FakeIface::new(home_iface());
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(dns_down_prober(), iface.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(22)).await; // incident open since tick 2, still open
+        let t = traces(&fx.db());
+        let detailed = t
+            .iter()
+            .filter(|hops| hops.iter().any(|h| h.loss_pct.is_some()))
+            .count();
+        assert_eq!(detailed, 1, "exactly one detailed trace");
+        assert_eq!(t.len(), 2, "plus the discovery trace");
+        handle.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fallback_id_network_gets_no_incident_trace() {
+        let fx = Fixture::new();
+        let mut no_mac = home_iface();
+        no_mac.gateway_mac = None;
+        let iface = FakeIface::new(no_mac);
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(dns_down_prober(), iface.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(32)).await;
+        let c = fx.db();
+        let incidents: i64 = c
+            .query_row("SELECT COUNT(*) FROM incidents", [], |r| r.get(0))
+            .unwrap();
+        assert!(incidents >= 1);
+        let t = traces(&c);
+        assert!(t.iter().all(|h| h.iter().all(|x| x.loss_pct.is_none())));
+        handle.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn open_incident_records_vpn() {
+        let fx = Fixture::new();
+        let mut vpn = home_iface();
+        vpn.is_vpn = true;
+        let iface = FakeIface::new(vpn);
+        let (ev_tx, _ev_rx) = mpsc::channel(256);
+        let fx2 = fx.clone();
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(dns_down_prober(), iface.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await;
+        let v: i64 = fx
+            .db()
+            .query_row("SELECT vpn FROM incidents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 1);
+        handle.shutdown().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn network_change_closes_incident_and_resets() {
         let fx = Fixture::new();
@@ -1029,9 +1179,11 @@ mod tests {
     }
 
     fn crashy_prober() -> FakeProber {
-        // 1 discovery call + 5 probes per tick: call 12 is the first of tick 3
-        // (t = 10 s), after DNS went Slow on tick 2 and opened the incident.
-        dns_down_prober().panic_on_call(12)
+        // 15 discovery calls (the walk runs to TTL 15 on a silent path) + 5 probes
+        // per tick + 45 for the incident's detailed trace (15 hops x 3): call
+        // 71 is the first of tick 3 (t = 10 s), after DNS went Slow on tick 2
+        // and opened the incident.
+        dns_down_prober().panic_on_call(71)
     }
 
     fn incident_rows(c: &rusqlite::Connection) -> Vec<(Option<i64>, Option<String>)> {
@@ -1061,7 +1213,7 @@ mod tests {
             },
             ev_tx,
         );
-        sleep(Duration::from_secs(20)).await; // incident open, crash at 10 (call 12), restart at 11
+        sleep(Duration::from_secs(20)).await; // incident open, crash at 10 (call 71), restart at 11
         let rows = incident_rows(&fx.db());
         assert_eq!(
             rows,
