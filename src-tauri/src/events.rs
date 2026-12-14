@@ -31,6 +31,9 @@ pub struct NetworkChanged {
     pub label: String,
     pub profile: Profile,
     pub vpn: bool,
+    /// NetScope could not read this network's router address, so the network
+    /// is identified by its gateway IP and adapter. It cannot be marked Home.
+    pub identity_fallback: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -91,6 +94,7 @@ async fn handle(app: &AppHandle, state: &AppState, event: MonitorEvent) {
             network_id,
             label,
             vpn,
+            identity_fallback,
         } => {
             state.set_current_network(network_id.clone());
             let profile = match &network_id {
@@ -106,6 +110,7 @@ async fn handle(app: &AppHandle, state: &AppState, event: MonitorEvent) {
                 label,
                 profile,
                 vpn,
+                identity_fallback,
             };
             state.set_network_status(payload.clone());
             emit(app, payload);
@@ -117,6 +122,7 @@ async fn handle(app: &AppHandle, state: &AppState, event: MonitorEvent) {
                 label: "No network".to_string(),
                 profile: Profile::Unknown,
                 vpn: false,
+                identity_fallback: false,
             };
             state.set_network_status(payload.clone());
             emit(app, payload);

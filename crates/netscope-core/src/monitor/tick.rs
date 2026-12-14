@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::detector::Tick;
 use super::{MonitorConfig, ProbeExec};
 use crate::model::{NetworkId, Obs, Sample, SampleKind};
-use crate::net::iface::{network_id, network_label, IfaceInfo};
+use crate::net::iface::{fallback_network_id, network_id, network_label, IfaceInfo};
 use crate::net::link::{throughput_bps, LinkReader};
 use crate::probe::dns::DNS_NAMES;
 use crate::probe::{ProbeResult, Prober};
@@ -58,6 +58,9 @@ pub struct NetCtx {
     pub adapter: String,
     pub gateway: Ipv4Addr,
     pub gateway_mac: Option<[u8; 6]>,
+    /// The id came from the gateway IP and adapter because no MAC could be
+    /// read. Such a network is never offered or stored as Home.
+    pub identity_fallback: bool,
     pub isp_hop: Option<IpAddr>,
     pub dns_servers: Vec<IpAddr>,
     pub router_mode: RouterMode,
@@ -76,9 +79,32 @@ impl NetCtx {
     /// `None` when the interface has no gateway, or the gateway's MAC is not
     /// known yet: a network id is never derived from a missing MAC.
     pub fn from_iface(info: &IfaceInfo, now_ms: i64, generation: u64) -> Option<NetCtx> {
-        let gateway = info.gateway?;
         let mac = known_mac(info.gateway_mac)?;
         let id = network_id(mac, info.ssid.as_deref().unwrap_or(&info.adapter));
+        Self::build(info, now_ms, generation, id, Some(mac))
+    }
+
+    /// For a gateway whose MAC stays unreadable: the id comes from the gateway
+    /// IP and the adapter name. `None` only when there is no gateway.
+    pub fn from_iface_without_mac(
+        info: &IfaceInfo,
+        now_ms: i64,
+        generation: u64,
+    ) -> Option<NetCtx> {
+        let id = fallback_network_id(info.gateway?, &info.adapter);
+        let mut ctx = Self::build(info, now_ms, generation, id, None)?;
+        ctx.identity_fallback = true;
+        Some(ctx)
+    }
+
+    fn build(
+        info: &IfaceInfo,
+        now_ms: i64,
+        generation: u64,
+        id: NetworkId,
+        gateway_mac: Option<[u8; 6]>,
+    ) -> Option<NetCtx> {
+        let gateway = info.gateway?;
         let label = network_label(info.ssid.as_deref(), &id);
         Some(NetCtx {
             network_id: id,
@@ -87,7 +113,8 @@ impl NetCtx {
             is_wifi: info.is_wifi,
             adapter: info.adapter.clone(),
             gateway,
-            gateway_mac: Some(mac),
+            gateway_mac,
+            identity_fallback: false,
             isp_hop: None,
             dns_servers: info.dns_servers.clone(),
             router_mode: RouterMode::Icmp,
@@ -110,6 +137,14 @@ impl NetCtx {
             (Some(new), Some(old)) if new != old
         );
         info.gateway != Some(self.gateway) || info.adapter != self.adapter || mac_changed
+    }
+}
+
+impl NetCtx {
+    /// A fallback-identity network whose gateway MAC can be read now. It only
+    /// takes over when a new episode starts, never mid-episode.
+    pub fn mac_now_readable(&self, info: &IfaceInfo) -> bool {
+        self.identity_fallback && known_mac(info.gateway_mac).is_some()
     }
 }
 
@@ -548,6 +583,26 @@ mod tests {
         assert!(!c.differs(&i));
         i.adapter = "Ethernet".into();
         assert!(c.differs(&i), "a different adapter still counts");
+    }
+
+    #[test]
+    fn fallback_ctx_uses_gateway_and_adapter_and_ignores_a_late_mac() {
+        let mut i = IfaceInfo::test_default();
+        i.gateway_mac = None;
+        let c = NetCtx::from_iface_without_mac(&i, 0, 1).unwrap();
+        assert!(c.identity_fallback);
+        assert_eq!(
+            c.network_id,
+            fallback_network_id(i.gateway.unwrap(), &i.adapter)
+        );
+        assert!(c.gateway_mac.is_none());
+        // A MAC that shows up later is not a network change.
+        i.gateway_mac = Some([1; 6]);
+        assert!(!c.differs(&i));
+        assert!(!NetCtx::from_iface(&i, 0, 1).unwrap().identity_fallback);
+        assert!(c.mac_now_readable(&i));
+        i.gateway = None;
+        assert!(NetCtx::from_iface_without_mac(&i, 0, 1).is_none());
     }
 
     #[test]

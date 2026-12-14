@@ -44,7 +44,7 @@ test('the breadcrumb names the current network', async () => {
   render(<App initialPath="/" />);
   await vi.waitFor(() => expect(crumb()).toBe('HomeNet / Overview'));
   await listening('network-changed');
-  emitEvent('network-changed', { network_id: null, label: 'No network', profile: 'Unknown', vpn: false });
+  emitEvent('network-changed', { network_id: null, label: 'No network', profile: 'Unknown', vpn: false, identity_fallback: false });
   await vi.waitFor(() => expect(crumb()).toBe('NetScope / Overview'));
 });
 

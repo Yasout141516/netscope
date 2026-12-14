@@ -43,6 +43,7 @@ export function Overview() {
   const fallback = data?.open_incident ?? data?.recent[0] ?? null;
   const shown = incidents.find((i) => i.id === selectedId) ?? fallback;
   const now = overview.dataUpdatedAt || Date.now();
+  const fallbackIdentity = !!network?.identity_fallback && network.network_id === data?.network_id;
 
   return (
     <div className={styles.layout}>
@@ -69,7 +70,13 @@ export function Overview() {
         {network?.vpn && (
           <Banner>A VPN is on. Router and provider readings go through it, so they may look worse than they are.</Banner>
         )}
-        {data?.profile === 'Unknown' && (
+        {data?.profile === 'Unknown' && fallbackIdentity && (
+          <Banner>
+            NetScope can’t identify this network’s router, so it won’t be treated as your home network. Basic
+            monitoring carries on as usual.
+          </Banner>
+        )}
+        {data?.profile === 'Unknown' && !fallbackIdentity && (
           <Banner>
             <div className={styles.ask}>
               <strong>Is this your network?</strong>

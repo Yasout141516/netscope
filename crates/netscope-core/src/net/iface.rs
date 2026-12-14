@@ -89,6 +89,11 @@ pub fn current_iface() -> Result<IfaceInfo, IfaceError> {
     })
 }
 
+fn hash_id(input: &str) -> NetworkId {
+    let digest = Sha256::digest(input.as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Stable, non-reversible id: first 8 bytes of SHA-256 over `"<mac>|<ssid_or_adapter>"`.
 pub fn network_id(gateway_mac: [u8; 6], ssid_or_adapter: &str) -> NetworkId {
     let m = gateway_mac;
@@ -96,8 +101,14 @@ pub fn network_id(gateway_mac: [u8; 6], ssid_or_adapter: &str) -> NetworkId {
         "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         m[0], m[1], m[2], m[3], m[4], m[5]
     );
-    let digest = Sha256::digest(format!("{mac}|{ssid_or_adapter}").as_bytes());
-    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+    hash_id(&format!("{mac}|{ssid_or_adapter}"))
+}
+
+/// Identity for a network whose gateway MAC is never readable (tunnels, PPP):
+/// SHA-256 over `"nomac:<gateway_ip>|<adapter>"`. The `nomac:` prefix cannot
+/// collide with the hex-and-colon MAC form used by [`network_id`].
+pub fn fallback_network_id(gateway: Ipv4Addr, adapter: &str) -> NetworkId {
+    hash_id(&format!("nomac:{gateway}|{adapter}"))
 }
 
 pub fn network_label(ssid: Option<&str>, id: &str) -> String {
@@ -159,6 +170,25 @@ mod tests {
             network_id([0x28, 0x87, 0xBA, 0x4C, 0x10, 0xA2], "HomeNet"),
             "c450f824318f99e1"
         );
+    }
+
+    #[test]
+    fn fallback_id_is_stable_and_distinct_from_mac_ids() {
+        let gw = Ipv4Addr::new(10, 8, 0, 1);
+        assert_eq!(
+            fallback_network_id(gw, "VPN"),
+            fallback_network_id(gw, "VPN")
+        );
+        assert_ne!(
+            fallback_network_id(gw, "VPN"),
+            fallback_network_id(gw, "Other")
+        );
+        assert_ne!(
+            fallback_network_id(gw, "VPN"),
+            fallback_network_id(Ipv4Addr::new(10, 8, 0, 2), "VPN")
+        );
+        assert_ne!(fallback_network_id(gw, "VPN"), network_id([0; 6], "VPN"));
+        assert_eq!(fallback_network_id(gw, "VPN").len(), 16);
     }
 
     #[test]

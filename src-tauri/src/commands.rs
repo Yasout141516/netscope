@@ -14,6 +14,9 @@ use crate::state::AppState;
 const KEY_THEME: &str = "theme";
 /// The UI treats this error text as "waiting for the first reading".
 pub const NO_NETWORK_YET: &str = "No network yet";
+/// Why Home was refused for a network without a readable router address.
+pub const HOME_NEEDS_ROUTER_ID: &str =
+    "NetScope can't identify this network's router, so it can't be treated as home.";
 const KEY_DENSITY: &str = "density";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -152,9 +155,23 @@ pub async fn set_density_impl(state: &AppState, density: Density) {
     .await;
 }
 
-pub async fn set_network_profile_impl(state: &AppState, network_id: &str, profile: Profile) {
+/// Refused as `HOME_NEEDS_ROUTER_ID` for a network identified only by its
+/// gateway IP and adapter: that identity is not trustworthy enough to unlock
+/// the extra checks.
+pub async fn set_network_profile_impl(
+    state: &AppState,
+    network_id: &str,
+    profile: Profile,
+) -> Result<(), String> {
+    let fallback = state
+        .network_status()
+        .is_some_and(|n| n.identity_fallback && n.network_id.as_deref() == Some(network_id));
+    if fallback && profile == Profile::Home {
+        return Err(HOME_NEEDS_ROUTER_ID.to_string());
+    }
     write_through(state, |s| s.writer.set_profile(network_id, profile)).await;
     state.update_network_profile(network_id, profile);
+    Ok(())
 }
 
 #[tauri::command]
@@ -190,8 +207,7 @@ pub async fn set_network_profile(
     network_id: String,
     profile: Profile,
 ) -> Result<(), String> {
-    set_network_profile_impl(&state, &network_id, profile).await;
-    Ok(())
+    set_network_profile_impl(&state, &network_id, profile).await
 }
 
 /// Debug builds only: the next probe call panics, to exercise the supervisor.
@@ -325,6 +341,7 @@ mod tests {
             label: "Home Wi-Fi".into(),
             profile: Profile::Unknown,
             vpn: true,
+            identity_fallback: false,
         };
         fx.state.set_network_status(payload.clone());
         let s = get_status_impl(&fx.state);
@@ -339,7 +356,9 @@ mod tests {
         );
 
         // Setting a profile keeps the cached payload current.
-        set_network_profile_impl(&fx.state, "a", Profile::Home).await;
+        set_network_profile_impl(&fx.state, "a", Profile::Home)
+            .await
+            .unwrap();
         let s = get_status_impl(&fx.state);
         assert_eq!(s.network.unwrap().profile, Profile::Home);
     }
@@ -351,8 +370,40 @@ mod tests {
         fx.state.set_current_network(Some("a".into()));
         let before = get_overview_impl(&fx.state, Range::H1).await.unwrap();
         assert_eq!(before.profile, Profile::Unknown);
-        set_network_profile_impl(&fx.state, "a", Profile::Home).await;
+        set_network_profile_impl(&fx.state, "a", Profile::Home)
+            .await
+            .unwrap();
         let after = get_overview_impl(&fx.state, Range::H1).await.unwrap();
         assert_eq!(after.profile, Profile::Home);
+    }
+
+    #[tokio::test]
+    async fn home_is_refused_for_a_fallback_identity_network() {
+        let fx = fixture();
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.set_network_status(NetworkChanged {
+            network_id: Some("a".into()),
+            label: "Network".into(),
+            profile: Profile::Unknown,
+            vpn: true,
+            identity_fallback: true,
+        });
+        fx.state.set_current_network(Some("a".into()));
+        let err = set_network_profile_impl(&fx.state, "a", Profile::Home)
+            .await
+            .unwrap_err();
+        assert_eq!(err, HOME_NEEDS_ROUTER_ID);
+        let o = get_overview_impl(&fx.state, Range::H1).await.unwrap();
+        assert_eq!(o.profile, Profile::Unknown, "nothing was stored");
+        assert_eq!(fx.state.network_status().unwrap().profile, Profile::Unknown);
+        // Not mine is still allowed, and Home on another network is unaffected.
+        set_network_profile_impl(&fx.state, "a", Profile::NotMine)
+            .await
+            .unwrap();
+        set_network_profile_impl(&fx.state, "b", Profile::Home)
+            .await
+            .unwrap();
+        let o = get_overview_impl(&fx.state, Range::H1).await.unwrap();
+        assert_eq!(o.profile, Profile::NotMine);
     }
 }

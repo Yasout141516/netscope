@@ -115,6 +115,8 @@ pub enum MonitorEvent {
         network_id: Option<NetworkId>,
         label: String,
         vpn: bool,
+        /// The id came from the gateway IP and adapter (no MAC readable).
+        identity_fallback: bool,
     },
     NoNetwork,
     RestartStorm {

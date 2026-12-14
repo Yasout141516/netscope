@@ -150,6 +150,11 @@ export type NetworkChanged_Deserialize = {
 	label: string,
 	profile: Profile,
 	vpn: boolean,
+	/**
+	 *  NetScope could not read this network's router address, so the network
+	 *  is identified by its gateway IP and adapter. It cannot be marked Home.
+	 */
+	identity_fallback: boolean,
 };
 
 export type NetworkChanged_Serialize = {
@@ -157,6 +162,11 @@ export type NetworkChanged_Serialize = {
 	label: string,
 	profile: Profile,
 	vpn: boolean,
+	/**
+	 *  NetScope could not read this network's router address, so the network
+	 *  is identified by its gateway IP and adapter. It cannot be marked Home.
+	 */
+	identity_fallback: boolean,
 };
 
 export type Overview = Overview_Serialize | Overview_Deserialize;

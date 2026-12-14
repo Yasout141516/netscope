@@ -20,6 +20,9 @@ use crate::probe::Prober;
 use crate::store::{IncidentOp, StoreWriter, WriteBatch};
 
 const ISP_RETRY_MS: i64 = 3_600_000;
+/// Ticks that find a gateway but no readable MAC before the network gets a
+/// fallback identity. Long enough to ride out a router outage's failed reads.
+const MAC_WAIT_TICKS: u32 = 3;
 
 /// Handles the supervisor shares with one run of the loop.
 pub(crate) struct RunCtl {
@@ -58,6 +61,8 @@ struct Monitor {
     last_info: Option<IfaceInfo>,
     generation: u64,
     no_network: bool,
+    /// Consecutive ticks that read a gateway without a MAC while waiting.
+    mac_waits: u32,
     discovering: bool,
     isp_retry_at: Option<i64>,
     isp_tx: mpsc::UnboundedSender<IspMsg>,
@@ -171,14 +176,18 @@ impl Monitor {
     }
 
     /// Re-reads the interface; handles first sight, a change, or no network.
-    async fn refresh_network(&mut self, now: i64) {
+    async fn refresh_network(&mut self, now: i64, from_tick: bool) {
         let iface = Arc::clone(&self.iface);
         let read = self.cfg.probe_exec.run(move || iface.current());
         let info = match tokio::time::timeout(outer_limit(&self.cfg), read).await {
             Ok(Some(Ok(i))) if i.gateway.is_some() => i,
-            Ok(Some(Ok(_))) => return self.enter_no_network("no gateway"),
+            Ok(Some(Ok(_))) => {
+                self.mac_waits = 0;
+                return self.enter_no_network("no gateway");
+            }
             Ok(Some(Err(e))) => {
                 tracing::debug!(error = %e, "interface read failed");
+                self.mac_waits = 0;
                 return self.enter_no_network("interface read failed");
             }
             // Timed out (or cancelled): no answer is not "no network". Keep
@@ -195,7 +204,11 @@ impl Monitor {
         };
         let was_no_network = self.no_network;
         let changed = match &mut self.ctx {
-            Some(ctx) if !ctx.differs(&info) => {
+            // A fallback network stays as it is for its episode; coming back
+            // from a no-network spell it is re-evaluated with the MAC.
+            Some(ctx)
+                if !ctx.differs(&info) && !(was_no_network && ctx.mac_now_readable(&info)) =>
+            {
                 ctx.dns_servers = info.dns_servers.clone();
                 self.last_info = Some(info);
                 self.no_network = false;
@@ -212,7 +225,7 @@ impl Monitor {
         if changed {
             self.close_for_network_change(now);
         }
-        self.start_network(info, now).await;
+        self.start_network(info, now, from_tick).await;
     }
 
     fn close_for_network_change(&mut self, now: i64) {
@@ -248,22 +261,41 @@ impl Monitor {
                 network_id: Some(ctx.network_id.clone()),
                 label: ctx.label.clone(),
                 vpn: ctx.vpn,
+                identity_fallback: ctx.identity_fallback,
             },
             None => MonitorEvent::NoNetwork,
         }
     }
 
-    async fn start_network(&mut self, mut info: IfaceInfo, now: i64) {
+    async fn start_network(&mut self, mut info: IfaceInfo, now: i64, from_tick: bool) {
         if info.ssid.is_none() {
             info.ssid = self.latch_ssid(&info).await;
         }
         self.generation += 1;
-        let Some(ctx) = NetCtx::from_iface(&info, now, self.generation) else {
-            // Without the gateway MAC there is no network id yet. Probe
-            // nothing until the next read finds it (usually the next tick).
-            self.ctx = None;
-            return self.enter_no_network("waiting for the router's identity");
+        let ctx = match NetCtx::from_iface(&info, now, self.generation) {
+            Some(ctx) => ctx,
+            None => {
+                // No readable gateway MAC, so no MAC-based id. Probe nothing
+                // for a few ticks: the read fails exactly when the router is
+                // failing, and a guessed id would split the history.
+                self.ctx = None;
+                if from_tick {
+                    self.mac_waits += 1;
+                }
+                match NetCtx::from_iface_without_mac(&info, now, self.generation)
+                    .filter(|_| self.mac_waits >= MAC_WAIT_TICKS)
+                {
+                    Some(ctx) => {
+                        tracing::info!(
+                            "gateway MAC unreadable; using the gateway address as identity"
+                        );
+                        ctx
+                    }
+                    None => return self.enter_no_network("waiting for the router's identity"),
+                }
+            }
         };
+        self.mac_waits = 0;
         tracing::info!(network = %ctx.network_id, label = %ctx.label, "network (re)started");
         self.ctx = Some(ctx);
         self.no_network = false;
@@ -346,7 +378,7 @@ impl Monitor {
         if let Some(n) = self.stall.take() {
             n.notified().await;
         }
-        self.refresh_network(now).await;
+        self.refresh_network(now, true).await;
         self.maybe_retry_isp(now);
         if !self.no_network {
             self.probe_and_store(now).await;
@@ -435,6 +467,7 @@ pub(crate) async fn run(
         last_info: None,
         generation: 0,
         no_network: false,
+        mac_waits: 0,
         discovering: false,
         isp_retry_at: None,
         isp_tx,
@@ -451,7 +484,7 @@ pub(crate) async fn run(
             }
             Some(()) = net_changes.recv() => {
                 let now = (m.clock)();
-                m.refresh_network(now).await;
+                m.refresh_network(now, false).await;
             }
             _ = interval.tick() => m.tick().await,
         }
@@ -465,7 +498,7 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::model::{LayerState, SampleKind};
-    use crate::net::iface::network_id;
+    use crate::net::iface::{fallback_network_id, network_id};
     use crate::probe::fake::{FakeProber, ProbeKey};
     use crate::probe::ProbeResult;
     use std::sync::Mutex;
@@ -1259,6 +1292,145 @@ mod tests {
             e,
             MonitorEvent::NetworkChanged { network_id: Some(id), .. } if *id == id_a
         )));
+    }
+
+    fn sample_ids(c: &rusqlite::Connection) -> Vec<String> {
+        c.prepare("SELECT DISTINCT network_id FROM samples")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    fn first_sample_ts(c: &rusqlite::Connection) -> i64 {
+        c.query_row("SELECT MIN(ts_ms) FROM samples", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gateway_mac_that_never_reads_gets_a_fallback_identity_after_three_ticks() {
+        let fx = Fixture::new();
+        let mut no_mac = home_iface();
+        no_mac.gateway_mac = None;
+        let id = fallback_network_id(no_mac.gateway.unwrap(), &no_mac.adapter);
+        let iface = FakeIface::new(no_mac);
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(healthy_prober(), iface2.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(7)).await; // ticks 0 and 5: still waiting
+        assert!(
+            sample_ids(&fx.db()).is_empty(),
+            "nothing under a made-up id"
+        );
+        sleep(Duration::from_secs(5)).await; // tick 10 is the third
+        let c = fx.db();
+        assert_eq!(sample_ids(&c), vec![id.clone()]);
+        assert_eq!(first_sample_ts(&c), BASE_MS + 10_000);
+
+        // The MAC turning readable later does not flap the identity.
+        iface.set(home_iface());
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(sample_ids(&fx.db()), vec![id.clone()]);
+        handle.shutdown().await;
+        let evs = drain(&mut ev_rx);
+        let no_net = evs
+            .iter()
+            .filter(|e| matches!(e, MonitorEvent::NoNetwork))
+            .count();
+        assert_eq!(no_net, 1, "said once while waiting");
+        let changes: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                MonitorEvent::NetworkChanged {
+                    network_id,
+                    identity_fallback,
+                    ..
+                } => Some((network_id.clone(), *identity_fallback)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes, vec![(Some(id), true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mac_that_reads_on_the_second_tick_uses_the_mac_identity() {
+        let fx = Fixture::new();
+        let mut no_mac = home_iface();
+        no_mac.gateway_mac = None;
+        let iface = FakeIface::new(no_mac);
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || fx2.deps(healthy_prober(), iface2.clone()),
+            ev_tx,
+        );
+        sleep(Duration::from_secs(2)).await; // tick 0 without a MAC
+        let a = home_iface();
+        let id_a = network_id(a.gateway_mac.unwrap(), &a.adapter);
+        iface.set(a);
+        sleep(Duration::from_secs(14)).await; // ticks 5, 10, 15
+        assert_eq!(sample_ids(&fx.db()), vec![id_a.clone()]);
+        handle.shutdown().await;
+        assert!(drain(&mut ev_rx).iter().any(|e| matches!(
+            e,
+            MonitorEvent::NetworkChanged { network_id: Some(id), identity_fallback: false, .. }
+                if *id == id_a
+        )));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fallback_network_is_re_evaluated_after_a_no_network_spell() {
+        let fx = Fixture::new();
+        let mut no_mac = home_iface();
+        no_mac.gateway_mac = None;
+        let fallback = fallback_network_id(no_mac.gateway.unwrap(), &no_mac.adapter);
+        let mut none = home_iface();
+        none.gateway = None;
+        none.gateway_mac = None;
+        let a = home_iface();
+        let id_a = network_id(a.gateway_mac.unwrap(), &a.adapter);
+        let iface = FakeIface::new(no_mac);
+        let (ev_tx, mut ev_rx) = mpsc::channel(256);
+        let (nc_tx, nc_rx) = mpsc::channel(1);
+        let nc_rx = Mutex::new(Some(nc_rx));
+        let (fx2, iface2) = (fx.clone(), iface.clone());
+        let handle = spawn_supervised(
+            test_cfg(),
+            move || {
+                let rx = nc_rx.lock().unwrap().take().unwrap();
+                fx2.deps_with(healthy_prober(), iface2.clone(), ok_link(), rx)
+            },
+            ev_tx,
+        );
+        sleep(Duration::from_secs(12)).await; // fallback from tick 10
+        iface.set(none);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(1)).await;
+        iface.set(a);
+        nc_tx.send(()).await.unwrap();
+        sleep(Duration::from_secs(5)).await;
+        handle.shutdown().await;
+        let mut ids = sample_ids(&fx.db());
+        ids.sort();
+        let mut want = vec![fallback, id_a];
+        want.sort();
+        assert_eq!(ids, want);
+        let flags: Vec<bool> = drain(&mut ev_rx)
+            .into_iter()
+            .filter_map(|e| match e {
+                MonitorEvent::NetworkChanged {
+                    identity_fallback, ..
+                } => Some(identity_fallback),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flags, vec![true, false]);
     }
 
     #[tokio::test(start_paused = true)]

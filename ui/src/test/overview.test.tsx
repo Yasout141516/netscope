@@ -22,6 +22,20 @@ test('unknown network shows the profile banner and Home calls set_network_profil
   expect(invoke).toHaveBeenCalledWith('set_network_profile', { networkId: 'a1b2', profile: 'Home' });
 });
 
+test('a network without a readable router id cannot be set to Home', async () => {
+  mockInvoke('get_overview', overviewFixture({ profile: 'Unknown' }));
+  mockInvoke(
+    'get_status',
+    statusFixture({
+      network: { network_id: 'a1b2', label: 'Network 9f3c', profile: 'Unknown', vpn: false, identity_fallback: true },
+    }),
+  );
+  render(<App initialPath="/" />);
+  expect(await screen.findByText(/can’t identify this network’s router/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Home' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Is this your network?')).not.toBeInTheDocument();
+});
+
 test('a known profile hides the banner', async () => {
   render(<App initialPath="/" />);
   await screen.findAllByRole('row');
@@ -38,7 +52,7 @@ test('store failure shows the red banner', async () => {
 test('vpn banner shows while a VPN is on', async () => {
   render(<App initialPath="/" />);
   await listening('network-changed');
-  emitEvent('network-changed', { network_id: 'a1b2', label: 'HomeNet', profile: 'Home', vpn: true });
+  emitEvent('network-changed', { network_id: 'a1b2', label: 'HomeNet', profile: 'Home', vpn: true, identity_fallback: false });
   expect(await screen.findByText(/A VPN is on/)).toBeInTheDocument();
 });
 
