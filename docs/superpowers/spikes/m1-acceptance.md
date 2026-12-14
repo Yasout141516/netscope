@@ -16,8 +16,9 @@ to run. Each has exact steps.
   No contrast violations appeared in any theme.
 - [x] DONE - UI unit tests and typecheck. `pnpm -C ui test`: 28 passed.
   `pnpm -C ui typecheck`: clean.
-- [x] DONE - Rust gates. `cargo fmt --all --check`, `cargo clippy --workspace
-  --all-targets -- -D warnings` and `cargo test --workspace` all pass.
+- [x] DONE - Rust gates. `cargo fmt --all --check` clean, `cargo clippy --workspace
+  --all-targets -- -D warnings` clean, `cargo test --workspace`: 113 passed, 0 failed
+  (core unit 101, app 10, other integration 2).
 - [x] DONE - `debug_panic_monitor` path at the core level: a probe panic shows
   `paused: restarting` and the monitor is back to `monitoring` within 2 s.
   Test: `cargo test -p netscope-app panic_flag_pauses_then_resumes_within_two_seconds`
@@ -36,7 +37,7 @@ to run. Each has exact steps.
 ## Pending, to run on your desktop
 
 Use the release binary above (or the installer) unless a step says debug build.
-Application logs are in `%APPDATA%\NetScope\logs`.
+Application logs are in `%LOCALAPPDATA%\NetScope\logs`.
 
 - [ ] PENDING - USER: tray icon is visible.
   Steps: start `NetScope.exe`. Look in the notification area (expand the overflow

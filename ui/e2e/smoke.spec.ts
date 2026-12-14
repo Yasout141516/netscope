@@ -3,6 +3,15 @@ import { expect, test } from '@playwright/test';
 import { installMockIpc } from './mock-ipc';
 
 const routes = ['/', '/devices', '/wifi', '/diagnose', '/monitor', '/reports', '/security', '/settings'];
+const headings: Record<string, string> = {
+  '/devices': 'Devices',
+  '/wifi': 'Wi-Fi',
+  '/diagnose': 'Diagnose',
+  '/monitor': 'Monitor',
+  '/reports': 'Reports',
+  '/security': 'Security',
+  '/settings': 'Settings',
+};
 const themes = ['graphite', 'paper', 'midnight', 'forest', 'dusk', 'contrast'];
 
 for (const theme of themes) {
@@ -14,7 +23,13 @@ for (const theme of themes) {
       await page.addInitScript((t) => localStorage.setItem('netscope.theme', t), theme);
       await installMockIpc(page, theme);
       await page.goto(route);
-      await page.getByRole('main').waitFor();
+      // Per-route readiness: Overview waits for fixture data to render, the rest for their heading.
+      if (route === '/') {
+        await page.getByText('All layers healthy now.').waitFor();
+        await page.getByRole('cell', { name: 'Router' }).waitFor();
+      } else {
+        await page.getByRole('heading', { name: headings[route], exact: true }).waitFor();
+      }
       expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
       const r = await new AxeBuilder({ page }).analyze();
       expect(r.violations.filter((v) => ['serious', 'critical'].includes(v.impact ?? ''))).toEqual([]);

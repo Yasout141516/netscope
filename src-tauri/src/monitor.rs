@@ -226,9 +226,7 @@ mod tests {
         .await
         .expect("monitor runs")
         .unwrap();
-        // Let at least one real tick complete so the panic hits a running monitor.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-
+        // Backoff is 1 s, so Paused to Running takes about 1.1 s: ~1 s of slack in the 2 s bound.
         flag.store(true, Ordering::SeqCst);
         timeout(
             Duration::from_secs(2),
