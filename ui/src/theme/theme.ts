@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from 'react';
+import { commands } from '../ipc/bindings';
+import type { ThemeChoice as BackendThemeChoice } from '../ipc/bindings';
 
 export type ThemeId = 'graphite' | 'paper' | 'midnight' | 'forest' | 'dusk' | 'contrast';
 export type ThemeChoice = ThemeId | 'follow-windows';
@@ -11,6 +13,25 @@ export const THEMES: { id: ThemeId; name: string; kind: string }[] = [
   { id: 'dusk', name: 'Dusk', kind: 'Dark' },
   { id: 'contrast', name: 'High Contrast', kind: 'Accessibility' },
 ];
+
+/** The one place the UI's theme ids meet the backend's enum names. */
+const BACKEND: Record<ThemeChoice, BackendThemeChoice> = {
+  graphite: 'Graphite',
+  paper: 'Paper',
+  midnight: 'Midnight',
+  forest: 'Forest',
+  dusk: 'Dusk',
+  contrast: 'Contrast',
+  'follow-windows': 'FollowWindows',
+};
+
+export function toBackendTheme(choice: ThemeChoice): BackendThemeChoice {
+  return BACKEND[choice];
+}
+
+export function fromBackendTheme(choice: BackendThemeChoice): ThemeChoice {
+  return (Object.keys(BACKEND) as ThemeChoice[]).find((k) => BACKEND[k] === choice) ?? 'graphite';
+}
 
 const THEME_KEY = 'netscope.theme';
 const CHOICE_KEY = 'netscope.theme-choice';
@@ -55,8 +76,16 @@ function choice(): ThemeChoice {
   return (current ??= readChoice());
 }
 
-/** Remember the user's choice (a theme or follow-windows) and apply it now. */
-export function setThemeChoice(next: ThemeChoice): void {
+function notify(): void {
+  listeners.forEach((l) => l());
+}
+
+/**
+ * Applies a choice (a theme or follow-windows) now and mirrors it to
+ * localStorage so the pre-paint script avoids a flash. The backend's settings
+ * are the source of truth: pass `persist: false` when the choice came from them.
+ */
+export function setThemeChoice(next: ThemeChoice, opts: { persist?: boolean } = {}): void {
   current = next;
   try {
     localStorage.setItem(CHOICE_KEY, next);
@@ -64,14 +93,16 @@ export function setThemeChoice(next: ThemeChoice): void {
     /* ignore */
   }
   applyTheme(resolveTheme(next, prefersDark()));
-  listeners.forEach((l) => l());
+  notify();
+  if (opts.persist !== false) {
+    commands.setTheme(toBackendTheme(next)).catch((e) => console.warn('could not save theme', e));
+  }
 }
 
-/** Re-apply the stored choice, e.g. at startup or when Windows flips light/dark. */
+/** Re-apply the current choice, e.g. when Windows flips light/dark. */
 export function syncTheme(): void {
-  current = readChoice();
-  applyTheme(resolveTheme(current, prefersDark()));
-  listeners.forEach((l) => l());
+  applyTheme(resolveTheme(choice(), prefersDark()));
+  notify();
 }
 
 function subscribe(l: () => void): () => void {
@@ -83,8 +114,19 @@ export function useThemeChoice(): ThemeChoice {
   return useSyncExternalStore(subscribe, choice);
 }
 
-/** The theme actually on screen for a given choice. */
+function subscribeDark(l: () => void): () => void {
+  if (typeof window.matchMedia !== 'function') return () => {};
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  mq.addEventListener('change', l);
+  return () => mq.removeEventListener('change', l);
+}
+
+/** Tracks the OS light/dark preference, re-rendering on a flip. */
+export function usePrefersDark(): boolean {
+  return useSyncExternalStore(subscribeDark, prefersDark);
+}
+
+/** The theme actually on screen for the current choice. */
 export function useActiveTheme(): ThemeId {
-  const c = useThemeChoice();
-  return resolveTheme(c, prefersDark());
+  return resolveTheme(useThemeChoice(), usePrefersDark());
 }

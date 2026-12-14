@@ -1,0 +1,55 @@
+import { act } from '@testing-library/react';
+import { vi } from 'vitest';
+import { overviewFixture, settingsFixture, statusFixture } from './fixtures';
+
+type Handler = unknown | ((args: Record<string, unknown> | undefined) => unknown);
+
+const handlers = new Map<string, Handler>();
+const listeners = new Map<string, Set<(e: { event: string; id: number; payload: unknown }) => void>>();
+
+/** Stands in for `@tauri-apps/api/core`'s invoke. Unmocked commands reject. */
+export const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+  if (!handlers.has(cmd)) throw new Error(`unmocked command: ${cmd}`);
+  const h = handlers.get(cmd);
+  const v = typeof h === 'function' ? (h as (a?: Record<string, unknown>) => unknown)(args) : h;
+  if (v instanceof Error) throw v;
+  return v;
+});
+
+/** Stands in for `@tauri-apps/api/event`'s listen. */
+export const listen = vi.fn(async (name: string, cb: (e: { event: string; id: number; payload: unknown }) => void) => {
+  let set = listeners.get(name);
+  if (!set) listeners.set(name, (set = new Set()));
+  set.add(cb);
+  return () => set.delete(cb);
+});
+
+export function mockInvoke(cmd: string, value: Handler): void {
+  handlers.set(cmd, value);
+}
+
+/** Delivers a backend event to every listener, inside act. */
+export function emitEvent(name: string, payload: unknown): void {
+  act(() => {
+    listeners.get(name)?.forEach((cb) => cb({ event: name, id: 0, payload }));
+  });
+}
+
+/** Resolves once the app has subscribed to `name`. */
+export async function listening(name: string): Promise<void> {
+  await vi.waitFor(() => expect(listeners.get(name)?.size ?? 0).toBeGreaterThan(0));
+}
+
+/** Calm defaults: a healthy Home network, Graphite theme. */
+export function resetTauriMock(): void {
+  handlers.clear();
+  listeners.clear();
+  invoke.mockClear();
+  listen.mockClear();
+  mockInvoke('get_overview', () => overviewFixture());
+  mockInvoke('get_settings', settingsFixture());
+  mockInvoke('get_status', statusFixture());
+  mockInvoke('set_theme', null);
+  mockInvoke('set_density', null);
+  mockInvoke('set_network_profile', null);
+}

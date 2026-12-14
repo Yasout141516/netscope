@@ -1,0 +1,79 @@
+import { skipToken, useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { commands } from './bindings';
+import type {
+  IncidentRow_Serialize,
+  LayerRow_Serialize,
+  MonitorHealth,
+  NetworkChanged_Serialize,
+  Overview_Serialize,
+  Profile,
+  Range,
+  Status_Serialize,
+  StoreHealth,
+  TickSummary,
+} from './bindings';
+
+// The bindings split types that hold an Option into _Serialize and _Deserialize
+// halves. The UI reads values the backend sends, so it uses the Serialize half.
+export type Overview = Overview_Serialize;
+export type LayerRow = LayerRow_Serialize;
+export type IncidentRow = IncidentRow_Serialize;
+export type { Profile, Range, StoreHealth, MonitorHealth, TickSummary };
+
+/** What the UI knows about the current network (the `network-changed` payload). */
+export type Network = NetworkChanged_Serialize;
+/** The `get_status` snapshot. */
+export type Status = Status_Serialize;
+
+export const KEYS = {
+  overview: (range: Range) => ['overview', range] as const,
+  monitor: ['monitor-health'] as const,
+  store: ['store-health'] as const,
+  network: ['network'] as const,
+  tick: ['tick'] as const,
+};
+
+const NO_NETWORK = 'No network yet';
+
+/** `null` means the monitor has not reported a network yet, which is a normal state. */
+async function getOverview(range: Range): Promise<Overview | null> {
+  try {
+    return await commands.getOverview(range);
+  } catch (e) {
+    if ((e instanceof Error ? e.message : String(e)) === NO_NETWORK) return null;
+    throw e;
+  }
+}
+
+export function useOverview(range: Range) {
+  return useQuery({
+    queryKey: KEYS.overview(range),
+    queryFn: () => getOverview(range),
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Values fed by events and seeded from `get_status`; they never fetch themselves. */
+function useFed<T>(key: readonly unknown[]): T | undefined {
+  return useQuery<T>({ queryKey: key, queryFn: skipToken }).data;
+}
+
+export const useMonitorHealth = () => useFed<MonitorHealth>(KEYS.monitor);
+export const useStoreHealth = () => useFed<StoreHealth>(KEYS.store);
+export const useNetwork = () => useFed<Network>(KEYS.network);
+export const useLatestTick = () => useFed<TickSummary>(KEYS.tick);
+
+export function useSetProfile() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ networkId, profile }: { networkId: string; profile: Profile }) =>
+      commands.setNetworkProfile(networkId, profile),
+    onSuccess: (_, { networkId, profile }) => {
+      qc.setQueryData<Network>(KEYS.network, (n) => (n && n.network_id === networkId ? { ...n, profile } : n));
+      void qc.invalidateQueries({ queryKey: ['overview'] });
+    },
+  });
+}
+
+export const getSettings = () => commands.getSettings();
+export const getStatus = () => commands.getStatus();

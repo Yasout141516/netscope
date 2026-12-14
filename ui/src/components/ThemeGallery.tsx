@@ -1,9 +1,10 @@
-import { THEMES, setThemeChoice, useThemeChoice } from '../theme/theme';
+import { THEMES, setThemeChoice, useActiveTheme, useThemeChoice } from '../theme/theme';
 import styles from './ThemeGallery.module.css';
 
 /** Appearance section of Settings: six theme cards plus Follow Windows. */
 export function ThemeGallery() {
   const choice = useThemeChoice();
+  const active = useActiveTheme();
   const follow = choice === 'follow-windows';
   return (
     <section aria-labelledby="h-theme" className={styles.section}>
@@ -23,7 +24,7 @@ export function ThemeGallery() {
             role="switch"
             checked={follow}
             aria-label="Follow Windows light and dark mode"
-            onChange={() => setThemeChoice(follow ? 'graphite' : 'follow-windows')}
+            onChange={() => setThemeChoice(follow ? active : 'follow-windows')}
           />
         </label>
       </div>
