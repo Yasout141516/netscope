@@ -34,7 +34,11 @@ export function startIpcSync(qc: QueryClient): () => void {
       qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: e.payload.network_id ?? null });
       refreshOverview();
     }),
-    events.incident.listen(() => refreshOverview()),
+    events.incident.listen(() => {
+      refreshOverview();
+      void qc.invalidateQueries({ queryKey: ['incidents'] });
+    }),
+    events.diagnoseProgress.listen((e) => qc.setQueryData(KEYS.diagnoseProgress, e.payload)),
   ];
 
   // Events sent while the window was loading are gone, so ask for a snapshot.

@@ -186,3 +186,8 @@
 .facts dd {
   margin: 0;
 }
+
+.link {
+  font-size: 12px;
+  color: var(--link);
+}

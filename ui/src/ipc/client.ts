@@ -1,6 +1,8 @@
 import { skipToken, useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { commands } from './bindings';
 import type {
+  Diagnosis_Serialize,
+  DiagnoseProgress,
   IncidentRow_Serialize,
   LayerRow_Serialize,
   MonitorHealth,
@@ -18,7 +20,8 @@ import type {
 export type Overview = Overview_Serialize;
 export type LayerRow = LayerRow_Serialize;
 export type IncidentRow = IncidentRow_Serialize;
-export type { Profile, Range, StoreHealth, MonitorHealth, TickSummary };
+export type Diagnosis = Diagnosis_Serialize;
+export type { DiagnoseProgress, Profile, Range, StoreHealth, MonitorHealth, TickSummary };
 
 /** What the UI knows about the current network (the `network-changed` payload). */
 export type Network = NetworkChanged_Serialize;
@@ -33,6 +36,12 @@ export const KEYS = {
   tick: ['tick'] as const,
   /** Where a corrupt database was kept at startup; `null` once dismissed. */
   recovered: ['store-recovered'] as const,
+  incidents: (limit: number) => ['incidents', limit] as const,
+  diagnosis: (id: number) => ['diagnosis', id] as const,
+  /** The latest right-now test result. */
+  diagnosisNow: ['diagnosis', 'now'] as const,
+  /** Progress of a running test; `null` once it ends. */
+  diagnoseProgress: ['diagnose-progress'] as const,
 };
 
 const NO_NETWORK = 'No network yet';
@@ -75,6 +84,44 @@ export function useSetProfile() {
       qc.setQueryData<Network>(KEYS.network, (n) => (n && n.network_id === networkId ? { ...n, profile } : n));
       void qc.invalidateQueries({ queryKey: ['overview'] });
     },
+  });
+}
+
+/** The message of whatever a command rejected with (Tauri rejects with a plain string). */
+export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+export function useIncidents(limit: number) {
+  return useQuery({
+    queryKey: KEYS.incidents(limit),
+    queryFn: async () => {
+      try {
+        return await commands.listIncidents(limit);
+      } catch (e) {
+        if (errorText(e) === NO_NETWORK) return [];
+        throw e;
+      }
+    },
+  });
+}
+
+/** A stored incident's diagnosis; idle while no incident is picked. */
+export function useIncidentDiagnosis(id: number | null) {
+  return useQuery({
+    queryKey: KEYS.diagnosis(id ?? -1),
+    queryFn: id === null ? skipToken : () => commands.getIncidentDiagnosis(id),
+  });
+}
+
+/** The latest right-now result; filled by `useRunDiagnosis`, never fetched. */
+export const useDiagnosisNow = () => useFed<Diagnosis>(KEYS.diagnosisNow);
+export const useDiagnoseProgress = () => useFed<DiagnoseProgress | null>(KEYS.diagnoseProgress);
+
+export function useRunDiagnosis() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => commands.runDiagnosis(),
+    onSuccess: (d) => qc.setQueryData(KEYS.diagnosisNow, d),
+    onSettled: () => qc.setQueryData(KEYS.diagnoseProgress, null),
   });
 }
 

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
@@ -21,6 +22,7 @@ import {
   RANGES,
   when,
 } from './overviewFormat';
+import { culpritText } from './diagnoseFormat';
 import styles from './Overview.module.css';
 
 const MAX_LOG = 10;
@@ -207,6 +209,7 @@ function LayerRowView({ row, now, rangeMs }: { row: LayerRow; now: number; range
 
 function IncidentInspector({ incident, now, onClose }: { incident: IncidentRow; now: number; onClose?: () => void }) {
   const open = incident.end_ms == null;
+  const culprit = culpritText(incident);
   const span = open
     ? `since ${when(incident.start_ms, now)}`
     : `${when(incident.start_ms, now)}–${clock(incident.end_ms!)}`;
@@ -221,7 +224,20 @@ function IncidentInspector({ incident, now, onClose }: { incident: IncidentRow; 
         <dd>{incident.peak_rtt_ms == null ? '—' : `${Math.round(incident.peak_rtt_ms)} ms peak`}</dd>
         <dt>lasted</dt>
         <dd>{duration(incident.start_ms, incident.end_ms)}</dd>
+        {culprit && (
+          <>
+            <dt>culprit</dt>
+            <dd>{culprit}</dd>
+            <dt>confidence</dt>
+            <dd>{incident.confidence === 'Low' ? 'not sure' : 'high'}</dd>
+          </>
+        )}
       </dl>
+      {culprit && (
+        <Link className={styles.link} to={`/diagnose?incident=${incident.id}`}>
+          Open in Diagnose
+        </Link>
+      )}
     </Inspector>
   );
 }
