@@ -1,0 +1,272 @@
+.layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+.content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+.sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.h2 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.detail {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text2);
+}
+.error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--bad);
+}
+.ok {
+  color: var(--ok);
+}
+.dim {
+  color: var(--dim);
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.off {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.filter {
+  min-height: 30px;
+  box-sizing: border-box;
+  width: 200px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line2);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.cap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.tableWrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.table {
+  width: 100%;
+  min-width: 700px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.table th,
+.table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+.table tbody tr:last-child th,
+.table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.table thead th {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.table th:nth-child(1) {
+  width: 28%;
+}
+.table th:nth-child(2) {
+  width: 15%;
+}
+.table th:nth-child(3) {
+  width: 21%;
+}
+.table th:nth-child(4) {
+  width: 20%;
+}
+.table th:nth-child(5) {
+  width: 16%;
+}
+.table tbody th {
+  font-weight: 500;
+}
+.table tbody tr:hover td,
+.table tbody tr:hover th {
+  background: var(--hover);
+}
+.table tbody tr.on td,
+.table tbody tr.on th {
+  background: var(--sel);
+}
+.pick {
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.pick:hover {
+  color: var(--link);
+}
+.subLine,
+.subWarn {
+  font-size: 12px;
+  font-weight: 400;
+}
+.subLine {
+  color: var(--muted);
+}
+.subWarn {
+  color: var(--warn);
+}
+.log {
+  background: var(--log);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 22px;
+  color: var(--text2);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.inspector {
+  flex: 0 0 300px;
+  position: sticky;
+  top: 0;
+}
+.inspector > aside {
+  width: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.why {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text2);
+}
+.ports {
+  margin: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--text2);
+  white-space: pre-line;
+}
+.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  font-size: 12px;
+}
+.facts dt {
+  color: var(--dim);
+}
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.input {
+  min-height: 32px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line2);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.help {
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+}

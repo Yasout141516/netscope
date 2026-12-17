@@ -1,4 +1,4 @@
-import type { Diagnosis_Serialize, IncidentRow_Serialize, LayerRow_Serialize, Overview_Serialize, Settings } from '../ipc/bindings';
+import type { DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, IncidentRow_Serialize, LayerRow_Serialize, Overview_Serialize, Settings } from '../ipc/bindings';
 import type { Status } from '../ipc/client';
 
 /** Fixed clock for fixtures: 2026-12-14 15:00:00 UTC. */
@@ -148,6 +148,96 @@ export function diagnosisFixture(overrides: Partial<Diagnosis_Serialize> = {}): 
         { ttl: 4, addr: '1.1.1.1', rtt_ms: 131, loss_pct: 12, role: 'Internet' },
       ],
     },
+    ...overrides,
+  };
+}
+
+/** One device row; the mockup's defaults are overridden per device. */
+function device(o: Partial<DeviceRow_Serialize> & Pick<DeviceRow_Serialize, 'mac' | 'ip' | 'display_name' | 'kind'>): DeviceRow_Serialize {
+  return {
+    vendor: null,
+    hostname: null,
+    name_origin: null,
+    user_name: null,
+    private_mac: false,
+    known: false,
+    is_new: false,
+    first_seen_ms: FIXTURE_NOW_MS - 3 * 86_400_000,
+    last_seen_ms: FIXTURE_NOW_MS - 60_000,
+    online: true,
+    hidden: false,
+    services: [],
+    ports: [],
+    ports_checked_ms: FIXTURE_NOW_MS - 3_600_000,
+    identified_by: 'Its MAC address and open ports.',
+    ...o,
+  };
+}
+
+/** The mockup's five devices on a Home network: router, TV, a named phone, a new unknown device, this PC. */
+export function devicesFixture(overrides: Partial<DeviceList_Serialize> = {}): DeviceList_Serialize {
+  return {
+    network_id: 'a1b2',
+    devices: [
+      device({
+        mac: '28:87:BA:4C:10:A2',
+        ip: '192.168.0.1',
+        display_name: 'Router',
+        kind: 'Router',
+        vendor: 'TP-Link',
+        known: true,
+        ports: [{ port: 53, label: 'DNS' }, { port: 80, label: 'web admin' }, { port: 1900, label: 'UPnP' }],
+        identified_by: 'It is your gateway, and its MAC belongs to TP-Link.',
+      }),
+      device({
+        mac: '98:4E:8A:21:7F:D0',
+        ip: '192.168.0.156',
+        display_name: 'Living room TV',
+        kind: 'Tv',
+        vendor: 'Samsung',
+        hostname: 'living-room-tv',
+        name_origin: 'Mdns',
+        ports: [{ port: 8001, label: 'TV remote' }],
+        identified_by: 'The MAC belongs to Samsung and port 8001 is open.',
+      }),
+      device({
+        mac: '8E:31:FD:58:02:45',
+        ip: '192.168.0.118',
+        display_name: 'Phone',
+        kind: 'Phone',
+        user_name: 'Phone',
+        private_mac: true,
+        first_seen_ms: FIXTURE_NOW_MS - 7 * 3_600_000,
+        identified_by: 'It uses a private MAC. You named it.',
+      }),
+      device({
+        mac: '6A:0C:B1:93:5E:F4',
+        ip: '192.168.0.173',
+        display_name: 'Unknown device',
+        kind: 'Unknown',
+        private_mac: true,
+        is_new: true,
+        first_seen_ms: FIXTURE_NOW_MS - 39 * 60_000,
+        identified_by: 'Private MAC, no name announced, no open ports.',
+      }),
+      device({
+        mac: '3C:91:80:6E:22:1B',
+        ip: '192.168.0.245',
+        display_name: 'This PC',
+        kind: 'ThisPc',
+        vendor: 'Realtek',
+        known: true,
+        ports: [{ port: 135, label: 'RPC' }],
+        identified_by: 'The computer NetScope is running on.',
+      }),
+    ],
+    last_scan: { ts_ms: FIXTURE_NOW_MS - 60_000, kind: 'Manual', sweep_ms: 3300, found: 5, addresses: 253, capped_from: null },
+    events: [
+      { ts_ms: FIXTURE_NOW_MS - 60_000, kind: 'scan.complete', ip: null, mac: null, detail: '5 devices 3.3 s' },
+      { ts_ms: FIXTURE_NOW_MS - 39 * 60_000, kind: 'device.joined', ip: '192.168.0.173', mac: '6A:0C:B1:93:5E:F4', detail: 'private MAC' },
+    ],
+    online: 5,
+    new_count: 1,
     ...overrides,
   };
 }

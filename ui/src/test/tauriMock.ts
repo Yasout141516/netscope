@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { vi } from 'vitest';
-import { overviewFixture, settingsFixture, statusFixture } from './fixtures';
+import { devicesFixture, overviewFixture, settingsFixture, statusFixture } from './fixtures';
 
 type Handler = unknown | ((args: Record<string, unknown> | undefined) => unknown);
 
@@ -52,4 +52,10 @@ export function resetTauriMock(): void {
   mockInvoke('set_theme', null);
   mockInvoke('set_density', null);
   mockInvoke('set_network_profile', null);
+  mockInvoke('list_devices', () => devicesFixture());
+  mockInvoke('scan_devices', { found: 5, new_devices: [], baseline: false, sweep_ms: 3300, total_ms: 4000, addresses: 253, capped_from: null });
+  mockInvoke('identify_device', () => devicesFixture().devices[0]);
+  mockInvoke('rename_device', null);
+  mockInvoke('set_device_known', null);
+  mockInvoke('merge_devices', null);
 }

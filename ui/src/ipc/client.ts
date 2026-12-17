@@ -55,7 +55,7 @@ const NO_NETWORK = 'No network yet';
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** Runs `fn`, answering `fallback` when there is no network yet (a normal state); other errors are rethrown. */
-async function noNetworkAs<T>(fallback: T, fn: () => Promise<T>): Promise<T> {
+export async function noNetworkAs<T>(fallback: T, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
@@ -74,7 +74,7 @@ export function useOverview(range: Range) {
 }
 
 /** Values fed by events and seeded from `get_status`; they never fetch themselves. */
-function useFed<T>(key: readonly unknown[]): T | undefined {
+export function useFed<T>(key: readonly unknown[]): T | undefined {
   return useQuery<T>({ queryKey: key, queryFn: skipToken }).data;
 }
 

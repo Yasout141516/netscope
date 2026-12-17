@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { events } from './bindings';
 import { getStatus, KEYS } from './client';
 import type { Network } from './client';
+import { DEVICE_KEYS } from './devices';
 
 /** Keeps the TanStack cache current from backend events. Returns the unsubscribe. */
 export function startIpcSync(qc: QueryClient): () => void {
@@ -41,6 +42,7 @@ export function startIpcSync(qc: QueryClient): () => void {
         qc.setQueryData(KEYS.diagnoseProgress, null);
       }
       qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: next });
+      void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
       refreshOverview();
     }),
     events.incident.listen(() => {
@@ -48,6 +50,8 @@ export function startIpcSync(qc: QueryClient): () => void {
       void qc.invalidateQueries({ queryKey: ['incidents'] });
     }),
     events.diagnoseProgress.listen((e) => qc.setQueryData(KEYS.diagnoseProgress, e.payload)),
+    events.devicesChanged.listen(() => void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list })),
+    events.deviceScan.listen((e) => qc.setQueryData(DEVICE_KEYS.scanProgress, e.payload)),
   ];
 
   // Events sent while the window was loading are gone, so ask for a snapshot.
