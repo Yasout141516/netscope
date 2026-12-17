@@ -19,7 +19,7 @@ pub mod record;
 pub(crate) mod runner;
 pub mod supervisor;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 pub mod tick;
 
 pub use detector::{CloseReason, Detector, DetectorEvent, Thresholds, Tick};

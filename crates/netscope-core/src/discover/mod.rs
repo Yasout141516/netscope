@@ -16,6 +16,8 @@ pub mod mdns;
 pub mod names;
 pub mod netbios;
 pub mod ports;
+pub mod reconcile;
+pub mod scan;
 pub mod subnet;
 pub mod sweep;
 #[cfg(windows)]
