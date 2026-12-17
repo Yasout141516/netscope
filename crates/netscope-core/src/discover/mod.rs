@@ -80,7 +80,8 @@ pub struct MdnsHost {
 pub trait NameSource: Send + Sync + 'static {
     fn reverse_dns(&self, router: Ipv4Addr, ip: Ipv4Addr, timeout: Duration) -> Option<String>;
     fn netbios(&self, ip: Ipv4Addr, timeout: Duration) -> Option<String>;
-    fn mdns_browse(&self, window: Duration) -> Vec<MdnsHost>;
+    /// Browses on the interface that owns `iface` only, for `window`.
+    fn mdns_browse(&self, iface: Ipv4Addr, window: Duration) -> Vec<MdnsHost>;
 }
 
 /// Shown to the user through its `Display` copy; not a wire type.
@@ -89,9 +90,13 @@ pub enum ScanError {
     NoInterface,
     NoGateway,
     Vpn,
-    TooLarge { addresses: u32 },
+    TooLarge {
+        addresses: u32,
+    },
     Arp(WinApiError),
     NetworkChanged,
+    /// Identify found nobody, or another device, at the stored address.
+    NotAnswering,
 }
 
 impl fmt::Display for ScanError {
@@ -112,8 +117,81 @@ impl fmt::Display for ScanError {
                 f,
                 "The network changed during the scan, so its results were not saved."
             ),
+            ScanError::NotAnswering => write!(
+                f,
+                "That device isn't answering at its last address. Scan the network to find it again."
+            ),
         }
     }
 }
 
 impl std::error::Error for ScanError {}
+
+/// A name a device announced, made safe to store and show: control characters,
+/// bidi overrides and isolates, and zero-width or format characters removed,
+/// then trimmed. `None` when nothing is left. Every name from the LAN (mDNS,
+/// NetBIOS, reverse DNS) goes through this before it is stored.
+pub fn clean_name(name: &str) -> Option<String> {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c,
+                '\u{200B}'..='\u{200F}' // zero-width space/joiners, LRM, RLM
+                | '\u{202A}'..='\u{202E}' // bidi embeddings and overrides
+                | '\u{2066}'..='\u{2069}' // bidi isolates
+                | '\u{FEFF}') // zero-width no-break space (BOM)
+    };
+    let kept: String = name.chars().filter(|c| !hidden(*c)).collect();
+    let kept = kept.trim();
+    (!kept.is_empty()).then(|| kept.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_name;
+
+    #[test]
+    fn clean_name_strips_control_bidi_and_zero_width_characters() {
+        assert_eq!(
+            clean_name("Living-Room-TV").as_deref(),
+            Some("Living-Room-TV")
+        );
+        assert_eq!(clean_name("  printer \0\0").as_deref(), Some("printer"));
+        assert_eq!(clean_name("pc\r\n\t\x07name").as_deref(), Some("pcname"));
+        assert_eq!(clean_name("\u{7F}tv\u{9B}").as_deref(), Some("tv"));
+        // a right-to-left override that would show "exe.txt" as "txt.exe"
+        assert_eq!(
+            clean_name("evil\u{202E}txt.exe").as_deref(),
+            Some("eviltxt.exe")
+        );
+        for c in [
+            '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{2066}', '\u{2067}', '\u{2068}',
+            '\u{2069}',
+        ] {
+            assert_eq!(
+                clean_name(&format!("a{c}b")).as_deref(),
+                Some("ab"),
+                "{:X}",
+                c as u32
+            );
+        }
+        for c in [
+            '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{FEFF}',
+        ] {
+            assert_eq!(
+                clean_name(&format!("a{c}b")).as_deref(),
+                Some("ab"),
+                "{:X}",
+                c as u32
+            );
+        }
+        // letters outside ASCII are kept
+        assert_eq!(clean_name("Café-Pixel").as_deref(), Some("Café-Pixel"));
+    }
+
+    #[test]
+    fn clean_name_drops_a_name_with_nothing_left() {
+        assert_eq!(clean_name(""), None);
+        assert_eq!(clean_name("   "), None);
+        assert_eq!(clean_name("\0\u{202E}\u{200B}\u{FEFF} \n"), None);
+    }
+}

@@ -1,4 +1,4 @@
-//! The ARP sweep: `SendARP` on a bounded pool of small-stack threads (up to
+//! The ARP sweep: `SendARP` on a bounded pool of reserved-stack threads (up to
 //! `MAX_THREADS`), then the neighbour table.
 
 use std::collections::HashMap;
@@ -14,8 +14,13 @@ use crate::probe::WinApiError;
 /// Worker ceiling: one wave for a /24. `SendARP` blocks about 3 s on an address with
 /// no device, so 64 workers needed 4 waves (12.7 s) and missed the 6 s goal.
 const MAX_THREADS: usize = 256;
-/// The workers only call into the OS and bump counters, so a small stack is enough.
-const WORKER_STACK: usize = 64 * 1024;
+/// Every `PROGRESS_EVERY`th probe, a worker runs `on_progress`, which in the app
+/// goes through the sink to a Tauri emit (serde, webview dispatch, maybe a log
+/// line). That needs more than 64 KiB in a debug build, and an overflow aborts
+/// the whole app, monitor included. On Windows `stack_size` only reserves
+/// address space (`STACK_SIZE_PARAM_IS_A_RESERVATION`); pages are committed as
+/// used, so 256 workers × 256 KiB costs 64 MiB of address space, not memory.
+const WORKER_STACK: usize = 256 * 1024;
 const PROGRESS_EVERY: usize = 32;
 
 /// Probes every target, then adds reachable neighbour-table entries inside the
@@ -193,6 +198,19 @@ mod tests {
                 code: 87
             })
         );
+    }
+
+    #[test]
+    fn the_progress_callback_has_room_on_a_worker_stack() {
+        let iface = IfaceInfo::test_default();
+        let t =
+            crate::discover::subnet::targets(&iface, crate::discover::SweepScope::Capped).unwrap();
+        // More than the old 64 KiB worker stack, as a debug-build emit can use.
+        sweep(&FakeLan::default(), &iface, &t.addrs, 8, &|d, _| {
+            let buf = [d as u8; 128 * 1024];
+            std::hint::black_box(&buf);
+        })
+        .unwrap();
     }
 
     #[test]

@@ -133,8 +133,8 @@ impl NameSource for NetNames {
         netbios::parse_nbstat_response(&reply)
     }
 
-    fn mdns_browse(&self, window: Duration) -> Vec<MdnsHost> {
-        mdns::browse(window)
+    fn mdns_browse(&self, iface: Ipv4Addr, window: Duration) -> Vec<MdnsHost> {
+        mdns::browse(iface, window)
     }
 }
 
@@ -247,7 +247,7 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(2) + slack);
 
         let t = Instant::now();
-        let _ = NetNames.mdns_browse(Duration::from_secs(5));
+        let _ = NetNames.mdns_browse(own, Duration::from_secs(5));
         assert!(t.elapsed() < Duration::from_secs(5) + slack);
     }
 }

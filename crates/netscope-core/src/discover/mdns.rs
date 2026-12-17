@@ -1,10 +1,10 @@
 //! mDNS browse: which hosts announce which services (best effort).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
-use mdns_sd::{ServiceDaemon, ServiceEvent};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent};
 
 use super::MdnsHost;
 
@@ -64,9 +64,11 @@ pub(crate) fn fold_hosts(found: Vec<Resolved>) -> Vec<MdnsHost> {
         .collect()
 }
 
-/// Browse every service type for `window`. A daemon that cannot start or browse
-/// gives an empty list; mDNS is a bonus source.
-pub fn browse(window: Duration) -> Vec<MdnsHost> {
+/// Browse every service type for `window`, on the interface that owns `iface`
+/// only (never a VPN, a second NIC or a virtual switch). A daemon that cannot
+/// start, be limited to that interface, or browse gives an empty list; mDNS is
+/// a bonus source.
+pub fn browse(iface: Ipv4Addr, window: Duration) -> Vec<MdnsHost> {
     let daemon = match ServiceDaemon::new() {
         Ok(d) => d,
         Err(_) => {
@@ -74,6 +76,16 @@ pub fn browse(window: Duration) -> Vec<MdnsHost> {
             return Vec::new();
         }
     };
+    // The daemon applies commands in order, so this takes effect before the
+    // first query goes out.
+    let limited = daemon
+        .disable_interface(IfKind::All)
+        .and_then(|()| daemon.enable_interface(IfKind::Addr(IpAddr::V4(iface))));
+    if limited.is_err() {
+        tracing::warn!("mDNS browse could not be limited to the scan's interface");
+        let _ = daemon.shutdown();
+        return Vec::new();
+    }
     let receivers: Vec<_> = SERVICE_TYPES
         .iter()
         .filter_map(|t| daemon.browse(t).ok())

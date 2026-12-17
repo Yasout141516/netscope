@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::kind::{guess_kind, DeviceKind, KindFacts, NameOrigin};
 use super::ports::{probe_each, PortProbe};
-use super::{MdnsHost, NameSource};
+use super::{clean_name, MdnsHost, NameSource};
 
 pub struct EnrichTarget {
     pub mac: [u8; 6],
@@ -159,13 +159,14 @@ pub fn enrich(
         .map(|(t, n)| {
             let n = n.into_inner().unwrap_or_default();
             let m = by_ip.get(&t.ip);
+            // Cleaned first, so a name with nothing printable falls through.
             let fresh = [
-                (m.and_then(|h| h.hostname.clone()), NameOrigin::Mdns),
-                (n.netbios, NameOrigin::Netbios),
-                (n.rdns, NameOrigin::ReverseDns),
+                (m.and_then(|h| h.hostname.as_deref()), NameOrigin::Mdns),
+                (n.netbios.as_deref(), NameOrigin::Netbios),
+                (n.rdns.as_deref(), NameOrigin::ReverseDns),
             ]
             .into_iter()
-            .find_map(|(name, origin)| name.map(|name| (name, origin)));
+            .find_map(|(name, origin)| name.and_then(clean_name).map(|name| (name, origin)));
             let (hostname, origin) = match fresh {
                 Some((name, origin)) => (Some(name), Some(origin)),
                 None => (t.prior_hostname.clone(), t.prior_origin),
@@ -270,6 +271,28 @@ mod tests {
         assert_eq!(got[1].origin, Some(NameOrigin::Netbios));
         assert_eq!(got[2].hostname.as_deref(), Some("rdns-4"));
         assert_eq!(got[2].origin, Some(NameOrigin::ReverseDns));
+    }
+
+    #[test]
+    fn names_from_every_source_are_cleaned_and_an_empty_one_falls_through() {
+        let names = FakeNames::default()
+            .netbios(ip(2), "DESKTOP-7Q2\u{7}\0")
+            .rdns(ip(3), "evil\u{202E}vt")
+            .netbios(ip(4), "nb\u{200B}-4");
+        let t = [target(2), target(3), target(4)];
+        // mDNS for 2 has nothing printable left, so NetBIOS is used instead
+        let got = run(
+            &names,
+            &FakePorts::default(),
+            &t,
+            &[host(2, "\u{202E}\u{FEFF}"), host(4, "tv\u{2066}-4\n")],
+        );
+        assert_eq!(got[0].hostname.as_deref(), Some("DESKTOP-7Q2"));
+        assert_eq!(got[0].origin, Some(NameOrigin::Netbios));
+        assert_eq!(got[1].hostname.as_deref(), Some("evilvt"));
+        assert_eq!(got[1].origin, Some(NameOrigin::ReverseDns));
+        assert_eq!(got[2].hostname.as_deref(), Some("tv-4"));
+        assert_eq!(got[2].origin, Some(NameOrigin::Mdns));
     }
 
     #[test]

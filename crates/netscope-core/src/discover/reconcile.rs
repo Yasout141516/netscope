@@ -95,7 +95,11 @@ pub fn plan_sweep(existing: &[KnownDevice], seen: &[Neighbor], ctx: &SweepCtx) -
         "scan.complete",
         None,
         None,
-        format!("{found} devices {:.1} s", f64::from(ctx.sweep_ms) / 1000.0),
+        format!(
+            "{found} {} {:.1} s",
+            if found == 1 { "device" } else { "devices" },
+            f64::from(ctx.sweep_ms) / 1000.0
+        ),
     ));
     SweepPlan {
         upserts,
@@ -304,6 +308,19 @@ mod tests {
         assert_eq!(plan.scan.addresses, 253);
         assert_eq!(plan.scan.ts_ms, 1_700_000_000_000);
         assert_eq!(plan.scan.kind, ScanKind::Manual);
+    }
+
+    #[test]
+    fn scan_complete_says_device_for_one() {
+        let mut c = ctx();
+        c.this_pc = None;
+        let plan = plan_sweep(&[], &[seen(mac(2), 2)], &c);
+        let done = plan
+            .events
+            .iter()
+            .find(|e| e.kind == "scan.complete")
+            .unwrap();
+        assert_eq!(done.detail, "1 device 2.4 s");
     }
 
     #[test]

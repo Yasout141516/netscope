@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::ports::PortProbe;
@@ -98,6 +99,7 @@ pub struct FakeNames {
     rdns_calls: AtomicUsize,
     netbios_calls: AtomicUsize,
     mdns_calls: AtomicUsize,
+    mdns_ifaces: Mutex<Vec<Ipv4Addr>>,
 }
 
 impl FakeNames {
@@ -134,6 +136,14 @@ impl FakeNames {
         self.mdns_calls.load(Ordering::SeqCst)
     }
 
+    /// The interface address each mDNS browse was limited to, in call order.
+    pub fn mdns_ifaces(&self) -> Vec<Ipv4Addr> {
+        self.mdns_ifaces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn pause(&self) {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
@@ -154,8 +164,12 @@ impl NameSource for FakeNames {
         self.netbios.get(&ip).cloned()
     }
 
-    fn mdns_browse(&self, _window: Duration) -> Vec<MdnsHost> {
+    fn mdns_browse(&self, iface: Ipv4Addr, _window: Duration) -> Vec<MdnsHost> {
         self.mdns_calls.fetch_add(1, Ordering::SeqCst);
+        self.mdns_ifaces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(iface);
         self.pause();
         self.mdns.clone()
     }
