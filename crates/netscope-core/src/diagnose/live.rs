@@ -24,6 +24,8 @@ use crate::probe::{ProbeResult, Prober};
 
 const TOTAL_STEPS: u32 = 6;
 const WIFI_READS: u32 = 6;
+/// Most signal reads tried to get `WIFI_READS` good ones.
+const WIFI_MAX_ATTEMPTS: u32 = 10;
 /// Consecutive TCP misses after which the router rescue gives up.
 const MAX_TCP_MISSES: u32 = 3;
 /// DNS rounds; each asks every server at once and keeps the best answer.
@@ -37,7 +39,7 @@ pub struct LiveConfig {
     pub pings: u32,
     pub interval: Duration,
     pub probe_timeout: Duration,
-    /// Gap between the 6 Wi-Fi signal reads.
+    /// Gap between Wi-Fi signal reads (6 good ones, at most 10 tries).
     pub wifi_interval: Duration,
 }
 
@@ -97,6 +99,32 @@ fn paced<T>(n: u32, interval: Duration, mut f: impl FnMut(u32) -> T) -> Vec<T> {
             out
         })
         .collect()
+}
+
+/// Up to `WIFI_READS` good signal readings, one per `wifi_interval`. A failed
+/// read is no reading (as in the monitor) and is tried again, up to
+/// `WIFI_MAX_ATTEMPTS` reads, so one hiccup does not leave too few to judge.
+/// Only a failed RSSI query (`LocationOff`) is retried: no adapter, not joined
+/// or the WLAN service stopped is a state, not a failed read.
+fn wifi_reads(cfg: &LiveConfig, link: &dyn LinkReader) -> Vec<Obs> {
+    let start = Instant::now();
+    let mut out = Vec::new();
+    for i in 0..WIFI_MAX_ATTEMPTS {
+        if i > 0 {
+            if let Some(wait) = (cfg.wifi_interval * i).checked_sub(start.elapsed()) {
+                thread::sleep(wait);
+            }
+        }
+        match link.wifi() {
+            Ok(w) => out.push(Obs::Rtt(f64::from(w.rssi_dbm))),
+            Err(WifiUnavailable::LocationOff) => {}
+            Err(_) => break,
+        }
+        if out.len() >= WIFI_READS as usize {
+            break;
+        }
+    }
+    out
 }
 
 fn ping_burst(cfg: &LiveConfig, prober: &dyn Prober, target: IpAddr, what: &str) -> Vec<Obs> {
@@ -301,14 +329,7 @@ pub fn run_now(
     let out = thread::scope(|s| {
         let wifi = s.spawn(|| {
             let rounds = if iface.is_wifi {
-                // A failed read is no reading, as in the monitor.
-                paced(WIFI_READS, cfg.wifi_interval, |_| {
-                    link.wifi().ok().map(|w| f64::from(w.rssi_dbm))
-                })
-                .into_iter()
-                .flatten()
-                .map(Obs::Rtt)
-                .collect()
+                wifi_reads(cfg, link)
             } else {
                 Vec::new()
             };
@@ -971,6 +992,99 @@ mod tests {
             wifi.evidence,
             "Only 0 readings in this period, too few to judge."
         );
+    }
+
+    /// Wi-Fi reads played in order (the last repeats), counting every read.
+    struct ScriptedLink {
+        reads: Mutex<std::collections::VecDeque<Result<WifiLink, WifiUnavailable>>>,
+        calls: AtomicU32,
+    }
+
+    impl ScriptedLink {
+        fn new(reads: Vec<Result<WifiLink, WifiUnavailable>>) -> Arc<Self> {
+            Arc::new(Self {
+                reads: Mutex::new(reads.into()),
+                calls: AtomicU32::new(0),
+            })
+        }
+    }
+
+    impl LinkReader for ScriptedLink {
+        fn wifi(&self) -> Result<WifiLink, WifiUnavailable> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut q = self.reads.lock().unwrap();
+            if q.len() > 1 {
+                q.pop_front().unwrap()
+            } else {
+                q.front().cloned().unwrap()
+            }
+        }
+        fn bytes_total(&self) -> Option<u64> {
+            Some(1000)
+        }
+    }
+
+    fn signal() -> Result<WifiLink, WifiUnavailable> {
+        Ok(WifiLink {
+            ssid: None,
+            rssi_dbm: -60,
+            link_mbps: None,
+        })
+    }
+
+    fn with_link(link: Arc<ScriptedLink>, iface: Result<IfaceInfo, IfaceError>) -> LiveDeps {
+        LiveDeps {
+            prober: Arc::new(healthy()),
+            link,
+            iface: Arc::new(FixedIface(iface)),
+            known_trace: Some(trace_with_provider()),
+        }
+    }
+
+    #[test]
+    fn one_failed_signal_read_is_read_again() {
+        // A single failed RSSI read must not leave 5 readings (too few to
+        // judge), which would make every verdict on this PC "Not sure".
+        let link = ScriptedLink::new(vec![signal(), Err(WifiUnavailable::LocationOff), signal()]);
+        let (v, _, _) = run(&cfg(), &with_link(link.clone(), Ok(home(true))));
+        assert_eq!(j(&v, Layer::Wifi), Judgement::Good, "{v:?}");
+        assert_eq!((v.culprit, v.confidence), (Culprit::None, Confidence::High));
+        assert_eq!(
+            link.calls.load(Ordering::SeqCst),
+            7,
+            "6 good reads, 1 retry"
+        );
+    }
+
+    #[test]
+    fn signal_reads_that_keep_failing_stop_at_ten_attempts() {
+        let link = ScriptedLink::new(vec![Err(WifiUnavailable::LocationOff)]);
+        let (v, _, _) = run(&cfg(), &with_link(link.clone(), Ok(home(true))));
+        assert_eq!(j(&v, Layer::Wifi), Judgement::NoData, "{v:?}");
+        assert_eq!(link.calls.load(Ordering::SeqCst), 10);
+    }
+
+    #[test]
+    fn an_adapter_state_is_not_retried() {
+        // Not joined, no adapter or the WLAN service stopped is a state, not
+        // a failed read: one read is enough.
+        for err in [
+            WifiUnavailable::NotConnected,
+            WifiUnavailable::NoAdapter,
+            WifiUnavailable::ServiceStopped,
+        ] {
+            let link = ScriptedLink::new(vec![Err(err)]);
+            run(&cfg(), &with_link(link.clone(), Ok(home(true))));
+            assert_eq!(link.calls.load(Ordering::SeqCst), 1, "{err:?}");
+        }
+        // Wi-Fi off still takes the PC path and blames the Wi-Fi.
+        let link = ScriptedLink::new(vec![Err(WifiUnavailable::NotConnected)]);
+        let (v, _, _) = run(
+            &cfg(),
+            &with_link(link.clone(), Err(IfaceError::NoDefaultInterface)),
+        );
+        assert_eq!(v.culprit, Culprit::Wifi, "{v:?}");
+        assert_eq!(link.calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
