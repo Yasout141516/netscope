@@ -1,10 +1,12 @@
 //! Scriptable `LanAccess` for tests (also reused by the app's own tests).
 
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
+use std::collections::HashSet;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use super::ports::PortProbe;
 use super::{ArpResult, LanAccess, MdnsHost, NameSource, NeighborEntry};
 use crate::probe::WinApiError;
 
@@ -156,5 +158,49 @@ impl NameSource for FakeNames {
         self.mdns_calls.fetch_add(1, Ordering::SeqCst);
         self.pause();
         self.mdns.clone()
+    }
+}
+
+/// Scriptable `PortProbe` for tests.
+#[derive(Default)]
+pub struct FakePorts {
+    open: HashSet<(Ipv4Addr, u16)>,
+    delay: Duration,
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+    calls: AtomicUsize,
+}
+
+impl FakePorts {
+    pub fn open(mut self, ip: Ipv4Addr, port: u16) -> Self {
+        self.open.insert((ip, port));
+        self
+    }
+
+    pub fn delay(mut self, d: Duration) -> Self {
+        self.delay = d;
+        self
+    }
+
+    /// Highest number of `is_open` calls that overlapped.
+    pub fn max_in_flight(&self) -> usize {
+        self.max_in_flight.load(Ordering::SeqCst)
+    }
+
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl PortProbe for FakePorts {
+    fn is_open(&self, addr: SocketAddrV4, _timeout: Duration) -> bool {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.open.contains(&(*addr.ip(), addr.port()))
     }
 }

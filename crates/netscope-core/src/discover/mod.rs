@@ -8,11 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::probe::WinApiError;
 
+pub mod enrich;
 pub mod fake;
+pub mod kind;
 pub mod mac;
 pub mod mdns;
 pub mod names;
 pub mod netbios;
+pub mod ports;
 pub mod subnet;
 pub mod sweep;
 #[cfg(windows)]
