@@ -67,7 +67,7 @@ pub fn toast_for(event: &MonitorEvent) -> Option<String> {
     }
 }
 
-fn toast(app: &AppHandle, body: &str) {
+pub(crate) fn toast(app: &AppHandle, body: &str) {
     if let Err(e) = app
         .notification()
         .builder()
@@ -120,6 +120,7 @@ async fn handle(app: &AppHandle, state: &AppState, event: MonitorEvent) {
             };
             state.set_network_status(payload.clone());
             emit(app, payload);
+            state.devices.wake();
         }
         MonitorEvent::NoNetwork => {
             state.set_current_network(None);

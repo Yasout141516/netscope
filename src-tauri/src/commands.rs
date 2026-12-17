@@ -123,7 +123,7 @@ pub fn get_status_impl(state: &AppState) -> Status {
 }
 
 /// The monitor's current network, or `NO_NETWORK_YET` for the UI.
-fn require_network(state: &AppState) -> Result<String, String> {
+pub(crate) fn require_network(state: &AppState) -> Result<String, String> {
     state
         .current_network()
         .ok_or_else(|| NO_NETWORK_YET.to_string())
@@ -197,6 +197,9 @@ pub async fn set_network_profile_impl(
     }
     write_through(state, |s| s.writer.set_profile(network_id, profile)).await;
     state.update_network_profile(network_id, profile);
+    if profile == Profile::Home {
+        state.devices.wake();
+    }
     Ok(())
 }
 

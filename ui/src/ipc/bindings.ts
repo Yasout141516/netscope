@@ -15,12 +15,20 @@ export const commands = {
 	runDiagnosis: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("run_diagnosis", undefined, options),
 	getIncidentDiagnosis: (incidentId: number, options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("get_incident_diagnosis", { incidentId }, options),
 	listIncidents: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<IncidentRow_Serialize[]>("list_incidents", { limit }, options),
+	listDevices: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceList_Serialize>("list_devices", undefined, options),
+	scanDevices: (scope: SweepScope, options?: InvokeOptions) => __TAURI_INVOKE<ScanReport_Serialize>("scan_devices", { scope }, options),
+	identifyDevice: (mac: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceRow_Serialize>("identify_device", { mac }, options),
+	renameDevice: (mac: string, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_device", { mac, name }, options),
+	setDeviceKnown: (mac: string, known: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_device_known", { mac, known }, options),
+	mergeDevices: (macA: string, macB: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_devices", { macA, macB }, options),
 	/** Debug builds only: the next probe call panics, to exercise the supervisor. */
 	debugPanicMonitor: (options?: InvokeOptions) => __TAURI_INVOKE<null>("debug_panic_monitor", undefined, options),
 };
 
 /** Events */
 export const events = {
+	deviceScan: makeEvent<DeviceScan, DeviceScan>("device-scan"),
+	devicesChanged: makeEvent<DevicesChanged, DevicesChanged>("devices-changed"),
 	diagnoseProgress: makeEvent<DiagnoseProgress, DiagnoseProgress>("diagnose-progress"),
 	incident: makeEvent<Incident, Incident>("incident"),
 	monitorHealth: makeEvent<MonitorHealthChanged, MonitorHealthChanged>("monitor-health"),
@@ -102,6 +110,108 @@ export type DetectorEvent = ({ StateChanged: {
 	end_ms: number,
 	reason: CloseReason,
 } }) & { IncidentOpened?: never; IncidentUpdated?: never; StateChanged?: never };
+
+export type DeviceEventRow = DeviceEventRow_Serialize | DeviceEventRow_Deserialize;
+
+export type DeviceEventRow_Deserialize = {
+	ts_ms: number,
+	kind: string,
+	ip?: string | null,
+	mac?: string | null,
+	detail: string,
+};
+
+export type DeviceEventRow_Serialize = {
+	ts_ms: number,
+	kind: string,
+	ip: string | null,
+	mac: string | null,
+	detail: string,
+};
+
+export type DeviceKind = "Router" | "ThisPc" | "Computer" | "Phone" | "Tv" | "Printer" | "Camera" | "Nas" | "Unknown";
+
+export type DeviceList = DeviceList_Serialize | DeviceList_Deserialize;
+
+export type DeviceList_Deserialize = {
+	network_id: string,
+	/**  Sorted by numeric IP; hidden devices are included and flagged. */
+	devices: DeviceRow_Deserialize[],
+	last_scan?: ScanRecord_Deserialize | null,
+	/**  The newest 20, newest first. */
+	events: DeviceEventRow_Deserialize[],
+	online: number,
+	new_count: number,
+};
+
+export type DeviceList_Serialize = {
+	network_id: string,
+	/**  Sorted by numeric IP; hidden devices are included and flagged. */
+	devices: DeviceRow_Serialize[],
+	last_scan: ScanRecord_Serialize | null,
+	/**  The newest 20, newest first. */
+	events: DeviceEventRow_Serialize[],
+	online: number,
+	new_count: number,
+};
+
+export type DeviceRow = DeviceRow_Serialize | DeviceRow_Deserialize;
+
+export type DeviceRow_Deserialize = {
+	mac: string,
+	ip: string,
+	vendor?: string | null,
+	hostname?: string | null,
+	name_origin?: NameOrigin | null,
+	user_name?: string | null,
+	display_name: string,
+	kind: DeviceKind,
+	private_mac: boolean,
+	known: boolean,
+	is_new: boolean,
+	first_seen_ms: number,
+	last_seen_ms: number,
+	online: boolean,
+	hidden: boolean,
+	services: string[],
+	ports: PortInfo[],
+	ports_checked_ms?: number | null,
+	identified_by: string,
+};
+
+export type DeviceRow_Serialize = {
+	mac: string,
+	ip: string,
+	vendor: string | null,
+	hostname: string | null,
+	name_origin: NameOrigin | null,
+	user_name: string | null,
+	display_name: string,
+	kind: DeviceKind,
+	private_mac: boolean,
+	known: boolean,
+	is_new: boolean,
+	first_seen_ms: number,
+	last_seen_ms: number,
+	online: boolean,
+	hidden: boolean,
+	services: string[],
+	ports: PortInfo[],
+	ports_checked_ms: number | null,
+	identified_by: string,
+};
+
+export type DeviceScan = ScanProgress;
+
+/**
+ *  The devices on a network changed: after the sweep stored them and again
+ *  after their names and ports did.
+ */
+export type DevicesChanged = {
+	network_id: string,
+	/**  MACs that were new in this sweep (empty after the identify phase). */
+	new_macs: string[],
+};
 
 /**  Progress of a right-now test: one event per finished step. */
 export type DiagnoseProgress = Progress;
@@ -208,6 +318,9 @@ export type MonitorHealthChanged = MonitorHealth;
 
 export type MonitorTick = TickSummary;
 
+/**  Where a device's hostname came from. */
+export type NameOrigin = "Mdns" | "Netbios" | "ReverseDns";
+
 export type NetworkChanged = NetworkChanged_Serialize | NetworkChanged_Deserialize;
 
 export type NetworkChanged_Deserialize = {
@@ -234,6 +347,24 @@ export type NetworkChanged_Serialize = {
 	identity_fallback: boolean,
 };
 
+export type NewDevice = NewDevice_Serialize | NewDevice_Deserialize;
+
+export type NewDevice_Deserialize = {
+	mac: string,
+	ip: string,
+	vendor?: string | null,
+	hostname?: string | null,
+	private_mac: boolean,
+};
+
+export type NewDevice_Serialize = {
+	mac: string,
+	ip: string,
+	vendor: string | null,
+	hostname: string | null,
+	private_mac: boolean,
+};
+
 export type Overview = Overview_Serialize | Overview_Deserialize;
 
 export type Overview_Deserialize = {
@@ -254,6 +385,11 @@ export type Overview_Serialize = {
 	open_incident: IncidentRow_Serialize | null,
 	/**  The 10 newest closed incidents, newest first. */
 	recent: IncidentRow_Serialize[],
+};
+
+export type PortInfo = {
+	port: number,
+	label: string,
 };
 
 export type Profile = "Unknown" | "Home" | "NotMine";
@@ -279,6 +415,59 @@ export type RouteTrace_Serialize = {
 };
 
 export type SampleKind = "Router" | "Isp" | "Internet" | "Dns" | "WifiRssi" | "Throughput";
+
+/**  What triggered a scan, and so how much work it does. */
+export type ScanKind = "Manual" | "Join" | "Light";
+
+export type ScanPhase = "Sweep" | "Identify";
+
+export type ScanProgress = {
+	phase: ScanPhase,
+	done: number,
+	total: number,
+};
+
+export type ScanRecord = ScanRecord_Serialize | ScanRecord_Deserialize;
+
+export type ScanRecord_Deserialize = {
+	ts_ms: number,
+	kind: ScanKind,
+	sweep_ms: number,
+	found: number,
+	addresses: number,
+	capped_from?: number | null,
+};
+
+export type ScanRecord_Serialize = {
+	ts_ms: number,
+	kind: ScanKind,
+	sweep_ms: number,
+	found: number,
+	addresses: number,
+	capped_from: number | null,
+};
+
+export type ScanReport = ScanReport_Serialize | ScanReport_Deserialize;
+
+export type ScanReport_Deserialize = {
+	found: number,
+	new_devices: NewDevice_Deserialize[],
+	baseline: boolean,
+	sweep_ms: number,
+	total_ms: number,
+	addresses: number,
+	capped_from?: number | null,
+};
+
+export type ScanReport_Serialize = {
+	found: number,
+	new_devices: NewDevice_Serialize[],
+	baseline: boolean,
+	sweep_ms: number,
+	total_ms: number,
+	addresses: number,
+	capped_from: number | null,
+};
 
 export type Settings = {
 	theme: ThemeChoice,
@@ -327,6 +516,9 @@ export type StoreHealth = "Ok" | { Failing: {
 } };
 
 export type StoreHealthChanged = StoreHealth;
+
+/**  How much of an oversized subnet a sweep covers. */
+export type SweepScope = "Capped" | "Full";
 
 export type ThemeChoice = "Graphite" | "Paper" | "Midnight" | "Forest" | "Dusk" | "Contrast" | "FollowWindows";
 

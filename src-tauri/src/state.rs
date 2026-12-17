@@ -16,6 +16,7 @@ use netscope_core::net::link::WinLinkReader;
 use netscope_core::probe::win::WinProber;
 use netscope_core::store::{Diagnosis, ReadPool, StoreWriter};
 
+use crate::devices::{real_deps, DeviceService};
 use crate::events::NetworkChanged;
 
 /// Runs the blocking right-now test. The real one probes the network; tests
@@ -87,6 +88,8 @@ pub struct AppState {
     pub runner: Arc<dyn LiveRunner>,
     /// The right-now test in flight (one at a time).
     pub diagnosis_run: DiagnosisSlot,
+    /// Device scans: the gate, the background sweep and the Join wake-up.
+    pub devices: DeviceService,
     /// Taken on quit so the monitor can shut down cleanly.
     pub supervisor: tokio::sync::Mutex<Option<SupervisorHandle>>,
     /// Set by the first Quit; later Quits are ignored.
@@ -107,6 +110,7 @@ impl AppState {
             recovered_from: Mutex::new(None),
             runner: Arc::new(RealLiveRunner),
             diagnosis_run: Arc::default(),
+            devices: DeviceService::new(real_deps()),
             supervisor: tokio::sync::Mutex::new(None),
             quitting: AtomicBool::new(false),
             #[cfg(debug_assertions)]

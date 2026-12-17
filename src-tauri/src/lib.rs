@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod devices;
 pub mod events;
 pub mod logging;
 pub mod monitor;
@@ -31,6 +32,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::NetworkChanged,
             events::Incident,
             events::DiagnoseProgress,
+            devices::DevicesChanged,
+            devices::DeviceScan,
         ]);
     #[cfg(debug_assertions)]
     let builder = builder.commands(collect_commands![
@@ -43,6 +46,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::run_diagnosis,
         commands::get_incident_diagnosis,
         commands::list_incidents,
+        devices::list_devices,
+        devices::scan_devices,
+        devices::identify_device,
+        devices::rename_device,
+        devices::set_device_known,
+        devices::merge_devices,
         commands::debug_panic_monitor,
     ]);
     #[cfg(not(debug_assertions))]
@@ -56,17 +65,40 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::run_diagnosis,
         commands::get_incident_diagnosis,
         commands::list_incidents,
+        devices::list_devices,
+        devices::scan_devices,
+        devices::identify_device,
+        devices::rename_device,
+        devices::set_device_known,
+        devices::merge_devices,
     ]);
     builder
 }
+
+const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/ipc/bindings.ts");
 
 /// Writes `ui/src/ipc/bindings.ts`. Debug builds only; release builds ship
 /// with the checked-in file.
 #[cfg(debug_assertions)]
 fn export_bindings(builder: &Builder<tauri::Wry>) {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/src/ipc/bindings.ts");
-    if let Err(e) = builder.export(specta_typescript::Typescript::default(), path) {
+    if let Err(e) = builder.export(specta_typescript::Typescript::default(), BINDINGS_PATH) {
         eprintln!("could not export TypeScript bindings: {e}");
+    }
+}
+
+/// Regenerates the bindings without starting the app (a debug run would open
+/// the real database): `cargo test -p netscope-app export_bindings_file -- --ignored`.
+#[cfg(all(test, debug_assertions))]
+mod bindings {
+    #[test]
+    #[ignore = "writes ui/src/ipc/bindings.ts"]
+    fn export_bindings_file() {
+        super::specta_builder()
+            .export(
+                specta_typescript::Typescript::default(),
+                super::BINDINGS_PATH,
+            )
+            .expect("export bindings");
     }
 }
 
@@ -118,6 +150,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::block_on(async {
         *app.state::<AppState>().supervisor.lock().await = Some(supervisor);
     });
+
+    devices::use_tauri_events(&app.state::<AppState>(), &handle);
+    tauri::async_runtime::spawn(devices::run_background(handle.clone()));
 
     tray::build(&handle)?;
     Ok(())
