@@ -213,3 +213,11 @@ test('a Home network with no devices says so', async () => {
   expect(await screen.findByText('No scan yet. Press Scan to find devices on this network.')).toBeInTheDocument();
   expect(screen.getByText('Not scanned yet')).toBeInTheDocument();
 });
+
+test('the filter matches the displayed brand text, including Private MAC', async () => {
+  const t = await open();
+  await userEvent.type(screen.getByRole('textbox', { name: 'Filter by name, IP, MAC or brand' }), 'private');
+  expect(within(t).getAllByRole('row')).toHaveLength(3);
+  expect(within(t).getByText('Unknown device')).toBeInTheDocument();
+  expect(within(t).queryByText('Router')).not.toBeInTheDocument();
+});

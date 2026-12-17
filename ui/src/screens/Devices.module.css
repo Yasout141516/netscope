@@ -270,3 +270,13 @@
   line-height: 18px;
   color: var(--muted);
 }
+.warn {
+  color: var(--warn);
+}
+.dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+}

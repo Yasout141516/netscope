@@ -158,10 +158,16 @@ export function Devices() {
         {fresh.length > 0 && (
           <Banner>
             <div className={styles.alert}>
+              <span className={styles.dot} aria-hidden="true" />
               <span>
-                {fresh.length === 1
-                  ? `New device joined at ${clock(fresh[0].first_seen_ms)}: ${fresh[0].ip}, ${fresh[0].vendor ?? 'private MAC'}. Do you recognise it?`
-                  : `${fresh.length} new devices joined. Do you recognise them?`}
+                {fresh.length === 1 ? (
+                  <>
+                    <span className={styles.warn}>New device</span> joined at {clock(fresh[0].first_seen_ms)}:{' '}
+                    {fresh[0].ip}, {fresh[0].vendor ?? 'private MAC'}. Do you recognise it?
+                  </>
+                ) : (
+                  `${fresh.length} new devices joined. Do you recognise them?`
+                )}
               </span>
               <Button onClick={review}>Review</Button>
             </div>
@@ -262,7 +268,7 @@ function EventLog({ events }: { events: DeviceList['events'] }) {
         <div className={`${styles.log} mono`} role="region" aria-labelledby="events-h" tabIndex={0}>
           {events.map((e, i) => (
             <div key={i}>
-              <span className={styles.dim}>{eventTime(e.ts_ms)}</span> {e.kind} {e.ip} {e.mac} {e.detail}
+              <span className={styles.dim}>{eventTime(e.ts_ms)}</span> <span className={e.kind === 'device.joined' ? styles.warn : undefined}>{e.kind}</span> {e.ip} {e.mac} {e.detail}
             </div>
           ))}
         </div>

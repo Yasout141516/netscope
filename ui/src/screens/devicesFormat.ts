@@ -34,7 +34,7 @@ export const isNamed = (d: DeviceRow): boolean => !!d.user_name;
 
 export function matches(d: DeviceRow, query: string): boolean {
   const q = query.trim().toLowerCase();
-  return [d.display_name, d.ip, d.mac, d.vendor, d.hostname].some((f) => f?.toLowerCase().includes(q));
+  return [d.display_name, d.ip, d.mac, brand(d)].some((f) => f.toLowerCase().includes(q));
 }
 
 export const firstSeen = (d: DeviceRow, now: number): string =>
