@@ -12,7 +12,7 @@
   - pure rules for kind and explanation
   - a pure reconcile step and a blocking `run_scan` that orchestrates them
 - `run_scan` hands its results to a `ScanSink` in two phases. Phase 1 (sweep) lets devices appear at once. Phase 2 (identify) fills in names, ports and kind.
-- Device rows go through the single store writer (migration V3) and are read through the read pool. Store code lives in new files, so it barely touches M2's files.
+- Device rows go through the single store writer (migration V4) and are read through the read pool. Store code lives in new files, so it barely touches M2's files.
 - `src-tauri` adds a `DeviceService` that owns the Home-only gate, one scan at a time, the 10-minute background loop and new-device toasts. It also adds the device commands and events. The UI replaces the Devices placeholder with the screen from `Devices.dc.html`.
 
 **Tech Stack:** As M2. New core dependencies are `oui-data = "0.2.4"` and `mdns-sd = "0.22.1"`. The spec names both crates as "proven in the spike", and these versions are the ones in the local cargo cache. NetBIOS, reverse DNS and TCP probes use `std::net` and the existing `hickory-proto`.
@@ -31,7 +31,7 @@
 **Shared files with M2 (merge points).** M3 must not edit M2's files beyond these registration points. When rebasing, keep both sides.
 - `crates/netscope-core/src/lib.rs`: add `pub mod discover;` beside M2's `pub mod diagnose;`.
 - `crates/netscope-core/src/store/mod.rs`: `mod device_read; mod device_write;` plus re-exports, beside M2's `diag_read`.
-- `crates/netscope-core/src/store/migrations.rs`: V3 goes after M2's V2, and `migrations()` gains `M::up(V3)`.
+- `crates/netscope-core/src/store/migrations.rs`: V4 goes after M2's V3, and `migrations()` gains `M::up(V4)`. M2's `migration_v3_adds_verdict_json_and_keeps_v2_rows` asserts `user_version == 3`; it changes to 4.
 - `crates/netscope-core/src/store/writer.rs`: one `WriterJob::Device(DeviceJob)` variant, its `run_job` arm and `StoreWriter::device_job`. M2 added `RecordTrace` and verdict-on-close here.
 - `crates/netscope-core/Cargo.toml` and the root `Cargo.toml` (dependencies).
 - `src-tauri/src/lib.rs`: `mod devices;`, both `collect_commands!` lists (debug and release), `collect_events!`, and the background loop spawn in `setup`.
@@ -157,7 +157,7 @@ crates/netscope-core/src/discover/enrich.rs    EnrichTarget, DeviceFacts, enrich
 crates/netscope-core/src/discover/reconcile.rs SweepCtx, plan_sweep, match_rotations
 crates/netscope-core/src/discover/scan.rs      ScanDeps, ScanConfig, ScanSink, run_scan, run_identify
 crates/netscope-core/src/discover/fake.rs      FakeLan, FakeNames, FakePorts (pub, reused by app tests)
-crates/netscope-core/src/store/migrations.rs   + V3 device tables
+crates/netscope-core/src/store/migrations.rs   + V4 device tables
 crates/netscope-core/src/store/device_write.rs SweepPlan, DeviceUpsert, DeviceEvent, ScanRecord, Rotation, DeviceJob + apply()
 crates/netscope-core/src/store/device_read.rs  DeviceRow, DeviceList, KnownDevice, ReadPool::{devices, device, known_devices}
 src-tauri/src/devices.rs                       DeviceService, commands, events, toasts, background loop
@@ -387,16 +387,16 @@ docs/superpowers/spikes/m3-acceptance.md
 
 ---
 
-### Task 4: Device storage (schema V3, writes, reads)
+### Task 4: Device storage (schema V4, writes, reads)
 
 **Files:**
 - Create: `crates/netscope-core/src/store/{device_write.rs,device_read.rs}`
-- Modify: `crates/netscope-core/src/store/migrations.rs` (V3), `crates/netscope-core/src/store/writer.rs` (one job variant, delegating), `crates/netscope-core/src/store/mod.rs` (mods, re-exports)
+- Modify: `crates/netscope-core/src/store/migrations.rs` (V4), `crates/netscope-core/src/store/writer.rs` (one job variant, delegating), `crates/netscope-core/src/store/mod.rs` (mods, re-exports)
 
 **Interfaces:**
 - Consumes: Task 1 `format_mac`; Task 3 `DeviceKind`, `NameOrigin`, `KindFacts`, `explain`, `port_label`, `DeviceFacts`. The `SweepPlan` and `Rotation` types are defined here in `device_write.rs` (Task 5 builds them).
 - Produces:
-  - Migration `V3`:
+  - Migration `V4`:
     ```sql
     CREATE TABLE devices(
         network_id TEXT NOT NULL, mac TEXT NOT NULL,
@@ -463,7 +463,7 @@ docs/superpowers/spikes/m3-acceptance.md
 - [ ] **Step 1: Write the failing tests** (temp store, writes through `StoreWriter::device_job` + `flush()`, as the existing store tests do).
 
 ```rust
-#[test] fn migration_v3_adds_device_tables()                 // a V2-only db opened by open_store → four tables, existing incident kept
+#[test] fn migration_v4_adds_device_tables()                 // a V3-only db (V1+V2+V3) opened by open_store → four tables, existing incident kept
 #[test] fn apply_sweep_inserts_new_and_updates_seen_devices()
 #[test] fn user_fields_survive_a_later_sweep()               // rename + known, then sweep with a new ip → name/known kept, ip updated
 #[test] fn rename_survives_reopen()                          // rename, drop writer, open_store again → user_name still set (done-when)
@@ -479,9 +479,9 @@ docs/superpowers/spikes/m3-acceptance.md
 ```
 
 - [ ] **Step 2: Run to verify they fail.** `cargo test -p netscope-core store::` → compile errors.
-- [ ] **Step 3: Implement** V3, `device_write.rs`, the writer hook, then `device_read.rs`.
+- [ ] **Step 3: Implement** V4, `device_write.rs`, the writer hook, then `device_read.rs`.
 - [ ] **Step 4: Run to verify they pass.** `cargo test -p netscope-core` → all pass, including M2's migration test.
-- [ ] **Step 5: Commit.** `feat(core): device tables, writes and reads (schema v3)`
+- [ ] **Step 5: Commit.** `feat(core): device tables, writes and reads (schema v4)`
 
 ---
 
@@ -707,7 +707,7 @@ test('devices-changed refetches the list', async () => {});
 **Interfaces:**
 - Consumes: everything above.
 
-- [ ] **Step 1: Update the smoke test and run it.** `pnpm -C ui e2e` → 48 passed. Fix any real axe violation on Devices at its cause.
+- [ ] **Step 1: Update the smoke test and run it.** `pnpm -C ui e2e` → all pass (M2 left 60; report the new count). Fix any real axe violation on Devices at its cause.
 - [ ] **Step 2: Run the live tests on the dev PC.** `cargo test -p netscope-core --features live -- live_` → `live_sweep_finds_the_gateway_under_6s` and `live_name_sources_return_within_their_timeouts` pass. Record the measured sweep time.
 - [ ] **Step 3: Write `m3-acceptance.md`**, marking each item DONE with evidence or PENDING - USER with exact steps:
   - Automated gates (counts) and the live sweep time.
