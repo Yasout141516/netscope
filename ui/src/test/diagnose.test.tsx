@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, vi } from 'vitest';
 import { App } from '../App';
 import { LatencyChart } from '../components/LatencyChart';
+import { clock } from '../screens/overviewFormat';
 import { diagnosisFixture, incidentsFixture } from './fixtures';
 import { emitEvent, invoke, listening, mockInvoke } from './tauriMock';
 
@@ -109,7 +110,7 @@ test('arrow keys move the layer selection and the inspector follows', async () =
   expect(screen.getByRole('complementary', { name: /step 6 of 6/ })).toBeInTheDocument();
   await userEvent.keyboard('{ArrowUp}{ArrowUp}');
   const moved = screen.getByRole('complementary', { name: /step 4 of 6/ });
-  expect(within(moved).getByText('resolve 3 names')).toBeInTheDocument();
+  expect(within(moved).getByText('resolve 6 names')).toBeInTheDocument();
   expect(rows[3]).toHaveFocus();
 });
 
@@ -231,4 +232,41 @@ test('a run that finishes after a network switch is dropped', async () => {
   await vi.waitFor(() => expect(runButton()).toHaveTextContent('Run test now'));
   expect(screen.getByText('Run a test to check every layer now.')).toBeInTheDocument();
   expect(screen.queryByText('It was your provider. Your Wi-Fi and router were fine.')).not.toBeInTheDocument();
+});
+
+test('with no network the test still runs and its verdict is kept', async () => {
+  // Wi-Fi off: the monitor reports no network, and the test is what says why.
+  const d = diagnosisFixture({ incident: null, trace: null });
+  d.verdict = { ...d.verdict, culprit: 'Wifi', headline: 'It\'s your Wi-Fi. The internet itself is fine.' };
+  let release: (v: unknown) => void = () => {};
+  mockInvoke('run_diagnosis', () => new Promise((r) => (release = r)));
+  mockInvoke('list_incidents', new Error('No network yet'));
+  render(<App initialPath="/diagnose" />);
+  await listening('network-changed');
+  const none = { network_id: null, label: 'No network', profile: 'Unknown', vpn: false, identity_fallback: false };
+  emitEvent('network-changed', none);
+  await userEvent.click(runButton());
+  expect(runButton()).toBeDisabled();
+  release(d);
+  expect(await screen.findByText('It\'s your Wi-Fi. The internet itself is fine.')).toBeInTheDocument();
+  expect(screen.getByText('No route was recorded for this time.')).toBeInTheDocument();
+});
+
+test('the route says when it was traced, past and right now', async () => {
+  const d = diagnosisFixture();
+  render(<App initialPath="/diagnose?incident=7" />);
+  expect(await screen.findByText(`traced ${clock(d.trace!.ts_ms)}`)).toBeInTheDocument();
+  const live = diagnosisFixture({ incident: null, trace: { ...d.trace!, ts_ms: d.trace!.ts_ms + 3_600_000 } });
+  mockInvoke('run_diagnosis', live);
+  await userEvent.click(within(screen.getByRole('group', { name: 'Problem time' })).getByRole('button', { name: 'Right now' }));
+  await userEvent.click(runButton());
+  expect(await screen.findByText(`traced ${clock(live.trace!.ts_ms)}`)).toBeInTheDocument();
+});
+
+test('the backend\'s exact error strings are recognised', async () => {
+  // commands.rs sends straight apostrophes; the screen shows its own typography.
+  mockInvoke('run_diagnosis', new Error("Couldn't read history."));
+  render(<App initialPath="/diagnose" />);
+  await userEvent.click(runButton());
+  expect(await screen.findByText('Couldn’t read history.')).toBeInTheDocument();
 });

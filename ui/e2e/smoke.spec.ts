@@ -40,3 +40,31 @@ for (const theme of themes) {
     });
   }
 }
+
+// Diagnose's other states: "Right now" before a run, and a network with no recorded problems.
+const diagnoseStates: { name: string; overrides: Record<string, unknown>; ready: string }[] = [
+  { name: 'right now before a run', overrides: {}, ready: 'Run a test to check every layer now.' },
+  {
+    name: 'no incidents',
+    overrides: { list_incidents: [] },
+    ready: 'No problems recorded on this network yet. Run a test any time.',
+  },
+];
+
+for (const theme of themes) {
+  for (const state of diagnoseStates) {
+    test(`/diagnose ${state.name} in ${theme}: no console errors, no serious axe violations`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.addInitScript((t) => localStorage.setItem('netscope.theme', t), theme);
+      await installMockIpc(page, theme, state.overrides);
+      await page.goto('/diagnose');
+      await page.getByText(state.ready).waitFor();
+      expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
+      const r = await new AxeBuilder({ page }).analyze();
+      expect(r.violations.filter((v) => ['serious', 'critical'].includes(v.impact ?? ''))).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+  }
+}

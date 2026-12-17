@@ -75,7 +75,8 @@ pub struct AppState {
     pub reads: ReadPool,
     pub writer: Arc<StoreWriter>,
     /// The network the monitor last reported; `get_overview` reads this.
-    pub current_network: Mutex<Option<String>>,
+    /// Shared so a right-now test can check it is still current when it ends.
+    pub current_network: Arc<Mutex<Option<String>>>,
     /// The last `network-changed` payload, for `get_status`.
     network_status: Mutex<Option<NetworkChanged>>,
     /// The supervisor's health channel, for `get_status`.
@@ -100,7 +101,7 @@ impl AppState {
         Self {
             reads,
             writer,
-            current_network: Mutex::new(None),
+            current_network: Arc::default(),
             network_status: Mutex::new(None),
             monitor_health: Mutex::new(None),
             recovered_from: Mutex::new(None),

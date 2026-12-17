@@ -23,8 +23,9 @@ type Responses = Record<string, unknown>;
  * Installs a fake `window.__TAURI_INTERNALS__` before the app loads, so the built UI
  * runs in a plain browser. `theme` is the resolved theme id under test; get_settings
  * answers with the matching ThemeChoice so the backend never switches it away.
+ * `overrides` replaces individual command responses.
  */
-export async function installMockIpc(page: Page, theme = 'graphite'): Promise<void> {
+export async function installMockIpc(page: Page, theme = 'graphite', overrides: Responses = {}): Promise<void> {
   const responses: Responses = {
     get_overview: overviewFixture(),
     get_settings: settingsFixture({ theme: THEME_CHOICE[theme] ?? 'Graphite' }),
@@ -35,6 +36,7 @@ export async function installMockIpc(page: Page, theme = 'graphite'): Promise<vo
     set_theme: null,
     set_density: null,
     set_network_profile: null,
+    ...overrides,
   };
 
   await page.addInitScript((res: Responses) => {

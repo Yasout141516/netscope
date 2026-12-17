@@ -32,13 +32,17 @@ import styles from './Diagnose.module.css';
 const NOW = 'now';
 const PAST = 3;
 const STEPS = 6;
-const KNOWN_ERRORS = ['That incident is no longer available.', 'Couldn’t run the test. Try again.', 'Couldn’t read history.'];
+/** The exact error strings commands.rs sends (straight apostrophes), and how this screen words them. */
+const KNOWN_ERRORS: Record<string, string> = {
+  'No network yet': 'No network yet. Connect and try again.',
+  'That incident is no longer available.': 'That incident is no longer available.',
+  "Couldn't run the test. Try again.": 'Couldn’t run the test. Try again.',
+  "Couldn't read history.": 'Couldn’t read history.',
+};
 
-/** Command errors reach the UI as plain strings; only the calm known ones are shown as they are. */
+/** Command errors reach the UI as plain strings; only the calm known ones are shown, anything else reads as `fallback`. */
 function calm(e: unknown, fallback: string): string {
-  const text = errorText(e);
-  if (text === 'No network yet') return 'No network yet. Connect and try again.';
-  return KNOWN_ERRORS.includes(text) ? text : fallback;
+  return KNOWN_ERRORS[errorText(e)] ?? fallback;
 }
 
 const isTyping = (t: EventTarget | null) =>
@@ -248,6 +252,7 @@ function RouteLog({ diagnosis }: { diagnosis: Diagnosis }) {
     <section aria-labelledby="route-h">
       <div className={styles.routeHead}>
         <h2 id="route-h" className={styles.h2}>Route to the internet at that time</h2>
+        {diagnosis.trace && <span className={`${styles.traced} mono`}>traced {clock(diagnosis.trace.ts_ms)}</span>}
         <Link to="/monitor" className={styles.link}>
           See the full outage log
         </Link>

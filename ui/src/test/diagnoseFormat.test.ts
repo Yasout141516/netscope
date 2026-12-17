@@ -20,7 +20,8 @@ describe('dayLabel', () => {
 describe('core copies', () => {
   test('healthy thresholds match the documented defaults', () => {
     expect(LAYER_META.Router.healthy).toBe('under 30 ms, under 3% loss');
-    expect(LAYER_META.Dns.healthy).toBe('under 150 ms, no timeouts');
+    expect(LAYER_META.Dns.healthy).toBe('under 150 ms, under 3% loss');
+    expect(LAYER_META.Dns.test).toBe('resolve 6 names');
     expect(LAYER_META.Isp.healthy).toBe('under 80 ms, under 3% loss');
     expect(LAYER_META.Internet.healthy).toBe('under 150 ms, under 3% loss');
     expect(LAYER_META.Wifi.healthy).toBe('stronger than −75 dBm');

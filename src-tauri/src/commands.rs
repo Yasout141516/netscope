@@ -1,7 +1,7 @@
 //! IPC commands. Each `#[tauri::command]` is a thin wrapper over a plain async
 //! `*_impl` function so tests can drive the logic without a Tauri runtime.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use netscope_core::diagnose::live::Progress;
 use netscope_core::model::{MonitorHealth, Profile, Range};
@@ -198,7 +198,11 @@ struct RightNow {
     reads: ReadPool,
     writer: Arc<StoreWriter>,
     runner: Arc<dyn LiveRunner>,
-    network_id: String,
+    /// `None` when the monitor reports no network (Wi-Fi off, cable out):
+    /// the test still runs, without history, and stores nothing.
+    network_id: Option<String>,
+    /// The monitor's current network, checked again when the test ends.
+    current: Arc<Mutex<Option<String>>>,
     /// A trace found by this test is not stored for a fallback-identity
     /// network, as the monitor does for incident traces.
     store_trace: bool,
@@ -207,16 +211,22 @@ struct RightNow {
 
 impl RightNow {
     async fn run(self) -> DiagnosisOutcome {
-        // The newest trace with a provider hop; else the newest trace, so the
-        // test can tell an undiscoverable hop from an outage's blind trace.
-        let known_trace = match self.reads.latest_provider_trace(&self.network_id).await {
-            Some(t) => Some(t),
-            None => self.reads.latest_trace(&self.network_id).await,
+        let (known_trace, peak) = match &self.network_id {
+            Some(id) => {
+                // The newest trace with a provider hop; else the newest trace,
+                // so the test can tell an undiscoverable hop from an outage's
+                // blind trace.
+                let known = match self.reads.latest_provider_trace(id).await {
+                    Some(t) => Some(t),
+                    None => self.reads.latest_trace(id).await,
+                };
+                (
+                    known,
+                    self.reads.peak_throughput_7d(id, system_clock()()).await,
+                )
+            }
+            None => (None, None),
         };
-        let peak = self
-            .reads
-            .peak_throughput_7d(&self.network_id, system_clock()())
-            .await;
         let runner = Arc::clone(&self.runner);
         let known = known_trace.clone();
         let progress = Arc::clone(&self.progress);
@@ -231,15 +241,26 @@ impl RightNow {
                     tracing::warn!(error = %e, "right-now test could not run");
                     COULDNT_RUN.to_string()
                 })?;
-        if let (true, Some(t)) = (self.store_trace, &new_trace) {
-            self.writer.record_trace(&self.network_id, t.clone());
+        // The interface may have changed under the test, so the trace may
+        // describe another network: store it only if this one is still current.
+        let still_current =
+            || *self.current.lock().unwrap_or_else(|e| e.into_inner()) == self.network_id;
+        if let (true, Some(id), Some(t)) = (self.store_trace, &self.network_id, &new_trace) {
+            if still_current() {
+                self.writer.record_trace(id, t.clone());
+            }
         }
         let to_ms = system_clock()();
         let from_ms = to_ms - RIGHT_NOW_SPAN_MS;
-        let (samples, _) = self
-            .reads
-            .recent_window(&self.network_id, to_ms, RIGHT_NOW_SPAN_MS)
-            .await;
+        let samples = match &self.network_id {
+            Some(id) => {
+                self.reads
+                    .recent_window(id, to_ms, RIGHT_NOW_SPAN_MS)
+                    .await
+                    .0
+            }
+            None => Vec::new(),
+        };
         let chart = chart_from_samples(&samples, from_ms, to_ms, verdict.culprit);
         Ok(Diagnosis {
             verdict,
@@ -306,27 +327,29 @@ where
 }
 
 /// One test at a time: a call made while a test runs for the same network
-/// waits for it and gets the same diagnosis.
+/// waits for it and gets the same diagnosis. With no network the test still
+/// runs (it is what says "your Wi-Fi" or "this PC isn't connected"); such
+/// runs share the single-flight key `""`.
 pub async fn run_diagnosis_impl(
     state: &AppState,
     progress: ProgressSink,
 ) -> Result<Diagnosis, String> {
-    let Some(network_id) = state.current_network() else {
-        return Err(NO_NETWORK_YET.to_string());
-    };
+    let network_id = state.current_network();
     // A fallback-identity network's traces are not stored.
     let store_trace = !state
         .network_status()
-        .is_some_and(|n| n.identity_fallback && n.network_id.as_deref() == Some(&network_id));
+        .is_some_and(|n| n.identity_fallback && network_id.is_some() && n.network_id == network_id);
+    let key = network_id.clone().unwrap_or_default();
     let job = RightNow {
         reads: state.reads.clone(),
         writer: Arc::clone(&state.writer),
         runner: Arc::clone(&state.runner),
-        network_id: network_id.clone(),
+        network_id,
+        current: Arc::clone(&state.current_network),
         store_trace,
         progress,
     };
-    single_flight(&state.diagnosis_run, &network_id, move || job.run()).await
+    single_flight(&state.diagnosis_run, &key, move || job.run()).await
 }
 
 pub async fn get_incident_diagnosis_impl(
@@ -1015,14 +1038,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diagnosis_without_a_network_says_no_network_yet() {
-        let fx = fixture();
-        assert_eq!(
-            run_diagnosis_impl(&fx.state, no_progress())
-                .await
-                .unwrap_err(),
-            NO_NETWORK_YET
+    async fn run_diagnosis_with_no_network_calls_the_runner() {
+        // C1: Wi-Fi off or a cable out is exactly when there is no network;
+        // the right-now test is what says so.
+        let mut fx = fixture();
+        let runner = FakeRunner::new(Some(trace()));
+        fx.state.runner = runner.clone();
+        let d = run_diagnosis_impl(&fx.state, no_progress()).await.unwrap();
+        assert_eq!(d.verdict.culprit, Culprit::Router);
+        assert_eq!(runner.runs.load(Ordering::SeqCst), 1);
+        assert_eq!(*runner.seen_known.lock().unwrap(), vec![None]);
+        assert_eq!(d.incident, None);
+        assert_eq!(d.chart.first_values.len(), 24);
+        assert!(
+            d.chart.first_values.iter().all(Option::is_none),
+            "empty chart"
         );
+        assert!(d.chart.second_values.iter().all(Option::is_none));
+        fx.state.writer.flush();
+        assert_eq!(
+            fx.state.reads.latest_trace("").await,
+            None,
+            "no trace stored"
+        );
+    }
+
+    #[tokio::test]
+    async fn incident_reads_with_no_network_still_say_no_network_yet() {
+        let fx = fixture();
         assert_eq!(
             get_incident_diagnosis_impl(&fx.state, 1).await.unwrap_err(),
             NO_NETWORK_YET
@@ -1031,5 +1074,32 @@ mod tests {
             list_incidents_impl(&fx.state, 10).await.unwrap_err(),
             NO_NETWORK_YET
         );
+    }
+
+    #[tokio::test]
+    async fn a_trace_from_a_run_that_outlived_its_network_is_not_stored() {
+        // Minor 10: the network changed while the test ran, so the trace may
+        // describe the new one; it is not stored under either.
+        let mut fx = fixture();
+        let (runner, release) = FakeRunner::gated(Some(trace()));
+        fx.state.runner = runner.clone();
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.set_current_network(Some("a".into()));
+        let state = Arc::new(fx.state);
+        let run = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { run_diagnosis_impl(&state, no_progress()).await }
+        });
+        until_runs(&runner, 1).await;
+        state.set_current_network(Some("b".into()));
+        release.send(()).unwrap();
+        tokio::time::timeout(WAIT, run)
+            .await
+            .expect("finishes")
+            .unwrap()
+            .unwrap();
+        state.writer.flush();
+        assert_eq!(state.reads.latest_trace("a").await, None);
+        assert_eq!(state.reads.latest_trace("b").await, None);
     }
 }
