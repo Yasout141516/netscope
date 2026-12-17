@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::kind::{guess_kind, DeviceKind, KindFacts, NameOrigin};
-use super::ports::{probe_ports, PortProbe};
+use super::ports::{probe_each, PortProbe};
 use super::{MdnsHost, NameSource};
 
 pub struct EnrichTarget {
@@ -113,7 +113,8 @@ pub fn enrich(
     };
     let looked_up: Vec<Mutex<Names>> = targets.iter().map(|_| Mutex::default()).collect();
     let port_ips: Vec<Ipv4Addr> = targets.iter().filter(|t| t.ports).map(|t| t.ip).collect();
-    let mut found_ports = HashMap::new();
+    let port_targets: Vec<usize> = (0..targets.len()).filter(|i| targets[*i].ports).collect();
+    let found_ports: Mutex<HashMap<Ipv4Addr, Vec<u16>>> = Mutex::default();
 
     let next = AtomicUsize::new(0);
     let workers = cfg.name_concurrency.max(1).min(targets.len());
@@ -133,16 +134,23 @@ pub fn enrich(
         }
         if !port_ips.is_empty() {
             s.spawn(|| {
-                found_ports = probe_ports(ports, &port_ips, cfg.port_concurrency, cfg.port_timeout);
-                for (i, t) in targets.iter().enumerate() {
-                    if t.ports {
-                        progress.finish_part(i);
-                    }
-                }
+                probe_each(
+                    ports,
+                    &port_ips,
+                    cfg.port_concurrency,
+                    cfg.port_timeout,
+                    &|k, open| {
+                        if let Ok(mut m) = found_ports.lock() {
+                            m.insert(port_ips[k], open);
+                        }
+                        progress.finish_part(port_targets[k]);
+                    },
+                );
             });
         }
     });
 
+    let found_ports = found_ports.into_inner().unwrap_or_default();
     let by_ip: HashMap<Ipv4Addr, &MdnsHost> = mdns.iter().map(|h| (h.ip, h)).collect();
     targets
         .iter()
@@ -332,5 +340,37 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn port_progress_does_not_wait_for_the_slowest_device() {
+        let ports = FakePorts::default().delay_for(ip(2), Duration::from_millis(300));
+        let t = [target(2), target(3), target(4)];
+        let stamps = std::sync::Mutex::new(Vec::new());
+        enrich(
+            &FakeNames::default(),
+            &ports,
+            ip(1),
+            &t,
+            &[],
+            &EnrichConfig::default(),
+            &|d, _| stamps.lock().unwrap().push((d, Instant::now())),
+        );
+        let s = stamps.into_inner().unwrap();
+        assert_eq!(s.len(), 3);
+        assert!(
+            s[2].1 - s[1].1 >= Duration::from_millis(200),
+            "fast devices were held back: {:?}",
+            s[2].1 - s[1].1
+        );
+    }
+
+    #[test]
+    fn port_cap_holds_across_all_targets() {
+        let ports = FakePorts::default().delay(Duration::from_millis(5));
+        let t: Vec<EnrichTarget> = (2..42).map(target).collect();
+        run(&FakeNames::default(), &ports, &t, &[]);
+        assert!(ports.max_in_flight() <= 32, "{}", ports.max_in_flight());
+        assert_eq!(ports.calls(), 40 * 13);
     }
 }

@@ -166,6 +166,7 @@ impl NameSource for FakeNames {
 pub struct FakePorts {
     open: HashSet<(Ipv4Addr, u16)>,
     delay: Duration,
+    slow: HashMap<Ipv4Addr, Duration>,
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
     calls: AtomicUsize,
@@ -179,6 +180,12 @@ impl FakePorts {
 
     pub fn delay(mut self, d: Duration) -> Self {
         self.delay = d;
+        self
+    }
+
+    /// Probes of this IP sleep this long (instead of the general delay).
+    pub fn delay_for(mut self, ip: Ipv4Addr, d: Duration) -> Self {
+        self.slow.insert(ip, d);
         self
     }
 
@@ -197,8 +204,9 @@ impl PortProbe for FakePorts {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(now, Ordering::SeqCst);
-        if !self.delay.is_zero() {
-            std::thread::sleep(self.delay);
+        let wait = self.slow.get(addr.ip()).copied().unwrap_or(self.delay);
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
         }
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         self.open.contains(&(*addr.ip(), addr.port()))

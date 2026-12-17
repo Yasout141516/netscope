@@ -52,32 +52,49 @@ pub fn probe_ports(
     concurrency: usize,
     timeout: Duration,
 ) -> HashMap<Ipv4Addr, Vec<u16>> {
-    let jobs: Vec<(Ipv4Addr, u16)> = ips
-        .iter()
-        .flat_map(|ip| PORTS.iter().map(move |port| (*ip, *port)))
+    let found = Mutex::new(HashMap::new());
+    probe_each(p, ips, concurrency, timeout, &|i, open| {
+        if let Ok(mut m) = found.lock() {
+            m.insert(ips[i], open);
+        }
+    });
+    found.into_inner().unwrap_or_default()
+}
+
+/// Like `probe_ports`, but calls `on_ip(index, open_ports)` as soon as each IP's
+/// ports have all been tried. The connection cap is shared across all IPs.
+pub(crate) fn probe_each(
+    p: &dyn PortProbe,
+    ips: &[Ipv4Addr],
+    concurrency: usize,
+    timeout: Duration,
+    on_ip: &(dyn Fn(usize, Vec<u16>) + Sync),
+) {
+    let jobs: Vec<(usize, u16)> = (0..ips.len())
+        .flat_map(|i| PORTS.iter().map(move |port| (i, *port)))
         .collect();
-    let found: Mutex<HashMap<Ipv4Addr, Vec<u16>>> =
-        Mutex::new(ips.iter().map(|ip| (*ip, Vec::new())).collect());
+    let open: Vec<Mutex<Vec<u16>>> = ips.iter().map(|_| Mutex::default()).collect();
+    let left: Vec<AtomicUsize> = ips.iter().map(|_| AtomicUsize::new(PORTS.len())).collect();
     let next = AtomicUsize::new(0);
     let workers = concurrency.clamp(1, MAX_CONCURRENCY).min(jobs.len().max(1));
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
-                while let Some((ip, port)) = jobs.get(next.fetch_add(1, Ordering::SeqCst)) {
-                    if p.is_open(SocketAddrV4::new(*ip, *port), timeout) {
-                        if let Ok(mut m) = found.lock() {
-                            m.entry(*ip).or_default().push(*port);
+                while let Some((i, port)) = jobs.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    if p.is_open(SocketAddrV4::new(ips[*i], *port), timeout) {
+                        if let Ok(mut v) = open[*i].lock() {
+                            v.push(*port);
                         }
+                    }
+                    if left[*i].fetch_sub(1, Ordering::SeqCst) == 1 {
+                        let mut v = open[*i].lock().map(|g| g.clone()).unwrap_or_default();
+                        v.sort_unstable();
+                        on_ip(*i, v);
                     }
                 }
             });
         }
     });
-    let mut out = found.into_inner().unwrap_or_default();
-    for v in out.values_mut() {
-        v.sort_unstable();
-    }
-    out
 }
 
 #[cfg(test)]
