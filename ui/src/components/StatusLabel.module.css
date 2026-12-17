@@ -4,21 +4,24 @@
   gap: 6px;
   color: var(--text2);
 }
+.label.tinted {
+  color: var(--tone);
+}
 .dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: currentColor;
+  background: var(--tone);
 }
-.ok .dot {
-  background: var(--ok);
+.ok {
+  --tone: var(--ok);
 }
-.warn .dot {
-  background: var(--warn);
+.warn {
+  --tone: var(--warn);
 }
-.bad .dot {
-  background: var(--bad);
+.bad {
+  --tone: var(--bad);
 }
-.dim .dot {
-  background: var(--dim);
+.dim {
+  --tone: var(--dim);
 }

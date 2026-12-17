@@ -1,4 +1,5 @@
 import { skipToken, useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { commands } from './bindings';
 import type {
   Diagnosis_Serialize,
@@ -44,14 +45,21 @@ export const KEYS = {
   diagnoseProgress: ['diagnose-progress'] as const,
 };
 
+/** The cached current network's id; `null` when there is none or none is known yet. */
+export const currentNetworkId = (qc: QueryClient): string | null =>
+  qc.getQueryData<Network>(KEYS.network)?.network_id ?? null;
+
 const NO_NETWORK = 'No network yet';
 
-/** `null` means the monitor has not reported a network yet, which is a normal state. */
-async function getOverview(range: Range): Promise<Overview | null> {
+/** The message of whatever a command rejected with (Tauri rejects with a plain string). */
+export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Runs `fn`, answering `fallback` when there is no network yet (a normal state); other errors are rethrown. */
+async function noNetworkAs<T>(fallback: T, fn: () => Promise<T>): Promise<T> {
   try {
-    return await commands.getOverview(range);
+    return await fn();
   } catch (e) {
-    if ((e instanceof Error ? e.message : String(e)) === NO_NETWORK) return null;
+    if (errorText(e) === NO_NETWORK) return fallback;
     throw e;
   }
 }
@@ -59,7 +67,8 @@ async function getOverview(range: Range): Promise<Overview | null> {
 export function useOverview(range: Range) {
   return useQuery({
     queryKey: KEYS.overview(range),
-    queryFn: () => getOverview(range),
+    // `null` means the monitor has not reported a network yet.
+    queryFn: () => noNetworkAs<Overview | null>(null, () => commands.getOverview(range)),
     placeholderData: keepPreviousData,
   });
 }
@@ -87,20 +96,10 @@ export function useSetProfile() {
   });
 }
 
-/** The message of whatever a command rejected with (Tauri rejects with a plain string). */
-export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-
 export function useIncidents(limit: number) {
   return useQuery({
     queryKey: KEYS.incidents(limit),
-    queryFn: async () => {
-      try {
-        return await commands.listIncidents(limit);
-      } catch (e) {
-        if (errorText(e) === NO_NETWORK) return [];
-        throw e;
-      }
-    },
+    queryFn: () => noNetworkAs<IncidentRow[]>([], () => commands.listIncidents(limit)),
   });
 }
 
@@ -121,9 +120,9 @@ export function useRunDiagnosis() {
   return useMutation({
     mutationFn: () => commands.runDiagnosis(),
     // The backend keeps running across a network switch; its result then describes the old network.
-    onMutate: () => qc.getQueryData<Network>(KEYS.network)?.network_id ?? null,
+    onMutate: () => currentNetworkId(qc),
     onSuccess: (d, _, startedOn) => {
-      if ((qc.getQueryData<Network>(KEYS.network)?.network_id ?? null) === startedOn) qc.setQueryData(KEYS.diagnosisNow, d);
+      if (currentNetworkId(qc) === startedOn) qc.setQueryData(KEYS.diagnosisNow, d);
     },
     onSettled: () => qc.setQueryData(KEYS.diagnoseProgress, null),
   });

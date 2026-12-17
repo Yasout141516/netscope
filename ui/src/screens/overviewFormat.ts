@@ -49,15 +49,21 @@ export function clock(ms: number): string {
   return hhmm(ms);
 }
 
-/** "14:21", "yest 21:31", "mon 19:05" or "3 Dec 08:10", relative to `now`. */
-export function when(ms: number, now: number): string {
+const capitalised = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * "14:21", "yest 21:31", "mon 19:05" or "3 Dec 08:10", relative to `now`. With `long`:
+ * "Today 14:21", "Yesterday 21:31", "Mon 19:05", and the same date form.
+ */
+export function when(ms: number, now: number, { long = false } = {}): string {
   const d = new Date(ms);
   const start = (t: number) => new Date(new Date(t).setHours(0, 0, 0, 0)).getTime();
   const days = Math.round((start(now) - start(ms)) / 86_400_000);
-  if (days <= 0) return hhmm(ms);
-  if (days === 1) return `yest ${hhmm(ms)}`;
-  if (days < 7) return `${WEEKDAYS[d.getDay()]} ${hhmm(ms)}`;
-  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} ${hhmm(ms)}`;
+  const t = hhmm(ms);
+  if (days <= 0) return long ? `Today ${t}` : t;
+  if (days === 1) return `${long ? 'Yesterday' : 'yest'} ${t}`;
+  if (days < 7) return `${long ? capitalised(WEEKDAYS[d.getDay()]) : WEEKDAYS[d.getDay()]} ${t}`;
+  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} ${t}`;
 }
 
 export function duration(startMs: number, endMs: number | null): string {

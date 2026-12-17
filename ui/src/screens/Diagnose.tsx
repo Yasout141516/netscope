@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Button } from '../components/Button';
@@ -6,6 +6,7 @@ import { Inspector } from '../components/Inspector';
 import { Kbd } from '../components/Kbd';
 import { LatencyChart } from '../components/LatencyChart';
 import { Segmented } from '../components/Segmented';
+import { StatusLabel } from '../components/StatusLabel';
 import {
   errorText,
   useDiagnoseProgress,
@@ -25,24 +26,27 @@ import {
   SERIES_NAMES,
   verdictTone,
 } from './diagnoseFormat';
-import type { Tone } from './diagnoseFormat';
 import { clock, duration, kindName, LAYER_NAMES, when } from './overviewFormat';
 import styles from './Diagnose.module.css';
 
 const NOW = 'now';
 const PAST = 3;
 const STEPS = 6;
-/** The exact error strings commands.rs sends (straight apostrophes), and how this screen words them. */
-const KNOWN_ERRORS: Record<string, string> = {
+const COULDNT_RUN = 'Couldn’t run the test. Try again.';
+const COULDNT_READ = 'Couldn’t read history.';
+/** Exact error strings commands.rs sends (straight apostrophes) that this screen words its own way. */
+const REWORDED: Record<string, string> = {
   'No network yet': 'No network yet. Connect and try again.',
-  'That incident is no longer available.': 'That incident is no longer available.',
-  "Couldn't run the test. Try again.": 'Couldn’t run the test. Try again.',
-  "Couldn't read history.": 'Couldn’t read history.',
+  "Couldn't run the test. Try again.": COULDNT_RUN,
+  "Couldn't read history.": COULDNT_READ,
 };
+/** Exact error strings commands.rs sends that are shown as they are. */
+const AS_SENT = new Set(['That incident is no longer available.']);
 
 /** Command errors reach the UI as plain strings; only the calm known ones are shown, anything else reads as `fallback`. */
 function calm(e: unknown, fallback: string): string {
-  return KNOWN_ERRORS[errorText(e)] ?? fallback;
+  const text = errorText(e);
+  return REWORDED[text] ?? (AS_SENT.has(text) ? text : fallback);
 }
 
 const isTyping = (t: EventTarget | null) =>
@@ -55,7 +59,6 @@ export function Diagnose() {
   const [layer, setLayer] = useState<{ key: string; index: number } | null>(null);
   const incidents = useIncidents(PAST);
   const run = useRunDiagnosis();
-  const progress = useDiagnoseProgress();
   const now = useDiagnosisNow();
 
   // A picked time wins over the link; with neither, the screen waits on "Right now".
@@ -81,16 +84,18 @@ export function Diagnose() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const clockNow = Date.now();
-  const recent = (incidents.data ?? []).slice(0, PAST).reverse();
-  const options = [
-    ...recent.map((i) => ({ value: String(i.id), label: dayLabel(i.start_ms, clockNow) })),
-    { value: NOW, label: 'Right now' },
-  ];
+  // dayLabel reads only the day of "now", so the labels change at most at midnight.
+  const today = new Date().setHours(0, 0, 0, 0);
+  const options = useMemo(() => {
+    const recent = (incidents.data ?? []).slice(0, PAST).reverse();
+    return [
+      ...recent.map((i) => ({ value: String(i.id), label: dayLabel(i.start_ms, today) })),
+      { value: NOW, label: 'Right now' },
+    ];
+  }, [incidents.data, today]);
 
   const layerKey = diagnosis ? `${selected}:${diagnosis.to_ms}` : '';
   const index = diagnosis ? (layer?.key === layerKey ? layer.index : defaultRow(diagnosis.verdict)) : 0;
-  const done = progress?.done ?? 0;
 
   return (
     <div className={styles.layout}>
@@ -99,9 +104,7 @@ export function Diagnose() {
           <h1 className={styles.h1}>Diagnose</h1>
           <div className={styles.controls}>
             <Segmented label="Problem time" options={options} value={selected} onChange={setPicked} />
-            <Button variant="primary" disabled={run.isPending} onClick={start}>
-              {run.isPending ? `Testing… ${done} of ${progress?.total ?? STEPS}` : 'Run test now'} <Kbd>R</Kbd>
-            </Button>
+            <RunButton pending={run.isPending} onRun={start} />
           </div>
         </div>
         {incidents.data?.length === 0 && (
@@ -144,6 +147,16 @@ export function Diagnose() {
   );
 }
 
+/** Reads the test's progress itself, so a progress event re-renders only this button. */
+function RunButton({ pending, onRun }: { pending: boolean; onRun: () => void }) {
+  const progress = useDiagnoseProgress();
+  return (
+    <Button variant="primary" disabled={pending} onClick={onRun}>
+      {pending ? `Testing… ${progress?.done ?? 0} of ${progress?.total ?? STEPS}` : 'Run test now'} <Kbd>R</Kbd>
+    </Button>
+  );
+}
+
 function Verdict({
   diagnosis,
   error,
@@ -157,7 +170,7 @@ function Verdict({
 }) {
   if (!diagnosis) {
     const text = error
-      ? calm(error, selected === NOW ? 'Couldn’t run the test. Try again.' : 'Couldn’t read history.')
+      ? calm(error, selected === NOW ? COULDNT_RUN : COULDNT_READ)
       : pending
         ? 'Loading…'
         : 'Run a test to check every layer now.';
@@ -186,15 +199,6 @@ function Verdict({
       <p className={styles.headline}>{verdict.headline}</p>
       <p className={styles.detail}>{verdict.detail}</p>
     </section>
-  );
-}
-
-function Dot({ tone, children }: { tone: Tone; children: string }) {
-  return (
-    <span className={`${styles.result} ${styles[tone]}`}>
-      <span className={styles.dot} aria-hidden="true" />
-      <span className={styles.resultText}>{children}</span>
-    </span>
   );
 }
 
@@ -233,7 +237,7 @@ function LayerTable({ diagnosis, index, onPick }: { diagnosis: Diagnosis; index:
                   </button>
                 </th>
                 <td>
-                  <Dot tone={r.tone}>{r.label}</Dot>
+                  <StatusLabel tone={r.tone} text={r.label} tinted />
                 </td>
                 <td className="mono">{l.measured}</td>
                 <td className={styles.evidence}>{l.evidence}</td>
@@ -267,7 +271,7 @@ function RouteLog({ diagnosis }: { diagnosis: Diagnosis }) {
                 <span>{hopHost(h)}</span>
                 <span className={styles.right}>{h.rtt_ms == null ? 'timeout' : `${Math.round(h.rtt_ms)} ms`}</span>
                 <span className={styles.right}>{h.loss_pct == null ? '–' : `${Math.round(h.loss_pct)}%`}</span>
-                <Dot tone={s.tone}>{s.label}</Dot>
+                <StatusLabel tone={s.tone} text={s.label} tinted />
               </div>
             );
           })}
@@ -296,7 +300,7 @@ function LayerInspector({
   return (
     <Inspector title={`Inspector · step ${index + 1} of ${STEPS}`}>
       <h3 className={styles.layerName}>
-        {LAYER_NAMES[l.layer]} <Dot tone={r.tone}>{r.label}</Dot>
+        {LAYER_NAMES[l.layer]} <StatusLabel tone={r.tone} text={r.label} tinted className={styles.layerState} />
       </h3>
       <dl className={`${styles.facts} mono`}>
         <dt>measured</dt>

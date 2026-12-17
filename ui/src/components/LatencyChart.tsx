@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { clock } from '../screens/overviewFormat';
 import styles from './LatencyChart.module.css';
 
@@ -24,19 +24,14 @@ function runs(values: (number | null)[], x: (i: number) => number, y: (v: number
   return out;
 }
 
-export function LatencyChart({ first, second, fromMs, bucketMs }: Props) {
-  const [hover, setHover] = useState<number | null>(null);
-  const n = Math.max(first.values.length, second.values.length);
-  const present = [...first.values, ...second.values].filter((v): v is number => v != null);
-  const max = Math.max(20, Math.ceil(Math.max(0, ...present) / 20) * 20);
+type PlotProps = { first: Series['values']; second: Series['values']; n: number; max: number };
+
+/** The grid and both lines. Memoised: a hover change re-renders only the cursor and tooltip. */
+const Plot = memo(function Plot({ first, second, n, max }: PlotProps) {
   const x = (i: number) => ((i + 0.5) / n) * W;
   const y = (v: number) => BASE - (Math.min(v, max) / max) * (BASE - TOP);
-  const timeAt = (i: number) => clock(fromMs + i * bucketMs);
-  const show = (v: number | null | undefined) => (v == null ? 'timeout' : `${Math.round(v)} ms`);
-  const pct = hover == null ? 0 : ((hover + 0.5) / n) * 100;
-
-  const line = (s: Series, color: string, width: number) =>
-    runs(s.values, x, y).map((run, i) => {
+  const line = (values: Series['values'], color: string, width: number) =>
+    runs(values, x, y).map((run, i) => {
       // A lone reading still needs two coordinates to draw as a dot.
       const pts = run.length === 1 ? [run[0], run[0]] : run;
       return (
@@ -52,6 +47,28 @@ export function LatencyChart({ first, second, fromMs, bucketMs }: Props) {
         />
       );
     });
+  return (
+    <svg className={styles.svg} viewBox={`0 0 ${W} 140`} preserveAspectRatio="none" aria-hidden="true">
+      {[8, 40, 72, 104].map((gy) => (
+        <line key={gy} x1={0} y1={gy} x2={W} y2={gy} stroke="var(--line)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+      ))}
+      <line x1={0} y1={BASE} x2={W} y2={BASE} stroke="var(--line2)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+      {line(first, 'var(--s1)', 1.5)}
+      {line(second, 'var(--s2)', 2)}
+    </svg>
+  );
+});
+
+export function LatencyChart({ first, second, fromMs, bucketMs }: Props) {
+  const [hover, setHover] = useState<number | null>(null);
+  const n = Math.max(first.values.length, second.values.length);
+  const max = useMemo(() => {
+    const present = [...first.values, ...second.values].filter((v): v is number => v != null);
+    return Math.max(20, Math.ceil(Math.max(0, ...present) / 20) * 20);
+  }, [first.values, second.values]);
+  const timeAt = (i: number) => clock(fromMs + i * bucketMs);
+  const show = (v: number | null | undefined) => (v == null ? 'timeout' : `${Math.round(v)} ms`);
+  const pct = hover == null ? 0 : ((hover + 0.5) / n) * 100;
 
   const summary = `Response time for ${first.label} and ${second.label}, 0 to ${max} ms, from ${timeAt(0)} to ${timeAt(Math.max(0, n - 1))}`;
 
@@ -69,14 +86,7 @@ export function LatencyChart({ first, second, fromMs, bucketMs }: Props) {
         <span className={`${styles.scale} mono`}>0–{max} ms</span>
       </div>
       <div className={styles.plot} onMouseLeave={() => setHover(null)}>
-        <svg className={styles.svg} viewBox={`0 0 ${W} 140`} preserveAspectRatio="none" aria-hidden="true">
-          {[8, 40, 72, 104].map((gy) => (
-            <line key={gy} x1={0} y1={gy} x2={W} y2={gy} stroke="var(--line)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-          ))}
-          <line x1={0} y1={BASE} x2={W} y2={BASE} stroke="var(--line2)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-          {line(first, 'var(--s1)', 1.5)}
-          {line(second, 'var(--s2)', 2)}
-        </svg>
+        <Plot first={first.values} second={second.values} n={n} max={max} />
         <div className={styles.cols} role="img" aria-label={summary}>
           {Array.from({ length: n }, (_, i) => (
             <div key={i} data-bucket={i} className={styles.col} onMouseOver={() => setHover(i)} />

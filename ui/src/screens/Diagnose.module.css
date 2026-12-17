@@ -179,23 +179,6 @@
   color: var(--dim);
   font-size: 11px;
 }
-.result {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.resultText {
-  color: inherit;
-}
-.dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.result.dim {
-  color: var(--dim);
-}
 .routeHead {
   display: flex;
   justify-content: space-between;
@@ -244,7 +227,7 @@
   font-weight: 600;
   line-height: 22px;
 }
-.layerName .result {
+.layerState {
   font-size: 12px;
   font-weight: 500;
 }

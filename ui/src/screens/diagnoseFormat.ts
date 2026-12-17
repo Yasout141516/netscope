@@ -1,8 +1,9 @@
 import type { Culprit, Judgement, Layer, SampleKind, TraceHop_Serialize, Verdict } from '../ipc/bindings';
 import type { IncidentRow } from '../ipc/client';
-import { clock } from './overviewFormat';
+import type { Tone } from '../components/StatusLabel';
+import { when } from './overviewFormat';
 
-export type Tone = 'ok' | 'warn' | 'bad' | 'dim';
+export type { Tone };
 
 export const RESULT: Record<Judgement, { label: string; tone: Tone }> = {
   Good: { label: 'Passed', tone: 'ok' },
@@ -12,8 +13,10 @@ export const RESULT: Record<Judgement, { label: string; tone: Tone }> = {
   NotUsed: { label: 'Not used', tone: 'dim' },
 };
 
-/** Client copies of core values (detector.rs thresholds, copy.rs badges); diagnoseFormat.test.ts pins them. */
-/** What the right-now test does for each layer, and what counts as healthy (the monitor's thresholds). */
+/**
+ * What the right-now test does for each layer, and what counts as healthy. The thresholds are client copies of
+ * detector.rs's defaults, as `CULPRIT_TEXT` copies copy.rs's badges; diagnoseFormat.test.ts pins them.
+ */
 export const LAYER_META: Record<Layer, { test: string; healthy: string }> = {
   Pc: { test: 'adapter + gateway check', healthy: 'address set, gateway reachable' },
   Wifi: { test: 'signal + link rate', healthy: 'stronger than −75 dBm' },
@@ -58,19 +61,8 @@ export function culpritText(i: IncidentRow): string | null {
   return i.confidence === 'Low' ? 'Not sure' : CULPRIT_TEXT[i.culprit];
 }
 
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
 /** "Today 08:15", "Yesterday 21:40", "Mon 19:05", or "3 Dec 08:10". */
-export function dayLabel(ms: number, now: number): string {
-  const d = new Date(ms);
-  const start = (t: number) => new Date(new Date(t).setHours(0, 0, 0, 0)).getTime();
-  const days = Math.round((start(now) - start(ms)) / 86_400_000);
-  const t = clock(ms);
-  if (days <= 0) return `Today ${t}`;
-  if (days === 1) return `Yesterday ${t}`;
-  if (days < 7) return `${WEEKDAYS[d.getDay()]} ${t}`;
-  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} ${t}`;
-}
+export const dayLabel = (ms: number, now: number): string => when(ms, now, { long: true });
 
 export const SERIES_NAMES: Record<SampleKind, string> = {
   Router: 'Router',
