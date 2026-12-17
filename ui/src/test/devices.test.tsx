@@ -94,6 +94,22 @@ test('new device banner reviews the device', async () => {
   expect(within(await table()).getAllByRole('row')).toHaveLength(2);
 });
 
+test('the banner names a new device by brand, and says private MAC only for one', async () => {
+  const d = devicesFixture();
+  d.devices[3] = { ...d.devices[3], private_mac: false };
+  mockInvoke('list_devices', d);
+  await open();
+  expect(screen.getByRole('status')).toHaveTextContent('192.168.0.173, unknown brand. Do you recognise it?');
+});
+
+test('the banner gives a new device its brand when the MAC has one', async () => {
+  const d = devicesFixture();
+  d.devices[3] = { ...d.devices[3], private_mac: false, vendor: 'Espressif' };
+  mockInvoke('list_devices', d);
+  await open();
+  expect(screen.getByRole('status')).toHaveTextContent('192.168.0.173, Espressif. Do you recognise it?');
+});
+
 test('several new devices read as a count', async () => {
   const d = devicesFixture();
   d.devices[1] = { ...d.devices[1], is_new: true };
@@ -172,8 +188,8 @@ test('capped scan offers to scan all addresses', async () => {
   const d = devicesFixture();
   mockInvoke('list_devices', { ...d, last_scan: { ...d.last_scan!, addresses: 1022, capped_from: 65534 } });
   await open();
-  expect(screen.getByText('This network has 65534 addresses. NetScope scanned the 1,022 around this PC.')).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: 'Scan all 65534' }));
+  expect(screen.getByText('This network has 65,534 addresses. NetScope scanned the 1,022 around this PC.')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Scan all 65,534' }));
   expect(invoke).toHaveBeenCalledWith('scan_devices', { scope: 'Full' });
 });
 
@@ -182,11 +198,14 @@ test('a refused full scan shows the reason', async () => {
   mockInvoke('list_devices', { ...d, last_scan: { ...d.last_scan!, addresses: 1022, capped_from: 65534 } });
   mockInvoke('scan_devices', new Error('This network is too large to scan.'));
   await open();
-  await userEvent.click(screen.getByRole('button', { name: 'Scan all 65534' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Scan all 65,534' }));
   expect(await screen.findByText('This network is too large to scan.')).toBeInTheDocument();
 });
 
 test('merge is offered only for private MACs', async () => {
+  const d = devicesFixture();
+  d.devices[2] = { ...d.devices[2], online: false };
+  mockInvoke('list_devices', d);
   await open();
   await userEvent.click(screen.getByRole('button', { name: 'Unknown device' }));
   const select = within(inspector()).getByRole('combobox', { name: 'Same device as…' });
@@ -195,6 +214,19 @@ test('merge is offered only for private MACs', async () => {
   expect(invoke).toHaveBeenCalledWith('merge_devices', { macA: NEW_MAC, macB: '8E:31:FD:58:02:45' });
   await userEvent.click(screen.getByRole('button', { name: 'Router' }));
   expect(within(inspector()).queryByRole('combobox')).not.toBeInTheDocument();
+});
+
+test('the merge picker lists only offline devices, never the router or this PC', async () => {
+  const d = devicesFixture();
+  // the phone and the router are offline; the TV and this PC are online
+  d.devices[0] = { ...d.devices[0], online: false };
+  d.devices[2] = { ...d.devices[2], online: false };
+  mockInvoke('list_devices', d);
+  await open();
+  await userEvent.click(screen.getByRole('button', { name: 'Unknown device' }));
+  const select = within(inspector()).getByRole('combobox', { name: 'Same device as…' });
+  const options = within(select).getAllByRole('option').map((o) => o.textContent);
+  expect(options).toEqual(['Pick a device', 'Phone · 192.168.0.118']);
 });
 
 test('devices-changed refetches the list', async () => {

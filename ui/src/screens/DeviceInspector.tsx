@@ -116,16 +116,22 @@ function RenameField({ device: d }: { device: DeviceRow }) {
   );
 }
 
+/**
+ * Only offline devices can be merged in: a MAC that is still answering would be
+ * found again by the next sweep and come back as a new device. The router and
+ * this PC are never another device's private MAC.
+ */
 function MergeField({ device: d, others }: { device: DeviceRow; others: DeviceRow[] }) {
   const merge = useMergeDevices();
   const [other, setOther] = useState('');
+  const candidates = others.filter((o) => !o.online && o.kind !== 'Router' && o.kind !== 'ThisPc');
   return (
     <div className={styles.field}>
       <label className={styles.field}>
         Same device as…
         <select className={styles.input} value={other} onChange={(e) => setOther(e.target.value)}>
           <option value="">Pick a device</option>
-          {others.map((o) => (
+          {candidates.map((o) => (
             <option key={o.mac} value={o.mac}>
               {o.display_name} · {o.ip}
             </option>

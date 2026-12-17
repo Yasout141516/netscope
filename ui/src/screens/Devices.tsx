@@ -145,11 +145,11 @@ export function Devices() {
         {last?.capped_from != null && (
           <div className={styles.cap}>
             <p className={styles.detail}>
-              This network has {last.capped_from} addresses. NetScope scanned the {last.addresses.toLocaleString('en-US')}{' '}
-              around this PC.
+              This network has {last.capped_from.toLocaleString('en-US')} addresses. NetScope scanned the{' '}
+              {last.addresses.toLocaleString('en-US')} around this PC.
             </p>
             <Button disabled={!canScan || scan.isPending} onClick={() => start('Full')}>
-              Scan all {last.capped_from}
+              Scan all {last.capped_from.toLocaleString('en-US')}
             </Button>
             {fullError && <span role="alert" className={styles.error}>{errorText(scan.error)}</span>}
           </div>
@@ -163,7 +163,8 @@ export function Devices() {
                 {fresh.length === 1 ? (
                   <>
                     <span className={styles.warn}>New device</span> joined at {clock(fresh[0].first_seen_ms)}:{' '}
-                    {fresh[0].ip}, {fresh[0].vendor ?? 'private MAC'}. Do you recognise it?
+                    {fresh[0].ip}, {fresh[0].vendor ?? (fresh[0].private_mac ? 'private MAC' : 'unknown brand')}. Do you
+                    recognise it?
                   </>
                 ) : (
                   `${fresh.length} new devices joined. Do you recognise them?`
