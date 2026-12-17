@@ -28,6 +28,8 @@ for (const theme of themes) {
       if (route === '/') {
         await page.getByText('All layers healthy now.').waitFor();
         await page.getByRole('cell', { name: 'Router' }).waitFor();
+      } else if (route === '/devices') {
+        await page.getByRole('cell', { name: '192.168.0.1', exact: true }).waitFor();
       } else if (route === '/diagnose') {
         await page.getByText('It was your provider. Your Wi-Fi and router were fine.').waitFor();
       } else {

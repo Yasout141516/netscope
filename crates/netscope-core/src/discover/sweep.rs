@@ -199,7 +199,14 @@ mod tests {
         let t = subnet::targets(&iface, SweepScope::Capped).unwrap();
         let start = Instant::now();
         let got = sweep(&WinLan, &iface, &t.addrs, 64, &|_, _| {}).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(6));
+        let elapsed = start.elapsed();
+        eprintln!(
+            "live sweep: {} targets, {} found, {} ms",
+            t.addrs.len(),
+            got.len(),
+            elapsed.as_millis()
+        );
+        assert!(elapsed < Duration::from_secs(6));
         assert!(got.iter().any(|n| Some(n.ip) == iface.gateway));
     }
 }

@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import type { ThemeChoice } from '../src/ipc/bindings';
 import {
+  devicesFixture,
   diagnosisFixture,
   incidentsFixture,
   overviewFixture,
@@ -33,6 +34,12 @@ export async function installMockIpc(page: Page, theme = 'graphite', overrides: 
     list_incidents: incidentsFixture(),
     run_diagnosis: diagnosisFixture(),
     get_incident_diagnosis: diagnosisFixture(),
+    list_devices: devicesFixture(),
+    scan_devices: null,
+    identify_device: null,
+    rename_device: null,
+    set_device_known: null,
+    merge_devices: null,
     set_theme: null,
     set_density: null,
     set_network_profile: null,

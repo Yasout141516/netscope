@@ -154,6 +154,10 @@
 .table tbody tr.on th {
   background: var(--sel);
 }
+/* --sel is darker than --panel; paper's --ok falls just under 4.5:1 on it. */
+.table tbody tr.on .ok {
+  color: color-mix(in srgb, var(--ok) 75%, var(--text));
+}
 .pick {
   min-height: 28px;
   padding: 0;
