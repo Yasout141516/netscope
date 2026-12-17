@@ -12,12 +12,16 @@ export const commands = {
 	setTheme: (theme: ThemeChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_theme", { theme }, options),
 	setDensity: (density: Density, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_density", { density }, options),
 	setNetworkProfile: (networkId: string, profile: Profile, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_network_profile", { networkId, profile }, options),
+	runDiagnosis: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("run_diagnosis", undefined, options),
+	getIncidentDiagnosis: (incidentId: number, options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("get_incident_diagnosis", { incidentId }, options),
+	listIncidents: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<IncidentRow_Serialize[]>("list_incidents", { limit }, options),
 	/** Debug builds only: the next probe call panics, to exercise the supervisor. */
 	debugPanicMonitor: (options?: InvokeOptions) => __TAURI_INVOKE<null>("debug_panic_monitor", undefined, options),
 };
 
 /** Events */
 export const events = {
+	diagnoseProgress: makeEvent<DiagnoseProgress, DiagnoseProgress>("diagnose-progress"),
 	incident: makeEvent<Incident, Incident>("incident"),
 	monitorHealth: makeEvent<MonitorHealthChanged, MonitorHealthChanged>("monitor-health"),
 	monitorTick: makeEvent<MonitorTick, MonitorTick>("monitor-tick"),
@@ -62,7 +66,23 @@ export const tauriEvents = {
 };
 
 /* Types */
+export type Chart = {
+	first: SampleKind,
+	second: SampleKind,
+	/**
+	 *  24 buckets; each the mean of the bucket's values (roll-up p50s for old
+	 *  windows). `None` when the bucket is empty or all timeouts.
+	 */
+	first_values: (number | null)[],
+	second_values: (number | null)[],
+	bucket_ms: number,
+};
+
 export type CloseReason = "Recovered" | "Asleep" | "NetworkChanged" | "Shutdown";
+
+export type Confidence = "High" | "Low";
+
+export type Culprit = "None" | "Pc" | "Wifi" | "Router" | "Dns" | "Provider" | "BeyondProvider" | "BeyondRouter";
 
 export type Density = "Compact" | "Comfortable";
 
@@ -83,6 +103,35 @@ export type DetectorEvent = ({ StateChanged: {
 	reason: CloseReason,
 } }) & { IncidentOpened?: never; IncidentUpdated?: never; StateChanged?: never };
 
+/**  Progress of a right-now test: one event per finished step. */
+export type DiagnoseProgress = Progress;
+
+export type Diagnosis = Diagnosis_Serialize | Diagnosis_Deserialize;
+
+export type Diagnosis_Deserialize = {
+	verdict: Verdict,
+	incident?: IncidentRow_Deserialize | null,
+	from_ms: number,
+	to_ms: number,
+	chart: Chart,
+	trace?: RouteTrace_Deserialize | null,
+};
+
+export type Diagnosis_Serialize = {
+	verdict: Verdict,
+	incident: IncidentRow_Serialize | null,
+	from_ms: number,
+	to_ms: number,
+	chart: Chart,
+	trace: RouteTrace_Serialize | null,
+};
+
+export type HopRole = "Router" | "Lan" | 
+/**  The discovered ISP hop. */
+"Provider" | "Transit" | 
+/**  The anchor's own reply. */
+"Internet";
+
 export type Incident = DetectorEvent;
 
 export type IncidentRow = IncidentRow_Serialize | IncidentRow_Deserialize;
@@ -95,6 +144,9 @@ export type IncidentRow_Deserialize = {
 	peak_loss_pct: number | null,
 	peak_rtt_ms: number | null,
 	notes?: string | null,
+	/**  Stored by the writer when the incident closes; `NULL` while open. */
+	culprit?: Culprit | null,
+	confidence?: Confidence | null,
 };
 
 export type IncidentRow_Serialize = {
@@ -105,9 +157,22 @@ export type IncidentRow_Serialize = {
 	peak_loss_pct: number | null,
 	peak_rtt_ms: number | null,
 	notes: string | null,
+	/**  Stored by the writer when the incident closes; `NULL` while open. */
+	culprit: Culprit | null,
+	confidence: Confidence | null,
 };
 
+export type Judgement = "Good" | "Slow" | "Bad" | "NoData" | "NotUsed";
+
 export type Layer = "Pc" | "Wifi" | "Router" | "Dns" | "Isp" | "Internet";
+
+export type LayerResult = {
+	layer: Layer,
+	judgement: Judgement,
+	measured: string,
+	evidence: string,
+	hop_normal: boolean,
+};
 
 export type LayerRow = LayerRow_Serialize | LayerRow_Deserialize;
 
@@ -193,7 +258,25 @@ export type Overview_Serialize = {
 
 export type Profile = "Unknown" | "Home" | "NotMine";
 
+export type Progress = {
+	done: number,
+	total: number,
+	step: Layer,
+};
+
 export type Range = "H1" | "H24" | "D7";
+
+export type RouteTrace = RouteTrace_Serialize | RouteTrace_Deserialize;
+
+export type RouteTrace_Deserialize = {
+	ts_ms: number,
+	hops: TraceHop_Deserialize[],
+};
+
+export type RouteTrace_Serialize = {
+	ts_ms: number,
+	hops: TraceHop_Serialize[],
+};
 
 export type SampleKind = "Router" | "Isp" | "Internet" | "Dns" | "WifiRssi" | "Throughput";
 
@@ -254,7 +337,37 @@ export type TickSummary = {
 	values: Partial<{ [key in SampleKind]: number | null }>,
 };
 
+export type TraceHop = TraceHop_Serialize | TraceHop_Deserialize;
+
+export type TraceHop_Deserialize = {
+	ttl: number,
+	addr?: string | null,
+	rtt_ms?: number | null,
+	/**  Share of the hop's probes that got no reply; `None` for a single probe. */
+	loss_pct?: number | null,
+	role: HopRole,
+};
+
+export type TraceHop_Serialize = {
+	ttl: number,
+	addr: string | null,
+	rtt_ms: number | null,
+	/**  Share of the hop's probes that got no reply; `None` for a single probe. */
+	loss_pct: number | null,
+	role: HopRole,
+};
+
 export type Unit = "Ms" | "Dbm";
+
+export type Verdict = {
+	culprit: Culprit,
+	confidence: Confidence,
+	badge: string,
+	headline: string,
+	detail: string,
+	/**  Always 6 entries, in `LAYER_ORDER`. */
+	layers: LayerResult[],
+};
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

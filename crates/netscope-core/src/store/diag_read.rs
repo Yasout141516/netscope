@@ -227,6 +227,46 @@ fn bucket_of(ts: i64, from: i64, width: i64) -> usize {
     (((ts - from) / width).max(0) as usize).min(CHART_BUCKETS - 1)
 }
 
+/// The two series charted next to a verdict: the router, then DNS when DNS is
+/// the culprit and the internet otherwise.
+fn chart_kinds(culprit: Culprit) -> (SampleKind, SampleKind) {
+    let second = if culprit == Culprit::Dns {
+        SampleKind::Dns
+    } else {
+        SampleKind::Internet
+    };
+    (SampleKind::Router, second)
+}
+
+fn chart_width(from: i64, to: i64) -> i64 {
+    ((to - from) / CHART_BUCKETS as i64).max(1)
+}
+
+/// The same chart as an incident's, built from samples already in memory (the
+/// right-now diagnosis charts the monitor's last minutes).
+pub fn chart_from_samples(samples: &[Sample], from: i64, to: i64, culprit: Culprit) -> Chart {
+    let (first, second) = chart_kinds(culprit);
+    let width = chart_width(from, to);
+    let series = |kind: SampleKind| -> Vec<Option<f64>> {
+        let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); CHART_BUCKETS];
+        for s in samples {
+            if let (true, true, Some(v)) = (s.kind == kind, s.ok, s.value) {
+                if s.ts_ms >= from && s.ts_ms <= to {
+                    buckets[bucket_of(s.ts_ms, from, width)].push(v);
+                }
+            }
+        }
+        buckets.iter().map(|b| mean(b)).collect()
+    };
+    Chart {
+        first,
+        second,
+        first_values: series(first),
+        second_values: series(second),
+        bucket_ms: width,
+    }
+}
+
 fn build_chart(
     c: &Connection,
     network_id: &str,
@@ -235,13 +275,8 @@ fn build_chart(
     raw: bool,
     culprit: Culprit,
 ) -> rusqlite::Result<Chart> {
-    let first = SampleKind::Router;
-    let second = if culprit == Culprit::Dns {
-        SampleKind::Dns
-    } else {
-        SampleKind::Internet
-    };
-    let width = ((to - from) / CHART_BUCKETS as i64).max(1);
+    let (first, second) = chart_kinds(culprit);
+    let width = chart_width(from, to);
     let series = |kind: SampleKind| -> rusqlite::Result<Vec<Option<f64>>> {
         let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); CHART_BUCKETS];
         if raw {

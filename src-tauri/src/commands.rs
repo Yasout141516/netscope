@@ -1,15 +1,27 @@
 //! IPC commands. Each `#[tauri::command]` is a thin wrapper over a plain async
 //! `*_impl` function so tests can drive the logic without a Tauri runtime.
 
+use std::sync::Arc;
+
+use netscope_core::diagnose::live::Progress;
 use netscope_core::model::{MonitorHealth, Profile, Range};
 use netscope_core::monitor::system_clock;
-use netscope_core::store::{Overview, StoreError, StoreHealth};
+use netscope_core::store::{
+    chart_from_samples, Diagnosis, IncidentRow, Overview, ReadPool, StoreError, StoreHealth,
+    StoreWriter,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::State;
+use tauri::{AppHandle, State};
+use tokio::sync::broadcast;
 
-use crate::events::NetworkChanged;
-use crate::state::AppState;
+use crate::events::{emit, DiagnoseProgress, NetworkChanged};
+use crate::state::{AppState, DiagnosisOutcome, DiagnosisSlot, LiveRunner};
+
+/// The right-now chart shows this much of the monitor's recent history.
+const RIGHT_NOW_SPAN_MS: i64 = 24 * 60_000;
+/// Most incidents `list_incidents` returns.
+const MAX_INCIDENTS: u32 = 50;
 
 const KEY_THEME: &str = "theme";
 /// The UI treats this error text as "waiting for the first reading".
@@ -174,6 +186,154 @@ pub async fn set_network_profile_impl(
     Ok(())
 }
 
+/// Called from the test's blocking thread after each finished step.
+pub type ProgressSink = Arc<dyn Fn(Progress) + Send + Sync>;
+
+/// Everything the right-now test needs once it runs on its own task, so it
+/// finishes (and clears its slot) even if the caller goes away.
+struct RightNow {
+    reads: ReadPool,
+    writer: Arc<StoreWriter>,
+    runner: Arc<dyn LiveRunner>,
+    network_id: String,
+    /// A fallback-identity network's traces are not stored (the monitor skips
+    /// them too).
+    store_trace: bool,
+    progress: ProgressSink,
+}
+
+impl RightNow {
+    async fn run(self) -> DiagnosisOutcome {
+        let known_trace = self.reads.latest_trace(&self.network_id).await;
+        let (_, peak) = self
+            .reads
+            .recent_window(&self.network_id, system_clock()(), 0)
+            .await;
+        let runner = Arc::clone(&self.runner);
+        let known = known_trace.clone();
+        let progress = Arc::clone(&self.progress);
+        let (verdict, new_trace) =
+            tokio::task::spawn_blocking(move || runner.run(known, peak, &*progress))
+                .await
+                .map_err(|e| format!("The test stopped unexpectedly: {e}"))??;
+        if let (true, Some(t)) = (self.store_trace, &new_trace) {
+            self.writer.record_trace(&self.network_id, t.clone());
+        }
+        let to_ms = system_clock()();
+        let from_ms = to_ms - RIGHT_NOW_SPAN_MS;
+        let (samples, _) = self
+            .reads
+            .recent_window(&self.network_id, to_ms, RIGHT_NOW_SPAN_MS)
+            .await;
+        let chart = chart_from_samples(&samples, from_ms, to_ms, verdict.culprit);
+        Ok(Diagnosis {
+            verdict,
+            incident: None,
+            from_ms,
+            to_ms,
+            chart,
+            trace: new_trace.or(known_trace),
+        })
+    }
+}
+
+fn run_once(state: &AppState, network_id: String, progress: ProgressSink) -> DiagnosisRun {
+    let mut slot = state
+        .diagnosis_run
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(tx) = slot.as_ref() {
+        return tx.subscribe();
+    }
+    let (tx, rx) = broadcast::channel(1);
+    *slot = Some(tx.clone());
+    let store_trace = !state
+        .network_status()
+        .is_some_and(|n| n.identity_fallback && n.network_id.as_deref() == Some(&network_id));
+    let job = RightNow {
+        reads: state.reads.clone(),
+        writer: Arc::clone(&state.writer),
+        runner: Arc::clone(&state.runner),
+        network_id,
+        store_trace,
+        progress,
+    };
+    let slot: DiagnosisSlot = Arc::clone(&state.diagnosis_run);
+    tokio::spawn(async move {
+        let outcome = job.run().await;
+        // Clear before sending: a caller arriving after this starts afresh.
+        slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let _ = tx.send(outcome);
+    });
+    rx
+}
+
+type DiagnosisRun = broadcast::Receiver<DiagnosisOutcome>;
+
+/// One test at a time: a call made while a test runs waits for it and gets
+/// the same diagnosis.
+pub async fn run_diagnosis_impl(
+    state: &AppState,
+    progress: ProgressSink,
+) -> Result<Diagnosis, String> {
+    let Some(network_id) = state.current_network() else {
+        return Err(NO_NETWORK_YET.to_string());
+    };
+    let mut rx = run_once(state, network_id, progress);
+    rx.recv()
+        .await
+        .unwrap_or_else(|_| Err("The test stopped unexpectedly.".to_string()))
+}
+
+pub async fn get_incident_diagnosis_impl(
+    state: &AppState,
+    incident_id: i64,
+) -> Result<Diagnosis, String> {
+    let Some(id) = state.current_network() else {
+        return Err(NO_NETWORK_YET.to_string());
+    };
+    state
+        .reads
+        .incident_diagnosis(&id, incident_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn list_incidents_impl(state: &AppState, limit: u32) -> Result<Vec<IncidentRow>, String> {
+    let Some(id) = state.current_network() else {
+        return Err(NO_NETWORK_YET.to_string());
+    };
+    Ok(state
+        .reads
+        .recent_incidents(&id, limit.min(MAX_INCIDENTS))
+        .await)
+}
+
+#[tauri::command]
+pub async fn run_diagnosis(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Diagnosis, String> {
+    let progress: ProgressSink = Arc::new(move |p| emit(&app, DiagnoseProgress(p)));
+    run_diagnosis_impl(&state, progress).await
+}
+
+#[tauri::command]
+pub async fn get_incident_diagnosis(
+    state: State<'_, AppState>,
+    incident_id: i64,
+) -> Result<Diagnosis, String> {
+    get_incident_diagnosis_impl(&state, incident_id).await
+}
+
+#[tauri::command]
+pub async fn list_incidents(
+    state: State<'_, AppState>,
+    limit: u32,
+) -> Result<Vec<IncidentRow>, String> {
+    list_incidents_impl(&state, limit).await
+}
+
 #[tauri::command]
 pub async fn get_overview(state: State<'_, AppState>, range: Range) -> Result<Overview, String> {
     get_overview_impl(&state, range).await
@@ -224,8 +384,13 @@ pub async fn debug_panic_monitor(state: State<'_, AppState>) -> Result<(), Strin
 mod tests {
     use std::sync::Arc;
 
-    use netscope_core::model::{LayerState, Sample, SampleKind};
-    use netscope_core::store::{open_store, ReadPool, WriteBatch};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Mutex;
+
+    use netscope_core::diagnose::{Confidence, Culprit, Verdict};
+    use netscope_core::model::{Layer, LayerState, Sample, SampleKind};
+    use netscope_core::net::isp::{HopRole, RouteTrace, TraceHop};
+    use netscope_core::store::{open_store, IncidentOp, ReadPool, WriteBatch};
 
     use super::*;
 
@@ -405,5 +570,255 @@ mod tests {
             .unwrap();
         let o = get_overview_impl(&fx.state, Range::H1).await.unwrap();
         assert_eq!(o.profile, Profile::NotMine);
+    }
+
+    fn verdict(culprit: Culprit) -> Verdict {
+        Verdict {
+            culprit,
+            confidence: Confidence::High,
+            badge: "badge".into(),
+            headline: "headline".into(),
+            detail: "detail".into(),
+            layers: Vec::new(),
+        }
+    }
+
+    fn trace() -> RouteTrace {
+        RouteTrace {
+            ts_ms: 1234,
+            hops: vec![TraceHop {
+                ttl: 1,
+                addr: Some("192.168.0.1".into()),
+                rtt_ms: Some(2.0),
+                loss_pct: None,
+                role: HopRole::Router,
+            }],
+        }
+    }
+
+    /// Counts its runs; blocks each until `release` is sent when gated.
+    struct FakeRunner {
+        runs: AtomicU32,
+        new_trace: Option<RouteTrace>,
+        gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        seen_known: Mutex<Vec<Option<RouteTrace>>>,
+    }
+
+    impl FakeRunner {
+        fn new(new_trace: Option<RouteTrace>) -> Arc<Self> {
+            Arc::new(Self {
+                runs: AtomicU32::new(0),
+                new_trace,
+                gate: Mutex::new(None),
+                seen_known: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn gated(new_trace: Option<RouteTrace>) -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let r = Self::new(new_trace);
+            *r.gate.lock().unwrap() = Some(rx);
+            (r, tx)
+        }
+    }
+
+    impl LiveRunner for FakeRunner {
+        fn run(
+            &self,
+            known_trace: Option<RouteTrace>,
+            _peak: Option<f64>,
+            on_progress: &(dyn Fn(Progress) + Sync),
+        ) -> Result<(Verdict, Option<RouteTrace>), String> {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            self.seen_known.lock().unwrap().push(known_trace);
+            on_progress(Progress {
+                done: 1,
+                total: 6,
+                step: Layer::Pc,
+            });
+            if let Some(rx) = self.gate.lock().unwrap().as_ref() {
+                let _ = rx.recv();
+            }
+            Ok((verdict(Culprit::Router), self.new_trace.clone()))
+        }
+    }
+
+    fn no_progress() -> ProgressSink {
+        Arc::new(|_| {})
+    }
+
+    fn open_incident_op(start_ms: i64) -> IncidentOp {
+        IncidentOp::Open {
+            network_id: "a".into(),
+            start_ms,
+            worst: SampleKind::Router,
+            vpn: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn get_incident_diagnosis_returns_the_stored_incident() {
+        let fx = fixture();
+        let now_ms = system_clock()();
+        seed_two_minutes(&fx.state, now_ms);
+        fx.state.writer.send(WriteBatch {
+            incidents: vec![open_incident_op(now_ms - 60_000)],
+            ..Default::default()
+        });
+        fx.state.writer.flush();
+        assert_eq!(
+            get_incident_diagnosis_impl(&fx.state, 1).await.unwrap_err(),
+            NO_NETWORK_YET
+        );
+        fx.state.set_current_network(Some("a".into()));
+        let id = list_incidents_impl(&fx.state, 5).await.unwrap()[0].id;
+        let d = get_incident_diagnosis_impl(&fx.state, id).await.unwrap();
+        assert_eq!(d.incident.unwrap().id, id);
+        assert_eq!(d.chart.first_values.len(), 24);
+        assert!(get_incident_diagnosis_impl(&fx.state, id + 99)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn list_incidents_caps_the_limit_at_50() {
+        let fx = fixture();
+        let now_ms = system_clock()();
+        seed_two_minutes(&fx.state, now_ms);
+        let ops = (0..60)
+            .flat_map(|i| {
+                [
+                    open_incident_op(now_ms - 3_600_000 + i * 10_000),
+                    IncidentOp::Close {
+                        network_id: "a".into(),
+                        end_ms: now_ms - 3_600_000 + i * 10_000 + 5_000,
+                        reason: netscope_core::monitor::detector::CloseReason::Recovered,
+                    },
+                ]
+            })
+            .collect();
+        fx.state.writer.send(WriteBatch {
+            incidents: ops,
+            ..Default::default()
+        });
+        fx.state.writer.flush();
+        fx.state.set_current_network(Some("a".into()));
+        assert_eq!(list_incidents_impl(&fx.state, 500).await.unwrap().len(), 50);
+        assert_eq!(list_incidents_impl(&fx.state, 3).await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn run_diagnosis_returns_verdict_chart_and_trace() {
+        let mut fx = fixture();
+        let runner = FakeRunner::new(Some(trace()));
+        fx.state.runner = runner.clone();
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.set_current_network(Some("a".into()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink: ProgressSink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |p| seen.lock().unwrap().push(p.done))
+        };
+        let d = run_diagnosis_impl(&fx.state, sink).await.unwrap();
+        assert_eq!(d.verdict.culprit, Culprit::Router);
+        assert_eq!(d.incident, None);
+        assert_eq!(d.to_ms - d.from_ms, 24 * 60_000);
+        assert_eq!(d.chart.first, SampleKind::Router);
+        assert_eq!(d.chart.second, SampleKind::Internet);
+        assert_eq!(d.chart.first_values.len(), 24);
+        assert!(d.chart.first_values.iter().flatten().all(|v| *v == 10.0));
+        assert!(d.chart.first_values.iter().any(|v| v.is_some()));
+        assert_eq!(d.trace, Some(trace()));
+        assert_eq!(*seen.lock().unwrap(), vec![1]);
+        // The new trace was stored for next time.
+        fx.state.writer.flush();
+        assert_eq!(fx.state.reads.latest_trace("a").await, Some(trace()));
+    }
+
+    #[tokio::test]
+    async fn a_fallback_network_runs_but_stores_no_trace() {
+        let mut fx = fixture();
+        fx.state.runner = FakeRunner::new(Some(trace()));
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.set_network_status(NetworkChanged {
+            network_id: Some("a".into()),
+            label: "Network".into(),
+            profile: Profile::Unknown,
+            vpn: false,
+            identity_fallback: true,
+        });
+        fx.state.set_current_network(Some("a".into()));
+        let d = run_diagnosis_impl(&fx.state, no_progress()).await.unwrap();
+        assert_eq!(d.trace, Some(trace()));
+        fx.state.writer.flush();
+        assert_eq!(fx.state.reads.latest_trace("a").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_known_trace_is_passed_in_and_returned_when_none_is_new() {
+        let mut fx = fixture();
+        let runner = FakeRunner::new(None);
+        fx.state.runner = runner.clone();
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.writer.record_trace("a", trace());
+        fx.state.writer.flush();
+        fx.state.set_current_network(Some("a".into()));
+        let d = run_diagnosis_impl(&fx.state, no_progress()).await.unwrap();
+        assert_eq!(d.trace, Some(trace()));
+        assert_eq!(*runner.seen_known.lock().unwrap(), vec![Some(trace())]);
+    }
+
+    #[tokio::test]
+    async fn second_run_joins_the_running_test() {
+        let mut fx = fixture();
+        let (runner, release) = FakeRunner::gated(None);
+        fx.state.runner = runner.clone();
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.set_current_network(Some("a".into()));
+        let state = Arc::new(fx.state);
+
+        let first = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { run_diagnosis_impl(&state, no_progress()).await }
+        });
+        while runner.runs.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let second = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { run_diagnosis_impl(&state, no_progress()).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        release.send(()).unwrap();
+        let (a, b) = (
+            first.await.unwrap().unwrap(),
+            second.await.unwrap().unwrap(),
+        );
+        assert_eq!(a, b);
+        assert_eq!(runner.runs.load(Ordering::SeqCst), 1);
+
+        // Finished: the next call is a fresh run.
+        release.send(()).unwrap();
+        run_diagnosis_impl(&state, no_progress()).await.unwrap();
+        assert_eq!(runner.runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn diagnosis_without_a_network_says_no_network_yet() {
+        let fx = fixture();
+        assert_eq!(
+            run_diagnosis_impl(&fx.state, no_progress())
+                .await
+                .unwrap_err(),
+            NO_NETWORK_YET
+        );
+        assert_eq!(
+            get_incident_diagnosis_impl(&fx.state, 1).await.unwrap_err(),
+            NO_NETWORK_YET
+        );
+        assert_eq!(
+            list_incidents_impl(&fx.state, 10).await.unwrap_err(),
+            NO_NETWORK_YET
+        );
     }
 }

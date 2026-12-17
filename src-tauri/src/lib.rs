@@ -30,6 +30,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::StoreHealthChanged,
             events::NetworkChanged,
             events::Incident,
+            events::DiagnoseProgress,
         ]);
     #[cfg(debug_assertions)]
     let builder = builder.commands(collect_commands![
@@ -39,6 +40,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::set_theme,
         commands::set_density,
         commands::set_network_profile,
+        commands::run_diagnosis,
+        commands::get_incident_diagnosis,
+        commands::list_incidents,
         commands::debug_panic_monitor,
     ]);
     #[cfg(not(debug_assertions))]
@@ -49,6 +53,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::set_theme,
         commands::set_density,
         commands::set_network_profile,
+        commands::run_diagnosis,
+        commands::get_incident_diagnosis,
+        commands::list_incidents,
     ]);
     builder
 }

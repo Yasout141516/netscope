@@ -1,5 +1,6 @@
 //! Typed events to the UI, and the forwarder from `MonitorEvent`.
 
+use netscope_core::diagnose::live::Progress;
 use netscope_core::model::{MonitorHealth, Profile, SampleKind};
 use netscope_core::monitor::{DetectorEvent, MonitorEvent, TickSummary};
 use netscope_core::store::StoreHealth;
@@ -39,6 +40,11 @@ pub struct NetworkChanged {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct Incident(pub DetectorEvent);
 
+/// Progress of a right-now test: one event per finished step.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[tauri_specta(event_name = "diagnose-progress")]
+pub struct DiagnoseProgress(pub Progress);
+
 const STORM_TOAST: &str =
     "NetScope's monitor keeps restarting. Logs are in %LOCALAPPDATA%\\NetScope\\logs.";
 
@@ -73,7 +79,7 @@ fn toast(app: &AppHandle, body: &str) {
     }
 }
 
-fn emit<E: Event + Serialize>(app: &AppHandle, event: E) {
+pub fn emit<E: Event + Serialize>(app: &AppHandle, event: E) {
     if let Err(e) = event.emit(app) {
         tracing::warn!(error = %e, event = E::NAME, "emit failed");
     }

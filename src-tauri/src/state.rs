@@ -5,13 +5,62 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
+use netscope_core::diagnose::live::{run_now, LiveDeps, Progress};
+use netscope_core::diagnose::Verdict;
 use netscope_core::model::{MonitorHealth, Profile};
-use netscope_core::monitor::SupervisorHandle;
-use netscope_core::store::{ReadPool, StoreWriter};
+use netscope_core::monitor::{SupervisorHandle, SystemIface};
+use netscope_core::net::isp::RouteTrace;
+use netscope_core::net::link::WinLinkReader;
+use netscope_core::probe::win::WinProber;
+use netscope_core::store::{Diagnosis, ReadPool, StoreWriter};
 
 use crate::events::NetworkChanged;
+
+/// Runs the blocking right-now test. The real one probes the network; tests
+/// inject a fake so they never touch it.
+pub trait LiveRunner: Send + Sync {
+    fn run(
+        &self,
+        known_trace: Option<RouteTrace>,
+        peak_throughput_7d: Option<f64>,
+        on_progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<(Verdict, Option<RouteTrace>), String>;
+}
+
+/// Probes with a fresh prober, link reader and interface reader per run.
+pub struct RealLiveRunner;
+
+impl LiveRunner for RealLiveRunner {
+    fn run(
+        &self,
+        known_trace: Option<RouteTrace>,
+        peak_throughput_7d: Option<f64>,
+        on_progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<(Verdict, Option<RouteTrace>), String> {
+        let prober = WinProber::new().map_err(|e| format!("cannot start probing: {e}"))?;
+        let deps = LiveDeps {
+            prober: Arc::new(prober),
+            link: Arc::new(WinLinkReader::new()),
+            iface: Arc::new(SystemIface),
+            known_trace,
+        };
+        Ok(run_now(
+            &crate::monitor::live_config(),
+            &deps,
+            peak_throughput_7d,
+            on_progress,
+        ))
+    }
+}
+
+/// What a finished right-now test hands to everyone waiting on it.
+pub type DiagnosisOutcome = Result<Diagnosis, String>;
+
+/// The running test, if any: late callers subscribe to it instead of starting
+/// another.
+pub type DiagnosisSlot = Arc<Mutex<Option<broadcast::Sender<DiagnosisOutcome>>>>;
 
 pub struct AppState {
     pub reads: ReadPool,
@@ -24,6 +73,10 @@ pub struct AppState {
     monitor_health: Mutex<Option<watch::Receiver<MonitorHealth>>>,
     /// Where a corrupt database was moved at startup, for `get_status`.
     recovered_from: Mutex<Option<String>>,
+    /// Runs the right-now test; replaced in tests.
+    pub runner: Arc<dyn LiveRunner>,
+    /// The right-now test in flight (one at a time).
+    pub diagnosis_run: DiagnosisSlot,
     /// Taken on quit so the monitor can shut down cleanly.
     pub supervisor: tokio::sync::Mutex<Option<SupervisorHandle>>,
     /// Set by the first Quit; later Quits are ignored.
@@ -42,6 +95,8 @@ impl AppState {
             network_status: Mutex::new(None),
             monitor_health: Mutex::new(None),
             recovered_from: Mutex::new(None),
+            runner: Arc::new(RealLiveRunner),
+            diagnosis_run: Arc::default(),
             supervisor: tokio::sync::Mutex::new(None),
             quitting: AtomicBool::new(false),
             #[cfg(debug_assertions)]

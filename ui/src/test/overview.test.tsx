@@ -83,7 +83,7 @@ test('before the first reading the screen waits calmly instead of failing', asyn
 test('an open incident names the layer and when it started', async () => {
   const o = overviewFixture();
   o.layers[4] = { ...o.layers[4], state: 'Slow' };
-  o.open_incident = { id: 9, start_ms: Date.now() - 5 * 60_000, end_ms: null, worst: 'Isp', peak_loss_pct: 5, peak_rtt_ms: 120, notes: null };
+  o.open_incident = { id: 9, start_ms: Date.now() - 5 * 60_000, end_ms: null, worst: 'Isp', peak_loss_pct: 5, peak_rtt_ms: 120, notes: null, culprit: null, confidence: null };
   mockInvoke('get_overview', o);
   render(<App initialPath="/" />);
   expect(await screen.findByText(/^ISP is slow since \d\d:\d\d\.$/)).toBeInTheDocument();
@@ -145,7 +145,7 @@ test('a failed profile save says so and keeps the banner', async () => {
 });
 
 test('the activity log shows at most ten entries', async () => {
-  const mk = (id: number) => ({ id, start_ms: Date.now() - id * 3_600_000, end_ms: Date.now() - id * 3_600_000 + 60_000, worst: 'Dns' as const, peak_loss_pct: 3, peak_rtt_ms: null, notes: null });
+  const mk = (id: number) => ({ id, start_ms: Date.now() - id * 3_600_000, end_ms: Date.now() - id * 3_600_000 + 60_000, worst: 'Dns' as const, peak_loss_pct: 3, peak_rtt_ms: null, notes: null, culprit: null, confidence: null });
   const o = overviewFixture({ recent: Array.from({ length: 10 }, (_, i) => mk(i + 1)) });
   o.open_incident = { ...mk(99), end_ms: null };
   mockInvoke('get_overview', o);

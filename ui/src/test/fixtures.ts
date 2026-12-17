@@ -50,6 +50,8 @@ export function overviewFixture(overrides: Partial<Overview_Serialize> = {}): Ov
         worst: 'Isp',
         peak_loss_pct: 12,
         peak_rtt_ms: 142,
+        culprit: null,
+        confidence: null,
         notes: null,
       },
     ],
