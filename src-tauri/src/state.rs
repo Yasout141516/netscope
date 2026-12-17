@@ -78,8 +78,9 @@ pub struct AppState {
     /// The network the monitor last reported; `get_overview` reads this.
     /// Shared so a right-now test can check it is still current when it ends.
     pub current_network: Arc<Mutex<Option<String>>>,
-    /// The last `network-changed` payload, for `get_status`.
-    network_status: Mutex<Option<NetworkChanged>>,
+    /// The last `network-changed` payload, for `get_status`. Shared so a
+    /// device scan can re-check its gate (profile, VPN) while it runs.
+    network_status: Arc<Mutex<Option<NetworkChanged>>>,
     /// The supervisor's health channel, for `get_status`.
     monitor_health: Mutex<Option<watch::Receiver<MonitorHealth>>>,
     /// Where a corrupt database was moved at startup, for `get_status`.
@@ -105,7 +106,7 @@ impl AppState {
             reads,
             writer,
             current_network: Arc::default(),
-            network_status: Mutex::new(None),
+            network_status: Arc::default(),
             monitor_health: Mutex::new(None),
             recovered_from: Mutex::new(None),
             runner: Arc::new(RealLiveRunner),
@@ -137,6 +138,11 @@ impl AppState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// The cell behind `network_status`, for checks that outlive the call.
+    pub fn network_status_cell(&self) -> Arc<Mutex<Option<NetworkChanged>>> {
+        Arc::clone(&self.network_status)
     }
 
     pub fn set_network_status(&self, status: NetworkChanged) {

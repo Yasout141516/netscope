@@ -32,7 +32,7 @@ use tokio::sync::{broadcast, Notify};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
 use crate::commands::{require_network, HOME_NEEDS_ROUTER_ID};
-use crate::events::{emit, toast};
+use crate::events::{emit, toast, NetworkChanged};
 use crate::state::AppState;
 
 pub const SCANNING_OFF: &str = "Scanning is off on networks you don't own.";
@@ -136,6 +136,7 @@ struct Job {
     reads: ReadPool,
     writer: Arc<StoreWriter>,
     current: Arc<Mutex<Option<String>>>,
+    status: Arc<Mutex<Option<NetworkChanged>>>,
     events: Arc<dyn DeviceEvents>,
     deps: DepsFactory,
     network_id: String,
@@ -172,6 +173,7 @@ impl DeviceService {
             reads: state.reads.clone(),
             writer: Arc::clone(&state.writer),
             current: Arc::clone(&state.current_network),
+            status: state.network_status_cell(),
             events: Arc::clone(&self.events.lock().unwrap_or_else(|e| e.into_inner())),
             deps: Arc::clone(&self.deps.lock().unwrap_or_else(|e| e.into_inner())),
             network_id: network_id.to_string(),
@@ -249,16 +251,21 @@ impl DeviceService {
         let job = self.job(state, network_id);
         let full_done = Arc::clone(&self.full_done);
         let outcome = self
-            .through_gate(who, network_id, move || async move {
-                let id = job.network_id.clone();
-                let report = scan_job(job, kind, scope).await?;
-                if kind != ScanKind::Light {
-                    full_done
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(id);
+            .through_gate(who, network_id, move || {
+                // Checked again now it starts: it may have waited for another scan.
+                let gated = regate(state, &job.network_id);
+                async move {
+                    gated?;
+                    let id = job.network_id.clone();
+                    let report = scan_job(job, kind, scope).await?;
+                    if kind != ScanKind::Light {
+                        full_done
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(id);
+                    }
+                    Ok(Some(report))
                 }
-                Ok(Some(report))
             })
             .await?;
         Some(outcome.and_then(|r| r.ok_or_else(|| COULDNT_SCAN.to_string())))
@@ -299,10 +306,12 @@ impl DeviceService {
 /// Why the current network may not be scanned, in the order the UI explains it.
 /// On success, the network's id.
 fn gate(state: &AppState) -> Result<String, String> {
-    let id = require_network(state)?;
-    let status = state
-        .network_status()
-        .filter(|n| n.network_id.as_deref() == Some(id.as_str()));
+    gate_on(require_network(state)?, state.network_status())
+}
+
+/// The gate for network `id`, given the monitor's last status payload.
+fn gate_on(id: String, status: Option<NetworkChanged>) -> Result<String, String> {
+    let status = status.filter(|n| n.network_id.as_deref() == Some(id.as_str()));
     let Some(status) = status else {
         return Err(SCANNING_OFF.to_string());
     };
@@ -318,10 +327,21 @@ fn gate(state: &AppState) -> Result<String, String> {
     Ok(id)
 }
 
+/// The gate again, when a scan that may have waited for another one starts:
+/// the network may have changed, or stopped being Home, in the meantime.
+fn regate(state: &AppState, network_id: &str) -> Result<(), String> {
+    match gate(state) {
+        Ok(id) if id == network_id => Ok(()),
+        Ok(_) => Err(ScanError::NetworkChanged.to_string()),
+        Err(reason) => Err(reason),
+    }
+}
+
 /// Stores a scan's results and tells the UI.
 struct AppSink {
     network_id: String,
     current: Arc<Mutex<Option<String>>>,
+    status: Arc<Mutex<Option<NetworkChanged>>>,
     writer: Arc<StoreWriter>,
     events: Arc<dyn DeviceEvents>,
     now_ms: i64,
@@ -337,12 +357,22 @@ impl AppSink {
 }
 
 impl ScanSink for AppSink {
+    /// The whole gate, not just the network id: the user may have marked the
+    /// network Not mine, or a VPN may have come up, since the scan began.
     fn still_current(&self) -> bool {
-        self.current
+        let current = self
+            .current
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_deref()
-            == Some(self.network_id.as_str())
+            .clone();
+        let status = self
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        current
+            .and_then(|id| gate_on(id, status).ok())
+            .is_some_and(|id| id == self.network_id)
     }
 
     fn progress(&self, p: ScanProgress) {
@@ -391,6 +421,7 @@ fn sink_for(job: &Job, now_ms: i64) -> AppSink {
     AppSink {
         network_id: job.network_id.clone(),
         current: Arc::clone(&job.current),
+        status: Arc::clone(&job.status),
         writer: Arc::clone(&job.writer),
         events: Arc::clone(&job.events),
         now_ms,
@@ -534,7 +565,14 @@ pub async fn identify_device_impl(state: &AppState, mac: &str) -> Result<DeviceR
     let job = state.devices.job(state, &id);
     state
         .devices
-        .through_gate(Who::Identify, &id, move || identify_job(job, parsed))
+        .through_gate(Who::Identify, &id, move || {
+            // Checked again now it starts: it may have waited for a scan.
+            let gated = regate(state, &job.network_id);
+            async move {
+                gated?;
+                identify_job(job, parsed).await
+            }
+        })
         .await
         .unwrap_or_else(|| Err(COULDNT_SCAN.to_string()))?;
     state
@@ -952,6 +990,116 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(fx.events.changed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn leaving_home_or_starting_a_vpn_mid_scan_discards_results() {
+        for leave in [
+            status(Profile::NotMine, false, false),
+            status(Profile::Home, true, false),
+            status(Profile::Home, false, true),
+        ] {
+            let fx = fx(lan_with(&[20, 21]).delay(Duration::from_millis(30)));
+            let (r, ()) = tokio::join!(scan_devices_impl(&fx.state, SweepScope::Capped), async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                fx.state.set_network_status(leave.clone());
+            });
+            assert_eq!(r, Err(ScanError::NetworkChanged.to_string()), "{leave:?}");
+            assert!(fx.state.reads.known_devices(NET).await.unwrap().is_empty());
+            assert!(fx.events.changed().is_empty());
+        }
+    }
+
+    /// Every address of the test /24 except this PC's.
+    const SWEPT: usize = 253;
+
+    /// Returns once a scan has started its ARP sweep on `lan`.
+    async fn sweeping(lan: &FakeLan) {
+        while lan.resolve_calls() == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waiting_manual_scan_is_refused_once_the_network_is_not_mine() {
+        let fx = fx(lan_with(&[20]).delay(Duration::from_millis(100)));
+        let (join, manual, ()) = tokio::join!(
+            fx.state.devices.auto_scan(&fx.state, ScanKind::Join),
+            scan_devices_impl(&fx.state, SweepScope::Capped),
+            async {
+                sweeping(&fx.lan).await;
+                fx.state.update_network_profile(NET, Profile::NotMine);
+            },
+        );
+        assert_eq!(manual, Err(SCANNING_OFF.to_string()));
+        // The running Join stopped too, and only it touched the network.
+        assert_eq!(join, Some(Err(ScanError::NetworkChanged.to_string())));
+        assert_eq!(fx.lan.resolve_calls(), SWEPT);
+        assert!(fx.state.reads.known_devices(NET).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_waiting_manual_scan_is_refused_once_the_network_changed() {
+        let fx = fx(lan_with(&[20]).delay(Duration::from_millis(100)));
+        let (_, manual, ()) = tokio::join!(
+            fx.state.devices.auto_scan(&fx.state, ScanKind::Join),
+            scan_devices_impl(&fx.state, SweepScope::Capped),
+            async {
+                sweeping(&fx.lan).await;
+                fx.state.set_current_network(Some("net-b".into()));
+                fx.state.set_network_status(NetworkChanged {
+                    network_id: Some("net-b".into()),
+                    ..status(Profile::Home, false, false)
+                });
+            },
+        );
+        assert_eq!(manual, Err(ScanError::NetworkChanged.to_string()));
+        assert_eq!(fx.lan.resolve_calls(), SWEPT);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_identify_is_refused_once_the_network_is_not_mine() {
+        let fx = fx(lan_with(&[30]));
+        scan_devices_impl(&fx.state, SweepScope::Capped)
+            .await
+            .unwrap();
+        let slow = Arc::new(lan_with(&[30]).delay(Duration::from_millis(100)));
+        use_lan(&fx.state, &slow);
+        let tv = mac_text(30);
+        let (_, identify, ()) = tokio::join!(
+            fx.state.devices.auto_scan(&fx.state, ScanKind::Light),
+            identify_device_impl(&fx.state, &tv),
+            async {
+                sweeping(&slow).await;
+                fx.state.update_network_profile(NET, Profile::NotMine);
+            },
+        );
+        assert_eq!(identify, Err(SCANNING_OFF.to_string()));
+        // Only the Light sweep reached the network; identify never resolved.
+        assert_eq!(slow.resolve_calls(), SWEPT);
+    }
+
+    #[tokio::test]
+    async fn identify_refuses_a_device_whose_address_now_belongs_to_another() {
+        let fx = fx(lan_with(&[30]));
+        scan_devices_impl(&fx.state, SweepScope::Capped)
+            .await
+            .unwrap();
+        // The TV left; its address went to another device.
+        let moved = Arc::new(FakeLan::default().answer(ip(1), GW).answer(ip(30), mac(31)));
+        use_lan(&fx.state, &moved);
+        let before = list_devices_impl(&fx.state).await.unwrap();
+        let r = identify_device_impl(&fx.state, &mac_text(30)).await;
+        assert_eq!(
+            r,
+            Err(
+                "That device isn't answering at its last address. Scan the network to find it again."
+                    .to_string()
+            )
+        );
+        assert_eq!(moved.resolve_calls(), 1);
+        let after = list_devices_impl(&fx.state).await.unwrap();
+        assert_eq!(after.devices, before.devices);
     }
 
     #[tokio::test]
