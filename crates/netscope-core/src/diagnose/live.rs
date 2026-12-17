@@ -16,8 +16,8 @@ use crate::model::{Layer, Obs, Sample, SampleKind};
 use crate::monitor::tick::{
     best, sample, to_obs, ANCHOR_TCP_PORT, ICMP_TTL, MAX_DNS_SERVERS, TCP_PORTS,
 };
-use crate::monitor::{IfaceSource, MonitorConfig, Thresholds};
-use crate::net::isp::{trace_route, HopRole, RouteTrace};
+use crate::monitor::{system_clock, IfaceSource, MonitorConfig, Thresholds};
+use crate::net::isp::{trace_route, RouteTrace};
 use crate::net::link::{throughput_bps, LinkReader, WifiUnavailable};
 use crate::probe::dns::DNS_NAMES;
 use crate::probe::{ProbeResult, Prober};
@@ -85,6 +85,13 @@ fn reply_rtt(r: &ProbeResult) -> Option<f64> {
     }
 }
 
+/// Sleeps until `offset` after `start`; returns at once if that has passed.
+fn sleep_until(start: Instant, offset: Duration) {
+    if let Some(wait) = offset.checked_sub(start.elapsed()) {
+        thread::sleep(wait);
+    }
+}
+
 /// `n` rounds at a fixed cadence; the cadence does not drift with probe time.
 fn paced<T>(n: u32, interval: Duration, mut f: impl FnMut(u32) -> T) -> Vec<T> {
     let start = Instant::now();
@@ -92,9 +99,7 @@ fn paced<T>(n: u32, interval: Duration, mut f: impl FnMut(u32) -> T) -> Vec<T> {
         .map(|i| {
             let out = f(i);
             if i + 1 < n {
-                if let Some(wait) = (interval * (i + 1)).checked_sub(start.elapsed()) {
-                    thread::sleep(wait);
-                }
+                sleep_until(start, interval * (i + 1));
             }
             out
         })
@@ -111,9 +116,7 @@ fn wifi_reads(cfg: &LiveConfig, link: &dyn LinkReader) -> Vec<Obs> {
     let mut out = Vec::new();
     for i in 0..WIFI_MAX_ATTEMPTS {
         if i > 0 {
-            if let Some(wait) = (cfg.wifi_interval * i).checked_sub(start.elapsed()) {
-                thread::sleep(wait);
-            }
+            sleep_until(start, cfg.wifi_interval * i);
         }
         match link.wifi() {
             Ok(w) => out.push(Obs::Rtt(f64::from(w.rssi_dbm))),
@@ -237,21 +240,9 @@ fn join<T>(h: thread::ScopedJoinHandle<'_, T>) -> T {
 
 fn provider_addr(trace: &RouteTrace) -> Option<IpAddr> {
     trace
-        .hops
-        .iter()
-        .find(|h| h.role == HopRole::Provider)
+        .provider_hop()
         .and_then(|h| h.addr.as_deref())
         .and_then(|a| a.parse().ok())
-}
-
-/// An incident trace (several probes per hop, so a loss figure) was taken
-/// during an outage: a missing provider hop there says nothing.
-fn is_incident_trace(trace: &RouteTrace) -> bool {
-    trace.hops.iter().any(|h| h.loss_pct.is_some())
-}
-
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
 }
 
 /// Runs the test. Returns the verdict and, when the ISP hop had to be traced
@@ -312,8 +303,13 @@ pub fn run_now(
     let gateway = iface.gateway.map(IpAddr::V4);
     let known_hop = deps.known_trace.as_ref().and_then(provider_addr);
     // A discovery trace without a provider hop means the hop is not
-    // discoverable; do not trace again on every run.
-    let need_trace = known_hop.is_none() && deps.known_trace.as_ref().is_none_or(is_incident_trace);
+    // discoverable; do not trace again on every run. A detailed trace was
+    // taken during an outage, so a missing provider hop there says nothing.
+    let need_trace = known_hop.is_none()
+        && deps
+            .known_trace
+            .as_ref()
+            .is_none_or(RouteTrace::is_detailed);
     let start_bytes = (Instant::now(), link.bytes_total());
 
     struct Out {
@@ -348,7 +344,7 @@ pub fn run_now(
             let (hop, trace) = if need_trace {
                 let (disc, hops) = trace_route(prober, &iface, cfg.anchors[0], 1);
                 let trace = RouteTrace {
-                    ts_ms: now_ms(),
+                    ts_ms: system_clock()(),
                     hops,
                 };
                 (
@@ -446,7 +442,7 @@ mod tests {
     use super::*;
     use crate::diagnose::{Confidence, Culprit, Judgement};
     use crate::net::iface::{IfaceError, IfaceInfo};
-    use crate::net::isp::TraceHop;
+    use crate::net::isp::{HopRole, TraceHop};
     use crate::net::link::{FakeLinkReader, WifiLink, WifiUnavailable};
     use crate::probe::fake::{FakeProber, ProbeKey};
     use crate::probe::ProbeResult;

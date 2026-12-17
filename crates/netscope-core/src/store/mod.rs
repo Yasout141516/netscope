@@ -19,7 +19,7 @@ use crate::model::Profile;
 
 pub use diag_read::{chart_from_samples, Chart, Diagnosis};
 pub use read::{IncidentRow, LayerRow, Overview, ReadPool, Unit};
-pub(crate) use rollup::nearest_rank;
+pub(crate) use rollup::{nearest_rank, sorted};
 pub use rollup::{prune, rollup_minute};
 pub use writer::{IncidentOp, RetryBuffer, StoreHealth, StoreWriter, WriteBatch};
 

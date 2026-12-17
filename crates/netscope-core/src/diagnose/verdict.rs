@@ -15,7 +15,11 @@ struct Blame {
     culprit: Culprit,
     judgement: Judgement,
     isp_unconfirmed: bool,
-    from_pc: bool,
+}
+
+/// The PC is not connected: the walk stops there, whatever the culprit.
+fn pc_down(e: &LayerEvidence) -> bool {
+    e.facts(Layer::Pc).judgement == Judgement::Bad
 }
 
 fn blame(e: &LayerEvidence) -> Blame {
@@ -24,18 +28,14 @@ fn blame(e: &LayerEvidence) -> Blame {
         culprit,
         judgement,
         isp_unconfirmed: false,
-        from_pc: false,
     };
-    if j(Layer::Pc) == Judgement::Bad {
+    if pc_down(e) {
         let culprit = if e.wifi_adapter_present {
             Culprit::Wifi
         } else {
             Culprit::Pc
         };
-        return Blame {
-            from_pc: true,
-            ..found(culprit, Judgement::Bad)
-        };
+        return found(culprit, Judgement::Bad);
     }
     // A weak signal only stops the walk when it shows: the Wi-Fi itself is
     // failing, or the router behind it is not answering well either.
@@ -136,15 +136,16 @@ pub fn verdict(e: &LayerEvidence, mode: Mode) -> Verdict {
     let b = blame(e);
     let culprit = b.culprit;
 
-    let hop_normal = e.facts(Layer::Isp).judgement != Judgement::NotUsed
-        && wrong(e.facts(Layer::Isp).judgement)
+    let hop_normal = wrong(e.facts(Layer::Isp).judgement)
         && e.facts(Layer::Internet).judgement == Judgement::Good;
 
     let mut too_few = b.isp_unconfirmed;
     // A VPN or heavy own traffic colours every reading, whatever the culprit.
     let mut low = e.vpn || e.heavy_own_traffic;
+    let mut first_wrong = None;
     if culprit != Culprit::None {
-        for &l in earlier_layers(culprit, b.from_pc) {
+        first_wrong = Some(copy::culprit_name(culprit));
+        for &l in earlier_layers(culprit, pc_down(e)) {
             let f = e.facts(l);
             let ok = match f.judgement {
                 Judgement::NotUsed => true,
@@ -158,11 +159,8 @@ pub fn verdict(e: &LayerEvidence, mode: Mode) -> Verdict {
             }
         }
         low |= too_few || !carried(e, &b);
-    }
-
-    // No culprit is only an all-clear when every layer was actually good.
-    let mut first_wrong = (culprit != Culprit::None).then(|| copy::culprit_name(culprit));
-    if culprit == Culprit::None {
+    } else {
+        // No culprit is only an all-clear when every layer was actually good.
         for &l in &LAYER_ORDER {
             let j = e.facts(l).judgement;
             let normal_hop = l == Layer::Isp && hop_normal;

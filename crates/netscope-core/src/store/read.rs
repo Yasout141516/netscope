@@ -13,10 +13,11 @@ use crate::model::{Layer, LayerState, Profile, Range, Sample, SampleKind};
 use crate::net::isp::RouteTrace;
 
 use super::diag_read::{self, Diagnosis};
-use super::rollup::nearest_rank;
+use super::rollup::{nearest_rank, sorted};
 use super::{parse_profile, StoreError};
 
-const SPARK_BUCKETS: usize = 24;
+/// Buckets in an Overview sparkline and in a diagnosis chart.
+pub(super) const BUCKETS: usize = 24;
 /// The monitor writes `monitor_state` every tick; older than this means there
 /// is no recent reading (store failing, monitor in backoff, or just woken).
 const FRESH_MS: i64 = 15_000;
@@ -187,22 +188,12 @@ impl ReadPool {
         })
     }
 
-    pub async fn latest_trace(&self, network_id: &str) -> Option<RouteTrace> {
+    /// The saved trace the right-now test starts from: the newest one with a
+    /// provider hop, else the newest one.
+    pub async fn known_trace(&self, network_id: &str) -> Option<RouteTrace> {
         let id = network_id.to_string();
         let r = self
-            .run(move |c| Ok(diag_read::latest_trace_sync(c, &id)?))
-            .await;
-        r.unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "trace read failed");
-            None
-        })
-    }
-
-    /// The newest stored trace with a provider hop, if any.
-    pub async fn latest_provider_trace(&self, network_id: &str) -> Option<RouteTrace> {
-        let id = network_id.to_string();
-        let r = self
-            .run(move |c| Ok(diag_read::latest_provider_trace_sync(c, &id)?))
+            .run(move |c| Ok(diag_read::known_trace_sync(c, &id)?))
             .await;
         r.unwrap_or_else(|e| {
             tracing::warn!(error = %e, "trace read failed");
@@ -222,20 +213,15 @@ impl ReadPool {
         })
     }
 
-    /// The samples in `[to_ms - span_ms, to_ms]` and the 7-day peak throughput.
-    pub async fn recent_window(
-        &self,
-        network_id: &str,
-        to_ms: i64,
-        span_ms: i64,
-    ) -> (Vec<Sample>, Option<f64>) {
+    /// The samples in `[to_ms - span_ms, to_ms]`.
+    pub async fn recent_window(&self, network_id: &str, to_ms: i64, span_ms: i64) -> Vec<Sample> {
         let id = network_id.to_string();
         let r = self
             .run(move |c| Ok(diag_read::recent_window_sync(c, &id, to_ms, span_ms)?))
             .await;
         r.unwrap_or_else(|e| {
             tracing::warn!(error = %e, "recent window read failed");
-            (Vec::new(), None)
+            Vec::new()
         })
     }
 
@@ -274,21 +260,14 @@ fn kind_of(layer: Layer) -> Option<SampleKind> {
     }
 }
 
-fn mean(v: &[f64]) -> Option<f64> {
-    if v.is_empty() {
-        None
-    } else {
-        Some(v.iter().sum::<f64>() / v.len() as f64)
-    }
+pub(super) fn mean(v: &[f64]) -> Option<f64> {
+    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
 }
 
-fn bucket(ts: i64, from: i64, width: i64) -> usize {
-    (((ts - from) / width).max(0) as usize).min(SPARK_BUCKETS - 1)
-}
-
-fn sorted(mut v: Vec<f64>) -> Vec<f64> {
-    v.sort_by(|a, b| a.total_cmp(b));
-    v
+/// Which of the `BUCKETS` equal buckets of `width` from `from` holds `ts`;
+/// out-of-range times clamp to the first or last.
+pub(super) fn bucket(ts: i64, from: i64, width: i64) -> usize {
+    (((ts - from) / width).max(0) as usize).min(BUCKETS - 1)
 }
 
 struct Stats {
@@ -313,7 +292,7 @@ fn raw_stats(
          WHERE network_id = ?1 AND kind = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4",
     )?;
     let mut rows = st.query(params![id, kind.as_str(), from, now])?;
-    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); SPARK_BUCKETS];
+    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); BUCKETS];
     let (mut n, mut lost) = (0usize, 0usize);
     let mut all = Vec::new();
     while let Some(r) = rows.next()? {
@@ -355,7 +334,7 @@ fn rollup_stats(
          WHERE network_id = ?1 AND kind = ?2 AND minute_ms >= ?3 AND minute_ms <= ?4",
     )?;
     let mut rows = st.query(params![id, kind.as_str(), from, now])?;
-    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); SPARK_BUCKETS];
+    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); BUCKETS];
     let (mut n, mut lost) = (0i64, 0i64);
     let mut p95s = Vec::new();
     let mut any = false;
@@ -458,7 +437,7 @@ fn overview_sync(
 
     let dur = range.duration_ms();
     let from = now_ms - dur;
-    let width = dur / SPARK_BUCKETS as i64;
+    let width = dur / BUCKETS as i64;
     let mut layers = Vec::with_capacity(LAYERS.len());
     for layer in LAYERS {
         let Some(kind) = kind_of(layer) else {
@@ -467,7 +446,7 @@ fn overview_sync(
                 state: pc_state,
                 now: None,
                 unit: Unit::Ms,
-                spark: vec![None; SPARK_BUCKETS],
+                spark: vec![None; BUCKETS],
                 p95: None,
                 loss_pct: 0.0,
             });
@@ -695,7 +674,7 @@ mod tests {
         // A timeout in the first minute of the hour.
         put(&d.c, "router", NOW - 3_600_000 + 2500, None);
         let start = NOW - 3_600_000;
-        let start = start - start.rem_euclid(60_000);
+        let start = crate::store::rollup::floor_minute(start);
         for m in 0..62 {
             rollup_minute(&d.c, start + m * 60_000).unwrap();
         }

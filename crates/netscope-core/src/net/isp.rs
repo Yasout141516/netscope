@@ -76,6 +76,19 @@ pub struct RouteTrace {
     pub hops: Vec<TraceHop>,
 }
 
+impl RouteTrace {
+    /// The discovered ISP hop, if the trace found one.
+    pub fn provider_hop(&self) -> Option<&TraceHop> {
+        self.hops.iter().find(|h| h.role == HopRole::Provider)
+    }
+
+    /// A detailed trace (several probes per hop, so each hop has a loss
+    /// figure). The monitor takes one when an incident opens.
+    pub fn is_detailed(&self) -> bool {
+        self.hops.iter().any(|h| h.loss_pct.is_some())
+    }
+}
+
 /// Walks TTL 1..=15 towards `anchor`, sending `probes_per_hop` probes per TTL,
 /// and stops after the anchor replies. A silent hop has no address and the
 /// `Transit` role.
@@ -396,5 +409,32 @@ mod tests {
             assert!(is_public(s.parse().unwrap()), "{s}");
         }
         assert!(!is_public("::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn route_trace_finds_its_provider_hop_and_detail() {
+        let hop = |ttl, role, loss_pct| TraceHop {
+            ttl,
+            addr: Some(format!("10.0.0.{ttl}")),
+            rtt_ms: Some(1.0),
+            loss_pct,
+            role,
+        };
+        let discovery = RouteTrace {
+            ts_ms: 0,
+            hops: vec![
+                hop(1, HopRole::Router, None),
+                hop(2, HopRole::Provider, None),
+                hop(3, HopRole::Transit, None),
+            ],
+        };
+        assert_eq!(discovery.provider_hop().map(|h| h.ttl), Some(2));
+        assert!(!discovery.is_detailed());
+        let incident = RouteTrace {
+            ts_ms: 0,
+            hops: vec![hop(1, HopRole::Router, Some(0.0))],
+        };
+        assert_eq!(incident.provider_hop(), None);
+        assert!(incident.is_detailed());
     }
 }

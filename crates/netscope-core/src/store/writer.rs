@@ -16,12 +16,11 @@ use crate::monitor::detector::CloseReason;
 use crate::monitor::record;
 use crate::net::isp::RouteTrace;
 
-use super::rollup::{prune, rollup_range};
+use super::rollup::{floor_minute, prune, rollup_range, MINUTE_MS};
 use super::{profile_str, NOTE_STOPPED};
 
 const CHANNEL_CAPACITY: usize = 256;
 const RETRY_MAX_AGE_MS: i64 = 600_000;
-const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
 /// How long the writer waits for a message before checking its schedule.
 #[cfg(not(test))]
@@ -368,7 +367,7 @@ impl Worker {
     /// Rolls the last hour once at start, and prunes.
     fn startup_maintenance(&mut self) {
         let now = self.now_ms();
-        let cur = now - now.rem_euclid(MINUTE_MS);
+        let cur = floor_minute(now);
         self.last_rollup_minute = cur;
         self.log_rollup(cur - HOUR_MS, cur);
         self.run_prune(now);
@@ -393,7 +392,7 @@ impl Worker {
     /// upsert, so a missed run is repaired); every hour prunes.
     fn schedule(&mut self) {
         let now = self.now_ms();
-        let cur = now - now.rem_euclid(MINUTE_MS);
+        let cur = floor_minute(now);
         if cur > self.last_rollup_minute {
             self.last_rollup_minute = cur;
             self.log_rollup(cur - 2 * MINUTE_MS, cur);
@@ -518,8 +517,8 @@ impl Worker {
         // out a longer outage carry minutes it has already passed: roll again
         // from the oldest of them up to the current minute.
         if let Some(oldest) = late_from {
-            let cur = now - now.rem_euclid(MINUTE_MS);
-            let from = oldest - oldest.rem_euclid(MINUTE_MS);
+            let cur = floor_minute(now);
+            let from = floor_minute(oldest);
             if from < cur {
                 self.log_rollup(from, cur);
             }
@@ -588,7 +587,7 @@ pub(super) fn store_culprit(conn: &Connection, id: i64, now_ms: i64) -> rusqlite
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
     )?;
     let end_ms = end_ms.unwrap_or(start_ms).max(start_ms);
-    let (v, _) = super::diag_read::window_verdict(
+    let v = super::diag_read::window_verdict(
         conn,
         &network_id,
         start_ms,

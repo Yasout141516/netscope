@@ -4,10 +4,21 @@
 use rusqlite::{params, Connection};
 
 pub(crate) const DAY_MS: i64 = 86_400_000;
-const MINUTE_MS: i64 = 60_000;
+pub(crate) const MINUTE_MS: i64 = 60_000;
 pub(crate) const SAMPLE_RETENTION_MS: i64 = 7 * DAY_MS;
 const ROLLUP_RETENTION_MS: i64 = 90 * DAY_MS;
 pub(crate) const PRUNE_BATCH: usize = 10_000;
+
+/// The start of the minute holding `ts_ms`.
+pub(crate) fn floor_minute(ts_ms: i64) -> i64 {
+    ts_ms - ts_ms.rem_euclid(MINUTE_MS)
+}
+
+/// `v` in ascending order (total order, so NaN sorts last).
+pub(crate) fn sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    v
+}
 
 /// Nearest-rank percentile over an ascending slice; `pct` is 1..=100.
 pub(crate) fn nearest_rank(sorted: &[f64], pct: usize) -> Option<f64> {
@@ -28,8 +39,7 @@ struct Group {
 }
 
 fn flush_group(conn: &Connection, g: Group) -> rusqlite::Result<()> {
-    let mut values = g.values;
-    values.sort_by(|a, b| a.total_cmp(b));
+    let values = sorted(g.values);
     let p50 = nearest_rank(&values, 50);
     let p95 = nearest_rank(&values, 95);
     let max = values.last().copied();
@@ -101,7 +111,7 @@ pub(crate) fn rollup_range(conn: &Connection, from_ms: i64, to_ms: i64) -> rusql
                 let ts: i64 = r.get(0)?;
                 let value: Option<f64> = r.get(1)?;
                 let ok: i64 = r.get(2)?;
-                let minute_ms = ts - ts.rem_euclid(MINUTE_MS);
+                let minute_ms = floor_minute(ts);
                 let g = match cur {
                     Some(ref mut g) if g.minute_ms == minute_ms => g,
                     _ => {
@@ -210,6 +220,14 @@ mod tests {
     }
 
     #[test]
+    fn floor_minute_and_sorted() {
+        assert_eq!(floor_minute(600_000), 600_000);
+        assert_eq!(floor_minute(659_999), 600_000);
+        assert_eq!(floor_minute(-1), -MINUTE_MS);
+        assert_eq!(sorted(vec![3.0, -1.0, 2.0]), vec![-1.0, 2.0, 3.0]);
+    }
+
+    #[test]
     fn rollup_computes_count_loss_and_percentiles() {
         let (_d, c) = setup();
         let m = 600_000;
@@ -287,7 +305,7 @@ mod tests {
     fn rollup_and_prune_cover_every_network_and_kind() {
         let (_d, c) = setup();
         let now = 200 * DAY_MS;
-        let m = now - DAY_MS - (now - DAY_MS).rem_euclid(MINUTE_MS);
+        let m = floor_minute(now - DAY_MS);
         for (net, kind) in [("a", "dns"), ("a", "router"), ("b", "router")] {
             c.execute(
                 "INSERT INTO samples VALUES (?1, ?2, ?3, 1.0, 1)",

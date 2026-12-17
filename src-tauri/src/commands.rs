@@ -212,19 +212,10 @@ struct RightNow {
 impl RightNow {
     async fn run(self) -> DiagnosisOutcome {
         let (known_trace, peak) = match &self.network_id {
-            Some(id) => {
-                // The newest trace with a provider hop; else the newest trace,
-                // so the test can tell an undiscoverable hop from an outage's
-                // blind trace.
-                let known = match self.reads.latest_provider_trace(id).await {
-                    Some(t) => Some(t),
-                    None => self.reads.latest_trace(id).await,
-                };
-                (
-                    known,
-                    self.reads.peak_throughput_7d(id, system_clock()()).await,
-                )
-            }
+            Some(id) => tokio::join!(
+                self.reads.known_trace(id),
+                self.reads.peak_throughput_7d(id, system_clock()()),
+            ),
             None => (None, None),
         };
         let runner = Arc::clone(&self.runner);
@@ -253,12 +244,7 @@ impl RightNow {
         let to_ms = system_clock()();
         let from_ms = to_ms - RIGHT_NOW_SPAN_MS;
         let samples = match &self.network_id {
-            Some(id) => {
-                self.reads
-                    .recent_window(id, to_ms, RIGHT_NOW_SPAN_MS)
-                    .await
-                    .0
-            }
+            Some(id) => self.reads.recent_window(id, to_ms, RIGHT_NOW_SPAN_MS).await,
             None => Vec::new(),
         };
         let chart = chart_from_samples(&samples, from_ms, to_ms, verdict.culprit);
@@ -815,7 +801,7 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![1]);
         // The new trace was stored for next time.
         fx.state.writer.flush();
-        assert_eq!(fx.state.reads.latest_trace("a").await, Some(trace()));
+        assert_eq!(fx.state.reads.known_trace("a").await, Some(trace()));
     }
 
     #[tokio::test]
@@ -834,7 +820,7 @@ mod tests {
         let d = run_diagnosis_impl(&fx.state, no_progress()).await.unwrap();
         assert_eq!(d.trace, Some(trace()));
         fx.state.writer.flush();
-        assert_eq!(fx.state.reads.latest_trace("a").await, None);
+        assert_eq!(fx.state.reads.known_trace("a").await, None);
     }
 
     #[tokio::test]
@@ -1057,7 +1043,7 @@ mod tests {
         assert!(d.chart.second_values.iter().all(Option::is_none));
         fx.state.writer.flush();
         assert_eq!(
-            fx.state.reads.latest_trace("").await,
+            fx.state.reads.known_trace("").await,
             None,
             "no trace stored"
         );
@@ -1099,7 +1085,7 @@ mod tests {
             .unwrap()
             .unwrap();
         state.writer.flush();
-        assert_eq!(state.reads.latest_trace("a").await, None);
-        assert_eq!(state.reads.latest_trace("b").await, None);
+        assert_eq!(state.reads.known_trace("a").await, None);
+        assert_eq!(state.reads.known_trace("b").await, None);
     }
 }

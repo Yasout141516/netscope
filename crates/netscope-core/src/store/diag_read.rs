@@ -11,10 +11,10 @@ use crate::diagnose::{
 };
 use crate::model::{Sample, SampleKind};
 use crate::monitor::Thresholds;
-use crate::net::isp::{HopRole, RouteTrace};
+use crate::net::isp::RouteTrace;
 
-use super::read::{incident_row, IncidentRow, INCIDENT_COLS};
-use super::rollup::{DAY_MS, SAMPLE_RETENTION_MS};
+use super::read::{bucket, incident_row, mean, IncidentRow, BUCKETS, INCIDENT_COLS};
+use super::rollup::{floor_minute, DAY_MS, MINUTE_MS, SAMPLE_RETENTION_MS};
 use super::StoreError;
 
 const ALL_KINDS: [SampleKind; 6] = [
@@ -35,10 +35,9 @@ const PEAK_RAW_SQL: &str = "SELECT MAX(value) FROM samples \
      WHERE network_id = ?1 AND kind = 'throughput' AND ok = 1 AND ts_ms >= ?2 AND ts_ms <= ?3";
 const PEAK_ROLLUP_SQL: &str = "SELECT MAX(p95) FROM rollup_1m \
      WHERE network_id = ?1 AND kind = 'throughput' AND minute_ms >= ?2 AND minute_ms <= ?3";
-const EXISTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM samples \
-     WHERE network_id = ?1 AND kind = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4)";
-const CHART_BUCKETS: usize = 24;
-const MINUTE_MS: i64 = 60_000;
+/// Stops at the first row found.
+const EXISTS_SQL: &str = "SELECT 1 FROM samples \
+     WHERE network_id = ?1 AND kind = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4 LIMIT 1";
 /// Least context shown on either side of an incident in its chart.
 const MIN_CHART_PAD_MS: i64 = 5 * MINUTE_MS;
 
@@ -82,13 +81,9 @@ pub(super) fn use_raw(
         return Ok(false);
     }
     // One primary-key seek per kind; never a scan of the network's rows.
+    let mut st = c.prepare_cached(EXISTS_SQL)?;
     for kind in ALL_KINDS {
-        let any: bool = c.query_row(
-            EXISTS_SQL,
-            params![network_id, kind.as_str(), start_ms, end_ms],
-            |r| r.get(0),
-        )?;
-        if any {
+        if st.exists(params![network_id, kind.as_str(), start_ms, end_ms])? {
             return Ok(true);
         }
     }
@@ -130,7 +125,7 @@ fn rollup_rows(
     from: i64,
     to: i64,
 ) -> rusqlite::Result<Vec<(i64, RollupRow)>> {
-    let first_minute = from - from.rem_euclid(MINUTE_MS);
+    let first_minute = floor_minute(from);
     let mut st = c.prepare_cached(ROLLUP_ROWS_SQL)?;
     let mut out = Vec::new();
     for kind in ALL_KINDS {
@@ -187,8 +182,7 @@ fn window_from(start_ms: i64, end_ms: i64) -> i64 {
 }
 
 /// Judges an incident over its evidence window ([`incident_evidence_window`]),
-/// from raw samples or roll-ups per [`use_raw`], and runs the verdict.
-/// Returns the verdict and whether raw samples were used.
+/// from raw samples or roll-ups as [`use_raw`] decides, and runs the verdict.
 pub(super) fn window_verdict(
     c: &Connection,
     network_id: &str,
@@ -197,10 +191,24 @@ pub(super) fn window_verdict(
     vpn: bool,
     now_ms: i64,
     mode: Mode,
-) -> rusqlite::Result<(Verdict, bool)> {
+) -> rusqlite::Result<Verdict> {
+    let raw = use_raw(c, network_id, window_from(start_ms, end_ms), end_ms, now_ms)?;
+    judge_window(c, network_id, start_ms, end_ms, vpn, raw, mode)
+}
+
+/// [`window_verdict`] with the evidence source already chosen: raw samples
+/// when `raw`, else roll-ups.
+fn judge_window(
+    c: &Connection,
+    network_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+    vpn: bool,
+    raw: bool,
+    mode: Mode,
+) -> rusqlite::Result<Verdict> {
     let thresholds = Thresholds::default();
     let from = window_from(start_ms, end_ms);
-    let raw = use_raw(c, network_id, from, end_ms, now_ms)?;
     let (samples, rollups) = if raw {
         let all = raw_samples(c, network_id, from, end_ms)?;
         let (_, to) = incident_evidence_window(start_ms, end_ms, &all, &thresholds);
@@ -227,15 +235,7 @@ pub(super) fn window_verdict(
             ..Default::default()
         },
     };
-    Ok((verdict(&evidence(&input), mode), raw))
-}
-
-fn mean(v: &[f64]) -> Option<f64> {
-    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
-}
-
-fn bucket_of(ts: i64, from: i64, width: i64) -> usize {
-    (((ts - from) / width).max(0) as usize).min(CHART_BUCKETS - 1)
+    Ok(verdict(&evidence(&input), mode))
 }
 
 /// The two series charted next to a verdict: the router, then DNS when DNS is
@@ -250,14 +250,14 @@ fn chart_kinds(culprit: Culprit) -> (SampleKind, SampleKind) {
 }
 
 fn chart_width(from: i64, to: i64) -> i64 {
-    ((to - from) / CHART_BUCKETS as i64).max(1)
+    ((to - from) / BUCKETS as i64).max(1)
 }
 
 /// Mean of each of the 24 equal buckets starting at `from`; `None` when empty.
 fn bucketize(points: impl Iterator<Item = (i64, f64)>, from: i64, width: i64) -> Vec<Option<f64>> {
-    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); CHART_BUCKETS];
+    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); BUCKETS];
     for (ts, v) in points {
-        buckets[bucket_of(ts, from, width)].push(v);
+        buckets[bucket(ts, from, width)].push(v);
     }
     buckets.iter().map(|b| mean(b)).collect()
 }
@@ -316,10 +316,10 @@ fn build_chart(
                 "SELECT minute_ms, p50 FROM rollup_1m \
                  WHERE network_id = ?1 AND kind = ?2 AND minute_ms >= ?3 AND minute_ms <= ?4",
             )?;
-            let first_minute = from - from.rem_euclid(MINUTE_MS);
-            let rows = st.query_map(params![network_id, kind.as_str(), first_minute, to], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?))
-            })?;
+            let rows = st.query_map(
+                params![network_id, kind.as_str(), floor_minute(from), to],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?)),
+            )?;
             for row in rows {
                 if let (minute, Some(v)) = row? {
                     points.push((minute, v));
@@ -342,38 +342,65 @@ fn trace_from_row(ts_ms: i64, json: &str) -> Option<RouteTrace> {
     Some(RouteTrace { ts_ms, hops })
 }
 
-pub(super) fn latest_trace_sync(
+/// The one trace row (`ts_ms, hops_json`) `sql` selects; `None` when there is
+/// none or it does not parse.
+fn query_trace(
     c: &Connection,
-    network_id: &str,
+    sql: &str,
+    p: impl rusqlite::Params,
 ) -> rusqlite::Result<Option<RouteTrace>> {
     let row: Option<(i64, String)> = c
-        .query_row(
-            "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 \
-             ORDER BY ts_ms DESC LIMIT 1",
-            [network_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .prepare_cached(sql)?
+        .query_row(p, |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     Ok(row.and_then(|(ts, j)| trace_from_row(ts, &j)))
 }
 
+fn latest_trace_sync(c: &Connection, network_id: &str) -> rusqlite::Result<Option<RouteTrace>> {
+    query_trace(
+        c,
+        "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 \
+         ORDER BY ts_ms DESC LIMIT 1",
+        [network_id],
+    )
+}
+
+/// Matches every stored trace with a provider hop: `HopRole::Provider`
+/// serializes as `"Provider"` (a test pins this). Rows that match are parsed
+/// to confirm.
+const PROVIDER_LIKE: &str = "%\"Provider\"%";
+
 /// The newest trace that found a provider hop. Incident traces taken during an
 /// outage often see nothing past the router; they must not hide the hop.
-pub(super) fn latest_provider_trace_sync(
+fn latest_provider_trace_sync(
     c: &Connection,
     network_id: &str,
 ) -> rusqlite::Result<Option<RouteTrace>> {
     let mut st = c.prepare_cached(
-        "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 ORDER BY ts_ms DESC",
+        "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 AND hops_json LIKE ?2 \
+         ORDER BY ts_ms DESC",
     )?;
-    let mut rows = st.query([network_id])?;
+    let mut rows = st.query(params![network_id, PROVIDER_LIKE])?;
     while let Some(r) = rows.next()? {
         let trace = trace_from_row(r.get(0)?, &r.get::<_, String>(1)?);
-        if let Some(t) = trace.filter(|t| t.hops.iter().any(|h| h.role == HopRole::Provider)) {
+        if let Some(t) = trace.filter(|t| t.provider_hop().is_some()) {
             return Ok(Some(t));
         }
     }
     Ok(None)
+}
+
+/// The saved trace the right-now test starts from: the newest one with a
+/// provider hop, else the newest one, so the test can tell an undiscoverable
+/// hop from an outage's blind trace.
+pub(super) fn known_trace_sync(
+    c: &Connection,
+    network_id: &str,
+) -> rusqlite::Result<Option<RouteTrace>> {
+    match latest_provider_trace_sync(c, network_id)? {
+        Some(t) => Ok(Some(t)),
+        None => latest_trace_sync(c, network_id),
+    }
 }
 
 /// A trace this long after an incident still shows the route "at that time".
@@ -387,20 +414,16 @@ fn trace_for_incident(
     start_ms: i64,
     end_ms: i64,
 ) -> rusqlite::Result<Option<RouteTrace>> {
-    let one = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<Option<RouteTrace>> {
-        let row: Option<(i64, String)> = c
-            .query_row(sql, p, |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        Ok(row.and_then(|(ts, j)| trace_from_row(ts, &j)))
-    };
-    if let Some(t) = one(
+    if let Some(t) = query_trace(
+        c,
         "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 AND ts_ms >= ?2 \
          AND ts_ms <= ?3 ORDER BY ts_ms ASC LIMIT 1",
         params![network_id, start_ms, end_ms + TRACE_AFTER_MS],
     )? {
         return Ok(Some(t));
     }
-    one(
+    query_trace(
+        c,
         "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 AND ts_ms < ?2 \
          ORDER BY ts_ms DESC LIMIT 1",
         params![network_id, start_ms],
@@ -440,7 +463,7 @@ pub(super) fn incident_diagnosis_sync(
         .and_then(|j| serde_json::from_str::<Verdict>(&j).ok());
     let verdict = match stored {
         Some(v) => v,
-        None => window_verdict(c, network_id, start, end, vpn, now_ms, mode)?.0,
+        None => judge_window(c, network_id, start, end, vpn, raw, mode)?,
     };
     let pad = ((end - start) / 2).max(MIN_CHART_PAD_MS);
     let from_ms = start - pad;
@@ -475,18 +498,15 @@ pub(super) fn recent_window_sync(
     network_id: &str,
     to_ms: i64,
     span_ms: i64,
-) -> rusqlite::Result<(Vec<Sample>, Option<f64>)> {
-    Ok((
-        raw_samples(c, network_id, to_ms - span_ms, to_ms)?,
-        peak_throughput_7d(c, network_id, to_ms)?,
-    ))
+) -> rusqlite::Result<Vec<Sample>> {
+    raw_samples(c, network_id, to_ms - span_ms, to_ms)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::monitor::detector::CloseReason;
-    use crate::net::isp::TraceHop;
+    use crate::net::isp::{HopRole, TraceHop};
     use crate::store::{open_store, IncidentOp, ReadPool, StoreWriter, WriteBatch};
 
     struct Fixture {
@@ -652,7 +672,7 @@ mod tests {
     async fn old_incident_is_diagnosed_from_rollups() {
         let f = fixture();
         let t0 = now() - 10 * DAY_MS;
-        let t0 = t0 - t0.rem_euclid(MINUTE_MS);
+        let t0 = floor_minute(t0);
         f.conn
             .execute(
                 "INSERT INTO incidents(network_id,start_ms,end_ms,worst_kind) VALUES ('n',?1,?2,'router')",
@@ -891,7 +911,7 @@ mod tests {
 
     fn seed_aged_dns_incident(f: &Fixture, verdict_json: Option<&str>) -> i64 {
         let t0 = now() - 10 * DAY_MS;
-        let t0 = t0 - t0.rem_euclid(MINUTE_MS);
+        let t0 = floor_minute(t0);
         f.conn
             .execute(
                 "INSERT INTO incidents(network_id,start_ms,end_ms,worst_kind,culprit,confidence,verdict_json) \
@@ -1052,9 +1072,37 @@ mod tests {
             },
         );
         f.w.flush();
-        assert_eq!(f.pool.latest_trace("n").await.unwrap().ts_ms, t0 + 1000);
-        assert_eq!(f.pool.latest_provider_trace("n").await.unwrap().ts_ms, t0);
-        assert_eq!(f.pool.latest_provider_trace("m").await, None);
+        let newest = |id| latest_trace_sync(&f.conn, id).unwrap().map(|t| t.ts_ms);
+        let provider = |id| latest_provider_trace_sync(&f.conn, id).unwrap();
+        assert_eq!(newest("n"), Some(t0 + 1000));
+        assert_eq!(provider("n").unwrap().ts_ms, t0);
+        assert_eq!(provider("m"), None);
+        // The right-now test starts from the provider trace, else the newest.
+        assert_eq!(f.pool.known_trace("n").await.unwrap().ts_ms, t0);
+        assert_eq!(f.pool.known_trace("m").await.unwrap().ts_ms, t0);
+        assert_eq!(f.pool.known_trace("other").await, None);
+    }
+
+    #[test]
+    fn the_provider_prefilter_matches_the_serialized_role() {
+        assert_eq!(
+            serde_json::to_string(&HopRole::Provider).unwrap(),
+            "\"Provider\""
+        );
+        let mut provider = hop(2);
+        provider.role = HopRole::Provider;
+        let with = serde_json::to_string(&vec![hop(1), provider]).unwrap();
+        let without = serde_json::to_string(&vec![hop(1)]).unwrap();
+        let f = fixture();
+        let like = |json: &str| -> bool {
+            f.conn
+                .query_row("SELECT ?1 LIKE ?2", params![json, PROVIDER_LIKE], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert!(like(&with), "{with}");
+        assert!(!like(&without), "{without}");
     }
 
     #[tokio::test]
@@ -1079,10 +1127,12 @@ mod tests {
             ..Default::default()
         });
         f.w.flush();
-        assert_eq!(f.pool.latest_trace("n").await.unwrap().ts_ms, t0 + 1000);
-        assert_eq!(f.pool.latest_trace("other").await, None);
-        let (samples, peak) = f.pool.recent_window("n", t0 + 60_000, 120_000).await;
+        let newest = |id| latest_trace_sync(&f.conn, id).unwrap().map(|t| t.ts_ms);
+        assert_eq!(newest("n"), Some(t0 + 1000));
+        assert_eq!(newest("other"), None);
+        let samples = f.pool.recent_window("n", t0 + 60_000, 120_000).await;
         assert_eq!(samples.len(), 2);
+        let peak = f.pool.peak_throughput_7d("n", t0 + 60_000).await;
         assert_eq!(peak, Some(5e6));
     }
 }

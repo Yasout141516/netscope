@@ -848,12 +848,18 @@ mod tests {
         handle.shutdown().await;
     }
 
-    fn traces(c: &rusqlite::Connection) -> Vec<Vec<TraceHop>> {
-        c.prepare("SELECT hops_json FROM traces ORDER BY ts_ms")
+    fn traces(c: &rusqlite::Connection) -> Vec<RouteTrace> {
+        c.prepare("SELECT ts_ms, hops_json FROM traces ORDER BY ts_ms")
             .unwrap()
-            .query_map([], |r| r.get::<_, String>(0))
+            .query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
             .unwrap()
-            .map(|r| serde_json::from_str(&r.unwrap()).unwrap())
+            .map(|r| {
+                let (ts_ms, json) = r.unwrap();
+                RouteTrace {
+                    ts_ms,
+                    hops: serde_json::from_str(&json).unwrap(),
+                }
+            })
             .collect()
     }
 
@@ -871,8 +877,8 @@ mod tests {
         sleep(Duration::from_secs(2)).await;
         let t = traces(&fx.db());
         assert_eq!(t.len(), 1);
-        assert_eq!(t[0][0].addr.as_deref(), Some("203.0.113.9"));
-        assert!(t[0].iter().all(|h| h.loss_pct.is_none()));
+        assert_eq!(t[0].hops[0].addr.as_deref(), Some("203.0.113.9"));
+        assert!(!t[0].is_detailed());
         handle.shutdown().await;
     }
 
@@ -889,10 +895,7 @@ mod tests {
         );
         sleep(Duration::from_secs(22)).await; // incident open since tick 2, still open
         let t = traces(&fx.db());
-        let detailed = t
-            .iter()
-            .filter(|hops| hops.iter().any(|h| h.loss_pct.is_some()))
-            .count();
+        let detailed = t.iter().filter(|t| t.is_detailed()).count();
         assert_eq!(detailed, 1, "exactly one detailed trace");
         assert_eq!(t.len(), 2, "plus the discovery trace");
         handle.shutdown().await;
@@ -918,7 +921,7 @@ mod tests {
             .unwrap();
         assert!(incidents >= 1);
         let t = traces(&c);
-        assert!(t.iter().all(|h| h.iter().all(|x| x.loss_pct.is_none())));
+        assert!(t.iter().all(|t| !t.is_detailed()));
         handle.shutdown().await;
     }
 

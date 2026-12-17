@@ -1,11 +1,13 @@
 //! Turns stored samples (or 1-minute roll-ups once raw samples have aged out)
 //! into the per-layer evidence the verdict engine reads.
 
+use std::collections::HashMap;
+
 use super::{layer_index, Judgement, LayerEvidence, LayerFacts, LAYER_ORDER};
 use crate::model::{Layer, Sample, SampleKind};
 use crate::monitor::detector::{p95_sorted, RING};
 use crate::monitor::{Thresholds, TICK_MS};
-use crate::store::nearest_rank;
+use crate::store::{nearest_rank, sorted};
 
 const MIN_SAMPLES: u32 = 6;
 const WIFI_SLOW_BELOW: f64 = -75.0;
@@ -21,11 +23,6 @@ pub struct KindStats {
     pub over_threshold: u32,
     /// Longest run of consecutive timeouts; `None` when built from roll-ups.
     pub max_timeout_run: Option<u32>,
-}
-
-fn sorted(mut v: Vec<f64>) -> Vec<f64> {
-    v.sort_by(|a, b| a.total_cmp(b));
-    v
 }
 
 /// Median of an ascending slice.
@@ -45,13 +42,18 @@ pub fn stats_from_samples(
     kind: SampleKind,
     threshold: Option<f64>,
 ) -> KindStats {
+    kind_stats(samples.iter().filter(|s| s.kind == kind), threshold)
+}
+
+/// [`stats_from_samples`] over samples already narrowed to one kind.
+fn kind_stats<'a>(samples: impl Iterator<Item = &'a Sample>, threshold: Option<f64>) -> KindStats {
     let mut n = 0;
     let mut lost = 0;
     let mut run = 0;
     let mut max_run = 0;
     let mut over = 0;
     let mut vals = Vec::new();
-    for smp in samples.iter().filter(|s| s.kind == kind) {
+    for smp in samples {
         n += 1;
         match smp.value.filter(|v| smp.ok && v.is_finite()) {
             Some(v) => {
@@ -215,9 +217,15 @@ pub struct EvidenceInput<'a> {
 
 pub fn evidence(input: &EvidenceInput) -> LayerEvidence {
     let use_samples = !input.samples.is_empty();
+    // One pass over the samples; each kind keeps its time order.
+    let mut by_kind: HashMap<SampleKind, Vec<&Sample>> = HashMap::new();
+    for smp in input.samples {
+        by_kind.entry(smp.kind).or_default().push(smp);
+    }
+    let of_kind = |kind: SampleKind| by_kind.get(&kind).into_iter().flatten().copied();
     let stats = |kind: SampleKind, thr: Option<f64>| {
         if use_samples {
-            stats_from_samples(input.samples, kind, thr)
+            kind_stats(of_kind(kind), thr)
         } else {
             stats_from_rollups(input.rollups, kind, thr)
         }
@@ -291,10 +299,8 @@ pub fn evidence(input: &EvidenceInput) -> LayerEvidence {
         .all(|(i, l)| layers[i].layer == *l));
 
     let max_throughput = if use_samples {
-        input
-            .samples
-            .iter()
-            .filter(|s| s.kind == SampleKind::Throughput && s.ok)
+        of_kind(SampleKind::Throughput)
+            .filter(|s| s.ok)
             .filter_map(|s| s.value)
             .reduce(f64::max)
     } else {
