@@ -9,6 +9,7 @@ hickory-proto = { workspace = true }
 critical-section = { workspace = true }
 netdev = { workspace = true }
 oui-data = { workspace = true }
+mdns-sd = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
 rusqlite = { workspace = true }

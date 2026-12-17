@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::{ArpResult, LanAccess, NeighborEntry};
+use super::{ArpResult, LanAccess, MdnsHost, NameSource, NeighborEntry};
 use crate::probe::WinApiError;
 
 #[derive(Default)]
@@ -83,5 +83,78 @@ impl LanAccess for FakeLan {
 
     fn own_mac(&self) -> Option<[u8; 6]> {
         self.own
+    }
+}
+
+/// Scriptable `NameSource` for tests.
+#[derive(Default)]
+pub struct FakeNames {
+    rdns: HashMap<Ipv4Addr, String>,
+    netbios: HashMap<Ipv4Addr, String>,
+    mdns: Vec<MdnsHost>,
+    delay: Duration,
+    rdns_calls: AtomicUsize,
+    netbios_calls: AtomicUsize,
+    mdns_calls: AtomicUsize,
+}
+
+impl FakeNames {
+    pub fn rdns(mut self, ip: Ipv4Addr, name: &str) -> Self {
+        self.rdns.insert(ip, name.to_string());
+        self
+    }
+
+    pub fn netbios(mut self, ip: Ipv4Addr, name: &str) -> Self {
+        self.netbios.insert(ip, name.to_string());
+        self
+    }
+
+    pub fn mdns(mut self, host: MdnsHost) -> Self {
+        self.mdns.push(host);
+        self
+    }
+
+    /// Every lookup sleeps this long first.
+    pub fn delay(mut self, d: Duration) -> Self {
+        self.delay = d;
+        self
+    }
+
+    pub fn rdns_calls(&self) -> usize {
+        self.rdns_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn netbios_calls(&self) -> usize {
+        self.netbios_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn mdns_calls(&self) -> usize {
+        self.mdns_calls.load(Ordering::SeqCst)
+    }
+
+    fn pause(&self) {
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+    }
+}
+
+impl NameSource for FakeNames {
+    fn reverse_dns(&self, _router: Ipv4Addr, ip: Ipv4Addr, _timeout: Duration) -> Option<String> {
+        self.rdns_calls.fetch_add(1, Ordering::SeqCst);
+        self.pause();
+        self.rdns.get(&ip).cloned()
+    }
+
+    fn netbios(&self, ip: Ipv4Addr, _timeout: Duration) -> Option<String> {
+        self.netbios_calls.fetch_add(1, Ordering::SeqCst);
+        self.pause();
+        self.netbios.get(&ip).cloned()
+    }
+
+    fn mdns_browse(&self, _window: Duration) -> Vec<MdnsHost> {
+        self.mdns_calls.fetch_add(1, Ordering::SeqCst);
+        self.pause();
+        self.mdns.clone()
     }
 }

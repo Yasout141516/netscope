@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +10,9 @@ use crate::probe::WinApiError;
 
 pub mod fake;
 pub mod mac;
+pub mod mdns;
+pub mod names;
+pub mod netbios;
 pub mod subnet;
 pub mod sweep;
 #[cfg(windows)]
@@ -56,6 +60,22 @@ pub trait LanAccess: Send + Sync + 'static {
     fn resolve(&self, target: Ipv4Addr, src: Ipv4Addr) -> ArpResult;
     fn neighbors(&self) -> Result<Vec<NeighborEntry>, WinApiError>;
     fn own_mac(&self) -> Option<[u8; 6]>;
+}
+
+/// A host that announced itself over mDNS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MdnsHost {
+    pub ip: Ipv4Addr,
+    pub hostname: Option<String>,
+    /// Short forms such as `_airplay._tcp`, sorted and deduped.
+    pub services: Vec<String>,
+}
+
+/// Blocking name lookups (a fake in tests). Safe to call from several threads.
+pub trait NameSource: Send + Sync + 'static {
+    fn reverse_dns(&self, router: Ipv4Addr, ip: Ipv4Addr, timeout: Duration) -> Option<String>;
+    fn netbios(&self, ip: Ipv4Addr, timeout: Duration) -> Option<String>;
+    fn mdns_browse(&self, window: Duration) -> Vec<MdnsHost>;
 }
 
 /// Shown to the user through its `Display` copy; not a wire type.
