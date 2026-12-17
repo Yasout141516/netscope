@@ -25,11 +25,13 @@ to run. Each has exact steps.
   and confidence.
 - [x] DONE - Real-incident hook. `every_recorded_incident_has_a_stable_verdict`
   replays each `tests/fixtures/real-*.json` against `real-*.expect.json`
-  (`{ "culprit": "provider", "confidence": "High" }`, culprit ids are lowercase,
-  confidence is optional). No real fixtures exist yet, so it replays 0 cases and
+  (`{ "culprit": "provider", "confidence": "High", "vpn": false, "peak_throughput_7d": null }`;
+  culprit ids are lowercase, only `culprit` is required, `vpn` defaults to false and
+  `peak_throughput_7d` to null). No real fixtures exist yet, so it replays 0 cases and
   passes. Two more tests prove the hook works on a temporary copy of the handmade
   outage: one passes with a correct expect file, one fails on a wrong culprit.
-- [ ] Release build. Not rebuilt for this document; see the PENDING section.
+- [ ] PENDING - USER: release build. Not rebuilt for this document; see the rebuild
+  commands at the top of the next section.
 
 ## Pending, to run on your desktop
 
@@ -71,10 +73,25 @@ Start `D:\NetScope-test\NetScope.exe`. Logs are in `%LOCALAPPDATA%\NetScope\logs
   fixture appears in `%APPDATA%\NetScope\records`. Check the verdict in Diagnose by
   hand. Copy the file to `crates/netscope-core/tests/fixtures/real-<date>.json` and
   write `real-<date>.expect.json` beside it, for example
-  `{ "culprit": "provider", "confidence": "High" }`. Run
-  `cargo test -p netscope-core --test verdict_fixtures`.
-  Note the replay uses the recorded latency and Wi-Fi signal only (no route trace
-  or throughput), so a culprit that depended on a trace may replay differently.
+  `{ "culprit": "provider", "confidence": "High", "vpn": false, "peak_throughput_7d": null }`.
+  Fill in `vpn` and `peak_throughput_7d` from the incident, because Diagnose used
+  them when it judged it: a VPN or heavy own traffic lowers confidence to Low.
+  `vpn` is the incident's stored flag. Read it with sqlite3 on the store database
+  (`%APPDATA%\NetScope\netscope.db`, beside the `records` folder), with the app
+  quit or on a copy of the file:
+  `sqlite3 netscope.db "SELECT id, vpn FROM incidents ORDER BY id DESC LIMIT 5;"`.
+  `peak_throughput_7d` is the highest throughput in the 7 days up to the incident's
+  end (`ts_ms` and `end_ms` are in milliseconds):
+  `sqlite3 netscope.db "SELECT MAX(value) FROM samples WHERE kind='throughput' AND ok=1 AND ts_ms BETWEEN <end_ms - 604800000> AND <end_ms>;"`.
+  Leave it null if that returns nothing. Roll-ups of older minutes
+  (`SELECT MAX(p95) FROM rollup_1m WHERE kind='throughput' ...`) count too; take the larger.
+  Run `cargo test -p netscope-core --test verdict_fixtures`.
+  Caveat: the replay uses only the recorded latency and Wi-Fi signal plus the VPN
+  and throughput values you give it. Recordings carry no VPN flag or throughput, and
+  no route trace, so a wrong or missing `vpn` or `peak_throughput_7d` replays a
+  different confidence than Diagnose showed, and a culprit that depended on a
+  trace may replay differently. One incident per recording: a fixture with
+  several incidents fails the hook.
 - [ ] PENDING - USER: check verdicts by hand for a week before M5's report ships
   (CEO review). Each time an incident closes, open it in Diagnose and note whether
   the culprit matches what you know happened.

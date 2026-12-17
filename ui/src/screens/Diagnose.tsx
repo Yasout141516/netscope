@@ -300,8 +300,9 @@ function LayerInspector({
         <dd>{meta.test}</dd>
         <dt>healthy</dt>
         <dd>{meta.healthy}</dd>
+        <dt>evidence</dt>
+        <dd>{l.evidence}</dd>
       </dl>
-      <p className={styles.detail}>{l.evidence}</p>
       <div>
         <Button variant="primary" disabled={busy} onClick={onRetest}>
           Re-test

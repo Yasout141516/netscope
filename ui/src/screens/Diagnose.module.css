@@ -218,9 +218,9 @@
 }
 .hop {
   display: grid;
-  grid-template-columns: 44px minmax(220px, 1fr) 80px 56px 90px;
+  grid-template-columns: 44px minmax(220px, 1fr) 80px 56px 160px;
   gap: 12px;
-  min-width: 520px;
+  min-width: 640px;
   white-space: nowrap;
 }
 .inspector {

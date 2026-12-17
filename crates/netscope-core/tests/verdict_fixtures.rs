@@ -106,15 +106,21 @@ fn tick_samples(ticks: &[netscope_core::monitor::Tick]) -> Vec<Sample> {
 
 /// Replays a record-mode fixture: the detector finds the incident window, then
 /// the same `evidence` + `verdict` path as production judges it as a past incident.
-fn replay_verdict(path: &Path) -> netscope_core::diagnose::Verdict {
+fn replay_verdict(
+    path: &Path,
+    vpn: bool,
+    peak_throughput_7d: Option<f64>,
+) -> netscope_core::diagnose::Verdict {
     let ticks = load_fixture(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut det = Detector::new(Thresholds::default());
     let mut start = None;
     let mut end = None;
+    let mut opened = 0;
     for t in &ticks {
         for ev in det.observe(t) {
             match ev {
                 DetectorEvent::IncidentOpened { start_ms, .. } => {
+                    opened += 1;
                     start.get_or_insert(start_ms);
                 }
                 DetectorEvent::IncidentClosed { end_ms, .. } => end = Some(end_ms),
@@ -122,6 +128,11 @@ fn replay_verdict(path: &Path) -> netscope_core::diagnose::Verdict {
             }
         }
     }
+    assert!(
+        opened <= 1,
+        "{}: one incident per recording (found {opened})",
+        path.display()
+    );
     let start = start.unwrap_or_else(|| panic!("{}: no incident in fixture", path.display()));
     let end = end.unwrap_or_else(|| ticks.last().map_or(start, |t| t.ts_ms));
     let all = tick_samples(&ticks);
@@ -137,8 +148,8 @@ fn replay_verdict(path: &Path) -> netscope_core::diagnose::Verdict {
         thresholds: Thresholds::default(),
         is_wifi,
         isp_hop_known: has(SampleKind::Isp),
-        vpn: false,
-        peak_throughput_7d: None,
+        vpn,
+        peak_throughput_7d,
         pc: PcFacts {
             connected: true,
             wifi_adapter_present: is_wifi,
@@ -149,12 +160,20 @@ fn replay_verdict(path: &Path) -> netscope_core::diagnose::Verdict {
 }
 
 /// Replays every `real-*.json` in `dir` against its `real-*.expect.json`
-/// (`{ "culprit": "...", "confidence": "..." }`). Returns the case count.
+/// (`{ "culprit": "...", "confidence": "...", "vpn": false, "peak_throughput_7d": null }`;
+/// only `culprit` is required). `vpn` and `peak_throughput_7d` are the incident's
+/// stored VPN flag and 7-day throughput peak, which the writer feeds into the
+/// same evidence. Returns the case count.
 fn check_recorded(dir: &Path) -> usize {
     let mut count = 0;
     for entry in std::fs::read_dir(dir).expect("fixture dir") {
         let path = entry.expect("entry").path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.starts_with("real-") && name.ends_with(".expect.json") {
+            let recording = dir.join(name.replace(".expect.json", ".json"));
+            assert!(recording.exists(), "{name}: expect file has no recording");
+            continue;
+        }
         if !name.starts_with("real-") || !name.ends_with(".json") || name.ends_with(".expect.json")
         {
             continue;
@@ -165,9 +184,13 @@ fn check_recorded(dir: &Path) -> usize {
                 .unwrap_or_else(|_| panic!("{name}: missing {}", expect_path.display())),
         )
         .unwrap_or_else(|e| panic!("{name}: expect file: {e}"));
-        let got = replay_verdict(&path);
-        let want = Culprit::parse(expect["culprit"].as_str().unwrap())
-            .unwrap_or_else(|| panic!("{name}: bad expected culprit"));
+        let vpn = expect["vpn"].as_bool().unwrap_or(false);
+        let got = replay_verdict(&path, vpn, expect["peak_throughput_7d"].as_f64());
+        let culprit = expect["culprit"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: expect file needs a string \"culprit\""));
+        let want =
+            Culprit::parse(culprit).unwrap_or_else(|| panic!("{name}: bad expected culprit"));
         assert_eq!(got.culprit, want, "{name}: culprit");
         if let Some(c) = expect["confidence"].as_str() {
             let want_conf = match c {
@@ -216,4 +239,83 @@ fn recorded_hook_fails_on_a_wrong_expectation() {
     )
     .unwrap();
     check_recorded(dir.path());
+}
+
+fn temp_case(expect: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handmade_router_outage.json");
+    std::fs::copy(&src, dir.path().join("real-sample.json")).unwrap();
+    std::fs::write(dir.path().join("real-sample.expect.json"), expect).unwrap();
+    dir
+}
+
+#[test]
+fn recorded_hook_applies_the_stored_vpn_flag() {
+    let high = temp_case(r#"{ "culprit": "router", "confidence": "High" }"#);
+    assert_eq!(check_recorded(high.path()), 1);
+    let low = temp_case(r#"{ "culprit": "router", "confidence": "Low", "vpn": true }"#);
+    assert_eq!(check_recorded(low.path()), 1);
+}
+
+#[test]
+#[should_panic(expected = "real-sample.json: confidence")]
+fn recorded_hook_vpn_is_not_ignored() {
+    let d = temp_case(r#"{ "culprit": "router", "confidence": "High", "vpn": true }"#);
+    check_recorded(d.path());
+}
+
+#[test]
+#[should_panic(expected = "needs a string \"culprit\"")]
+fn recorded_hook_needs_a_culprit_key() {
+    let d = temp_case(r#"{ "culpt": "router" }"#);
+    check_recorded(d.path());
+}
+
+#[test]
+#[should_panic(expected = "expect file has no recording")]
+fn recorded_hook_rejects_an_orphan_expect_file() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("real-x.expect.json"),
+        r#"{ "culprit": "dns" }"#,
+    )
+    .unwrap();
+    check_recorded(d.path());
+}
+
+#[test]
+#[should_panic(expected = "missing")]
+fn recorded_hook_rejects_a_recording_without_expect() {
+    let d = temp_case("{}");
+    std::fs::remove_file(d.path().join("real-sample.expect.json")).unwrap();
+    check_recorded(d.path());
+}
+
+#[test]
+#[should_panic(expected = "one incident per recording")]
+fn recorded_hook_rejects_two_incidents() {
+    let d = tempfile::tempdir().unwrap();
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handmade_router_outage.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(src).unwrap()).unwrap();
+    let ticks = v["ticks"].as_array().unwrap();
+    let span = ticks.last().unwrap()["ts_ms"].as_i64().unwrap() + 600_000;
+    let mut all = ticks.clone();
+    for t in ticks {
+        let mut t = t.clone();
+        t["ts_ms"] = (t["ts_ms"].as_i64().unwrap() + span).into();
+        all.push(t);
+    }
+    std::fs::write(
+        d.path().join("real-two.json"),
+        serde_json::json!({ "network_id": "x", "ticks": all }).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("real-two.expect.json"),
+        r#"{ "culprit": "router" }"#,
+    )
+    .unwrap();
+    check_recorded(d.path());
 }
