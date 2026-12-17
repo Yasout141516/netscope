@@ -37,13 +37,13 @@ fn blame(e: &LayerEvidence) -> Blame {
             ..found(culprit, Judgement::Bad)
         };
     }
-    for (layer, culprit) in [
-        (Layer::Wifi, Culprit::Wifi),
-        (Layer::Router, Culprit::Router),
-    ] {
-        if wrong(j(layer)) {
-            return found(culprit, j(layer));
-        }
+    // A weak signal only stops the walk when it shows: the Wi-Fi itself is
+    // failing, or the router behind it is not answering well either.
+    if weak_wifi_matters(e) {
+        return found(Culprit::Wifi, j(Layer::Wifi));
+    }
+    if wrong(j(Layer::Router)) {
+        return found(Culprit::Router, j(Layer::Router));
     }
     if wrong(j(Layer::Dns)) && j(Layer::Internet) == Judgement::Good {
         return found(Culprit::Dns, j(Layer::Dns));
@@ -63,6 +63,14 @@ fn blame(e: &LayerEvidence) -> Blame {
     found(Culprit::None, Judgement::Good)
 }
 
+fn weak_wifi_matters(e: &LayerEvidence) -> bool {
+    match e.facts(Layer::Wifi).judgement {
+        Judgement::Bad => true,
+        Judgement::Slow => e.facts(Layer::Router).judgement != Judgement::Good,
+        _ => false,
+    }
+}
+
 /// Layers that must be good, with enough samples, for a confident verdict.
 fn earlier_layers(culprit: Culprit, from_pc: bool) -> &'static [Layer] {
     if from_pc {
@@ -76,17 +84,53 @@ fn earlier_layers(culprit: Culprit, from_pc: bool) -> &'static [Layer] {
     }
 }
 
-/// Layers after the culprit whose slowness shows the problem carried on.
+/// Layers after the culprit that must agree with it. The provider hop is left
+/// out below the provider: a hop's own loss is usually ICMP deprioritisation.
 fn later_layers(culprit: Culprit) -> &'static [Layer] {
     match culprit {
         Culprit::Wifi => &[Layer::Router, Layer::Dns, Layer::Internet],
         Culprit::Router => &[Layer::Dns, Layer::Internet],
-        Culprit::Dns => &[Layer::Internet],
+        Culprit::Dns | Culprit::Provider => &[Layer::Internet],
         _ => &[],
     }
 }
 
+/// The layer whose loss the culprit is judged on, if it has one.
+fn culprit_layer(culprit: Culprit) -> Option<Layer> {
+    match culprit {
+        Culprit::Wifi => Some(Layer::Wifi),
+        Culprit::Router => Some(Layer::Router),
+        Culprit::Dns => Some(Layer::Dns),
+        Culprit::Provider => Some(Layer::Isp),
+        _ => None,
+    }
+}
+
 const MIN_SAMPLES: u32 = 6;
+/// A later layer losing this many points more than the culprit is not
+/// explained by it.
+const LOSS_MARGIN_PCT: f64 = 20.0;
+
+/// Whether the layers after the culprit agree with it. A Slow culprit carries
+/// on only into Slow layers (a later Bad layer is a bigger problem it cannot
+/// explain); unmeasured layers are ignored. For any culprit, a later layer
+/// losing far more than it does is not explained by it.
+fn carried(e: &LayerEvidence, b: &Blame) -> bool {
+    let measured: Vec<&super::LayerFacts> = later_layers(b.culprit)
+        .iter()
+        .map(|&l| e.facts(l))
+        .filter(|f| !matches!(f.judgement, Judgement::NoData | Judgement::NotUsed))
+        .collect();
+    let slow_carries =
+        b.judgement == Judgement::Bad || measured.iter().all(|f| f.judgement == Judgement::Slow);
+    let own_loss = culprit_layer(b.culprit)
+        .and_then(|l| e.facts(l).loss_pct)
+        .unwrap_or(0.0);
+    let explained = measured
+        .iter()
+        .all(|f| f.loss_pct.unwrap_or(0.0) - own_loss <= LOSS_MARGIN_PCT);
+    slow_carries && explained
+}
 
 pub fn verdict(e: &LayerEvidence, mode: Mode) -> Verdict {
     let b = blame(e);
@@ -97,24 +141,23 @@ pub fn verdict(e: &LayerEvidence, mode: Mode) -> Verdict {
         && e.facts(Layer::Internet).judgement == Judgement::Good;
 
     let mut too_few = b.isp_unconfirmed;
-    let mut low = false;
+    // A VPN or heavy own traffic colours every reading, whatever the culprit.
+    let mut low = e.vpn || e.heavy_own_traffic;
     if culprit != Culprit::None {
         for &l in earlier_layers(culprit, b.from_pc) {
             let f = e.facts(l);
             let ok = match f.judgement {
                 Judgement::NotUsed => true,
                 Judgement::Good => l == Layer::Pc || f.n >= MIN_SAMPLES,
+                // The walk passed a weak signal because the router was good.
+                Judgement::Slow => l == Layer::Wifi && !weak_wifi_matters(e),
                 _ => false,
             };
             if !ok {
                 too_few = true;
             }
         }
-        let carried = b.judgement == Judgement::Bad
-            || later_layers(culprit)
-                .iter()
-                .all(|&l| e.facts(l).judgement != Judgement::Good);
-        low = too_few || !carried || e.vpn || e.heavy_own_traffic;
+        low |= too_few || !carried(e, &b);
     }
 
     // No culprit is only an all-clear when every layer was actually good.
@@ -135,9 +178,16 @@ pub fn verdict(e: &LayerEvidence, mode: Mode) -> Verdict {
 
     let dns_slow_only = culprit == Culprit::Dns && b.judgement == Judgement::Slow;
     let (headline, detail) = if low {
+        let all_answered = culprit == Culprit::None && first_wrong.is_none() && !too_few;
         (
             copy::NOT_SURE.to_string(),
-            copy::low_detail(first_wrong, e.vpn, e.heavy_own_traffic, too_few),
+            copy::low_detail(
+                first_wrong,
+                e.vpn,
+                e.heavy_own_traffic,
+                too_few,
+                all_answered,
+            ),
         )
     } else {
         (
@@ -425,6 +475,115 @@ mod tests {
         assert!(v.detail.starts_with(
             "The first layer that looked wrong was your provider, but the evidence is mixed."
         ));
+    }
+
+    fn with_loss(mut e: LayerEvidence, l: Layer, loss: f64) -> LayerEvidence {
+        e.layers[layer_index(l)].loss_pct = Some(loss);
+        e
+    }
+
+    #[test]
+    fn slow_router_does_not_explain_heavy_loss_beyond_it() {
+        // I4: p95 35 ms with 0% loss cannot account for 60% loss past it.
+        let e = ev(&[
+            (Layer::Router, Slow),
+            (Layer::Isp, Bad),
+            (Layer::Internet, Bad),
+            (Layer::Dns, Bad),
+        ]);
+        let e = with_loss(e, Layer::Router, 0.0);
+        let e = with_loss(e, Layer::Isp, 60.0);
+        let e = with_loss(e, Layer::Internet, 60.0);
+        let v = verdict(&e, Mode::Now);
+        assert_eq!(v.culprit, Culprit::Router);
+        assert_eq!(v.confidence, Confidence::Low, "{v:?}");
+    }
+
+    #[test]
+    fn a_short_router_blip_in_a_long_provider_outage_is_low() {
+        // I4: a 3-timeout run (0.4% loss) makes the router Bad over a long
+        // window, but the internet's 60% loss is not explained by it.
+        let e = ev(&[
+            (Layer::Router, Bad),
+            (Layer::Isp, Bad),
+            (Layer::Internet, Bad),
+            (Layer::Dns, Bad),
+        ]);
+        let e = with_loss(e, Layer::Router, 0.4);
+        let e = with_loss(e, Layer::Isp, 60.0);
+        let e = with_loss(e, Layer::Dns, 60.0);
+        let e = with_loss(e, Layer::Internet, 60.0);
+        let v = verdict(&e, Mode::Past);
+        assert_eq!(v.culprit, Culprit::Router);
+        assert_eq!(v.confidence, Confidence::Low, "{v:?}");
+    }
+
+    #[test]
+    fn a_bad_culprit_with_matching_loss_downstream_stays_high() {
+        let e = ev(&[
+            (Layer::Router, Bad),
+            (Layer::Dns, Bad),
+            (Layer::Internet, Bad),
+        ]);
+        let e = with_loss(e, Layer::Router, 100.0);
+        let e = with_loss(e, Layer::Dns, 100.0);
+        let e = with_loss(e, Layer::Internet, 100.0);
+        assert_eq!(verdict(&e, Mode::Now).confidence, Confidence::High);
+    }
+
+    #[test]
+    fn slow_culprit_with_no_data_downstream_ignores_the_gaps() {
+        let v = now(&[
+            (Layer::Wifi, Slow),
+            (Layer::Router, Slow),
+            (Layer::Dns, NoData),
+            (Layer::Internet, Slow),
+        ]);
+        assert_eq!(v.culprit, Culprit::Wifi);
+        assert_eq!(v.confidence, Confidence::High, "{v:?}");
+    }
+
+    #[test]
+    fn vpn_lowers_an_all_clear() {
+        // I5: through a full-tunnel VPN the router and provider readings went
+        // through the tunnel, so "every layer passed" is not certain.
+        let mut e = ev(&[]);
+        e.vpn = true;
+        let v = verdict(&e, Mode::Now);
+        assert_eq!(v.culprit, Culprit::None);
+        assert_eq!(v.confidence, Confidence::Low);
+        assert_eq!(
+            v.detail,
+            "Every layer answered, but a VPN was on, so router and provider readings went through it."
+        );
+    }
+
+    #[test]
+    fn heavy_traffic_lowers_an_all_clear() {
+        let mut e = ev(&[]);
+        e.heavy_own_traffic = true;
+        let v = verdict(&e, Mode::Now);
+        assert_eq!(v.culprit, Culprit::None);
+        assert_eq!(v.confidence, Confidence::Low);
+        assert_eq!(
+            v.detail,
+            "Every layer answered, but your own uploads or downloads were heavy at the time."
+        );
+    }
+
+    #[test]
+    fn weak_wifi_with_a_good_router_does_not_stop_the_walk() {
+        // Minor 9: the router answers fine through the weak signal, so the
+        // internet being down is named, not the Wi-Fi.
+        let v = now(&[
+            (Layer::Wifi, Slow),
+            (Layer::Isp, Good),
+            (Layer::Internet, Bad),
+        ]);
+        assert_eq!(v.culprit, Culprit::BeyondProvider, "{v:?}");
+        // Weak Wi-Fi with the router also failing still stops it.
+        let v = now(&[(Layer::Wifi, Slow), (Layer::Router, Bad)]);
+        assert_eq!(v.culprit, Culprit::Wifi);
     }
 
     #[test]

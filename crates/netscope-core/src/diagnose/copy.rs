@@ -8,6 +8,12 @@ pub const HOP_NORMAL: &str =
 pub const HEAVY_TRAFFIC: &str = "Your own uploads or downloads were heavy at the time.";
 pub const VPN_NOTE: &str = "A VPN was on, so router and provider readings went through it.";
 pub const TOO_FEW: &str = "There were too few readings to be sure.";
+pub const VPN_ALL_ANSWERED: &str =
+    "Every layer answered, but a VPN was on, so router and provider readings went through it.";
+pub const HEAVY_ALL_ANSWERED: &str =
+    "Every layer answered, but your own uploads or downloads were heavy at the time.";
+pub const ISP_NOT_FOUND: &str =
+    "Your provider's first hop doesn't answer traces, so it is judged together with the internet.";
 pub const NOT_SURE: &str = "Not sure yet — here's what we saw.";
 
 pub fn badge(culprit: Culprit, low: bool) -> &'static str {
@@ -89,6 +95,7 @@ fn loss(f: &LayerFacts) -> String {
 pub fn measured(e: &LayerEvidence, f: &LayerFacts) -> String {
     match f.judgement {
         Judgement::NotUsed if f.layer == Layer::Wifi => "Not used (wired)".to_string(),
+        Judgement::NotUsed if f.layer == Layer::Isp => "Not found".to_string(),
         Judgement::NotUsed => "Not used".to_string(),
         Judgement::NoData => "No data".to_string(),
         _ => match f.layer {
@@ -125,6 +132,7 @@ pub fn layer_evidence(e: &LayerEvidence, f: &LayerFacts, hop_normal: bool) -> St
         Judgement::NotUsed if f.layer == Layer::Wifi => {
             "This PC is on a wired connection, so Wi-Fi was skipped.".to_string()
         }
+        Judgement::NotUsed if f.layer == Layer::Isp => ISP_NOT_FOUND.to_string(),
         Judgement::NotUsed => "This layer was not used.".to_string(),
         Judgement::NoData => format!(
             "Only {} reading{} in this period, too few to judge.",
@@ -155,11 +163,8 @@ pub fn layer_evidence(e: &LayerEvidence, f: &LayerFacts, hop_normal: bool) -> St
                         format!("This PC's network connection is up{gw}.")
                     }
                 }
-                Layer::Wifi => format!(
-                    "Wi-Fi signal {verb}: median {} with {}.",
-                    measured(e, f),
-                    loss(f)
-                ),
+                // Signal strength has no loss figure.
+                Layer::Wifi => format!("Wi-Fi signal {verb}: median {}.", measured(e, f)),
                 Layer::Router => format!(
                     "Your router {verb}: 95th-percentile reply {} with {}.",
                     ms(f),
@@ -198,9 +203,8 @@ pub fn confident_detail(e: &LayerEvidence, culprit: Culprit) -> String {
         Culprit::Wifi => {
             let w = e.facts(Layer::Wifi);
             format!(
-                "Your Wi-Fi signal was the first layer to go wrong: median {} with {}. Everything after it was affected.",
-                measured(e, w),
-                loss(w)
+                "Your Wi-Fi signal was the first layer to go wrong: median {}. Everything after it was affected.",
+                measured(e, w)
             )
         }
         Culprit::Router => format!(
@@ -264,7 +268,26 @@ pub fn layer_name(layer: Layer) -> &'static str {
 }
 
 /// `first_wrong` is the name of the first layer that looked wrong, if any.
-pub fn low_detail(first_wrong: Option<&str>, vpn: bool, heavy: bool, too_few: bool) -> String {
+/// `all_answered`: no culprit, nothing wrong and enough readings, so only a VPN
+/// or heavy own traffic made the all-clear uncertain.
+pub fn low_detail(
+    first_wrong: Option<&str>,
+    vpn: bool,
+    heavy: bool,
+    too_few: bool,
+    all_answered: bool,
+) -> String {
+    if all_answered && vpn {
+        let mut s = VPN_ALL_ANSWERED.to_string();
+        if heavy {
+            s.push(' ');
+            s.push_str(HEAVY_TRAFFIC);
+        }
+        return s;
+    }
+    if all_answered && heavy {
+        return HEAVY_ALL_ANSWERED.to_string();
+    }
     let mut parts: Vec<String> = Vec::new();
     if let Some(name) = first_wrong {
         parts.push(format!(

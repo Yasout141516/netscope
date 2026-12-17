@@ -224,7 +224,21 @@ pub fn evidence(input: &EvidenceInput) -> LayerEvidence {
             rtt(Layer::Router, SampleKind::Router, t.router_ms),
         ),
         (Layer::Dns, rtt(Layer::Dns, SampleKind::Dns, t.dns_ms)),
-        (Layer::Isp, rtt(Layer::Isp, SampleKind::Isp, t.isp_ms)),
+        // No provider hop answers traces: spec §7 merges the ISP into the
+        // internet, so the layer is not used rather than unmeasured.
+        (
+            Layer::Isp,
+            if input.isp_hop_known {
+                rtt(Layer::Isp, SampleKind::Isp, t.isp_ms)
+            } else {
+                facts(
+                    Layer::Isp,
+                    Judgement::NotUsed,
+                    &stats(SampleKind::Isp, None),
+                    None,
+                )
+            },
+        ),
         (
             Layer::Internet,
             rtt(Layer::Internet, SampleKind::Internet, t.internet_ms),
@@ -456,6 +470,44 @@ mod tests {
         assert_eq!(ev.facts(Layer::Pc).judgement, Judgement::Bad);
         assert_eq!(ev.facts(Layer::Wifi).judgement, Judgement::NotUsed);
         assert_eq!(ev.facts(Layer::Router).judgement, Judgement::NoData);
+    }
+
+    #[test]
+    fn an_undiscoverable_provider_hop_merges_into_the_internet() {
+        // I2: no provider hop answers traces; every other layer is healthy.
+        let mut smp = healthy(SampleKind::Router, 4.0);
+        smp.extend(healthy(SampleKind::Dns, 12.0));
+        smp.extend(healthy(SampleKind::Internet, 19.0));
+        let mut inp = input(&smp, &[]);
+        inp.isp_hop_known = false;
+        let ev = evidence(&inp);
+        assert_eq!(ev.facts(Layer::Isp).judgement, Judgement::NotUsed);
+        let v = verdict(&ev, Mode::Now);
+        assert_eq!(v.culprit, Culprit::None, "{v:?}");
+        assert_eq!(v.confidence, Confidence::High, "{v:?}");
+        let isp = &v.layers[crate::diagnose::layer_index(Layer::Isp)];
+        assert_eq!(isp.measured, "Not found");
+        assert_eq!(
+            isp.evidence,
+            "Your provider's first hop doesn't answer traces, so it is judged together with the internet."
+        );
+        // The blame walk still merges a failing internet into "beyond your router".
+        let mut smp = healthy(SampleKind::Router, 4.0);
+        smp.extend(series(SampleKind::Internet, &[None; 60]));
+        let mut inp = input(&smp, &[]);
+        inp.isp_hop_known = false;
+        let v = verdict(&evidence(&inp), Mode::Now);
+        assert_eq!(v.culprit, Culprit::BeyondRouter);
+    }
+
+    #[test]
+    fn wifi_sentences_do_not_mention_loss() {
+        let smp = series(SampleKind::WifiRssi, &[Some(-60.0); 8]);
+        let mut inp = input(&smp, &[]);
+        inp.is_wifi = true;
+        let v = verdict(&evidence(&inp), Mode::Now);
+        let wifi = &v.layers[crate::diagnose::layer_index(Layer::Wifi)];
+        assert_eq!(wifi.evidence, "Wi-Fi signal looked fine: median -60 dBm.");
     }
 
     #[test]
