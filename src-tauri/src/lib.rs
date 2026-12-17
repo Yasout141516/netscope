@@ -3,7 +3,10 @@ pub mod devices;
 pub mod events;
 pub mod logging;
 pub mod monitor;
+pub mod single_flight;
 pub mod state;
+#[cfg(test)]
+mod test_support;
 pub mod tray;
 
 use std::sync::Arc;

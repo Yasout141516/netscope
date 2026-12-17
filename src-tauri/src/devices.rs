@@ -28,12 +28,13 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::Notify;
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
-use crate::commands::{require_network, HOME_NEEDS_ROUTER_ID};
+use crate::commands::{require_network, write_through, HOME_NEEDS_ROUTER_ID, NO_NETWORK_YET};
 use crate::events::{emit, toast, NetworkChanged};
-use crate::state::AppState;
+use crate::single_flight::{Admit, SingleFlight};
+use crate::state::{lock, AppState};
 
 pub const SCANNING_OFF: &str = "Scanning is off on networks you don't own.";
 const COULDNT_SCAN: &str = "Couldn't scan. Try again.";
@@ -100,10 +101,6 @@ pub fn real_deps() -> DepsFactory {
     })
 }
 
-/// What a finished scan hands to everyone waiting on it. `None` is a finished
-/// identify, which has no report.
-type Outcome = Result<Option<ScanReport>, String>;
-
 /// Who is asking for the gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Who {
@@ -115,17 +112,22 @@ enum Who {
     Auto,
 }
 
-/// A scan in flight, as in M2's `DiagnosisSlot`: late callers subscribe to it.
-struct Running {
-    who: Who,
-    network_id: String,
-    tx: broadcast::Sender<Outcome>,
+impl Who {
+    /// What this caller, for `network_id`, does about the run in flight.
+    fn admit(self, network_id: &str, (who, id): &(Who, String)) -> Admit {
+        match self {
+            Who::Auto => Admit::Skip,
+            Who::Manual if *who == Who::Manual && id == network_id => Admit::Join,
+            _ => Admit::Wait,
+        }
+    }
 }
 
 pub struct DeviceService {
     deps: Mutex<DepsFactory>,
     events: Mutex<Arc<dyn DeviceEvents>>,
-    slot: Arc<Mutex<Option<Running>>>,
+    /// The scan or identify in flight, keyed by who started it and its network.
+    gate: SingleFlight<(Who, String)>,
     wake: Notify,
     /// Networks that had a Join or Manual scan this session.
     pub full_done: Arc<Mutex<HashSet<String>>>,
@@ -134,12 +136,27 @@ pub struct DeviceService {
 /// Everything one scan needs once it runs on its own task.
 struct Job {
     reads: ReadPool,
-    writer: Arc<StoreWriter>,
-    current: Arc<Mutex<Option<String>>>,
-    status: Arc<Mutex<Option<NetworkChanged>>>,
-    events: Arc<dyn DeviceEvents>,
     deps: DepsFactory,
-    network_id: String,
+    sink: AppSink,
+}
+
+impl Job {
+    /// Runs `work` on a blocking thread with fresh scan dependencies and the
+    /// sink, stamped with the time it starts.
+    async fn run_blocking<R: Send + 'static>(
+        self,
+        work: impl FnOnce(&ScanDeps, &AppSink) -> R + Send + 'static,
+    ) -> Result<R, String> {
+        let Job { deps, mut sink, .. } = self;
+        sink.now_ms = system_clock()();
+        let deps = deps();
+        tokio::task::spawn_blocking(move || work(&deps, &sink))
+            .await
+            .map_err(|e| {
+                tracing::warn!(error = %e, "device scan task failed");
+                COULDNT_SCAN.to_string()
+            })
+    }
 }
 
 impl DeviceService {
@@ -147,7 +164,7 @@ impl DeviceService {
         Self {
             deps: Mutex::new(deps),
             events: Mutex::new(Arc::new(NoEvents)),
-            slot: Arc::default(),
+            gate: SingleFlight::new(COULDNT_SCAN, "device scan task failed"),
             wake: Notify::new(),
             full_done: Arc::default(),
         }
@@ -155,11 +172,11 @@ impl DeviceService {
 
     /// Replaces the scanning dependencies (tests).
     pub fn set_deps(&self, deps: DepsFactory) {
-        *self.deps.lock().unwrap_or_else(|e| e.into_inner()) = deps;
+        *lock(&self.deps) = deps;
     }
 
     pub fn set_events(&self, events: Arc<dyn DeviceEvents>) {
-        *self.events.lock().unwrap_or_else(|e| e.into_inner()) = events;
+        *lock(&self.events) = events;
     }
 
     /// Asks the background loop for a Join scan (network change, or the user
@@ -171,72 +188,45 @@ impl DeviceService {
     fn job(&self, state: &AppState, network_id: &str) -> Job {
         Job {
             reads: state.reads.clone(),
-            writer: Arc::clone(&state.writer),
-            current: Arc::clone(&state.current_network),
-            status: state.network_status_cell(),
-            events: Arc::clone(&self.events.lock().unwrap_or_else(|e| e.into_inner())),
-            deps: Arc::clone(&self.deps.lock().unwrap_or_else(|e| e.into_inner())),
-            network_id: network_id.to_string(),
+            deps: Arc::clone(&lock(&self.deps)),
+            sink: AppSink {
+                network_id: network_id.to_string(),
+                current: Arc::clone(&state.current_network),
+                status: state.network_status_cell(),
+                writer: Arc::clone(&state.writer),
+                events: Arc::clone(&lock(&self.events)),
+                // Stamped when the job runs.
+                now_ms: 0,
+            },
         }
     }
 
-    /// Runs `start()` as the one scan in flight, or applies the gate rules:
-    /// `Auto` is skipped (`None`) while anything runs; `Manual` joins a running
-    /// Manual scan of the same network; everything else waits its turn. The
-    /// scan runs on its own task, so it finishes (and clears the slot) even if
-    /// the caller goes away, and a panic in it becomes an error for every
-    /// waiter instead of a hang.
-    async fn through_gate<F>(
+    /// Runs `start()` as the one scan or identify in flight, or applies the
+    /// gate rules (see `Who`); `None` when skipped. The gate is checked again
+    /// as the run starts: it may have waited for another, and the network may
+    /// have changed or stopped being Home in the meantime.
+    async fn through_gate<T, F>(
         &self,
+        state: &AppState,
         who: Who,
         network_id: &str,
-        start: impl FnOnce() -> F,
-    ) -> Option<Outcome>
+        start: impl FnOnce() -> F + Send + 'static,
+    ) -> Option<Result<T, String>>
     where
-        F: Future<Output = Outcome> + Send + 'static,
+        T: Clone + Send + Sync + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
     {
-        let mut start = Some(start);
-        loop {
-            let (mut rx, joined) = {
-                let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-                match guard.as_ref() {
-                    Some(_) if who == Who::Auto => return None,
-                    Some(r) => (
-                        r.tx.subscribe(),
-                        who == Who::Manual && r.who == Who::Manual && r.network_id == network_id,
-                    ),
-                    None => {
-                        let Some(start) = start.take() else {
-                            return Some(Err(COULDNT_SCAN.to_string()));
-                        };
-                        let (tx, rx) = broadcast::channel(1);
-                        *guard = Some(Running {
-                            who,
-                            network_id: network_id.to_string(),
-                            tx: tx.clone(),
-                        });
-                        let job = tokio::spawn(start());
-                        let slot = Arc::clone(&self.slot);
-                        tokio::spawn(async move {
-                            let outcome = job.await.unwrap_or_else(|e| {
-                                tracing::warn!(error = %e, "device scan task failed");
-                                Err(COULDNT_SCAN.to_string())
-                            });
-                            // Clear before sending: a caller arriving after
-                            // this starts afresh.
-                            slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-                            let _ = tx.send(outcome);
-                        });
-                        (rx, true)
-                    }
+        let key = (who, network_id.to_string());
+        let admit = |running: &(Who, String)| who.admit(network_id, running);
+        self.gate
+            .run(key, admit, || {
+                let gated = regate(state, network_id);
+                async move {
+                    gated?;
+                    start().await
                 }
-            };
-            let result = rx.recv().await;
-            if joined {
-                return Some(result.unwrap_or_else(|_| Err(COULDNT_SCAN.to_string())));
-            }
-            // Something else was running; it is over, so try again.
-        }
+            })
+            .await
     }
 
     /// A sweep of the current network. `None` when it was skipped.
@@ -250,25 +240,15 @@ impl DeviceService {
     ) -> Option<Result<ScanReport, String>> {
         let job = self.job(state, network_id);
         let full_done = Arc::clone(&self.full_done);
-        let outcome = self
-            .through_gate(who, network_id, move || {
-                // Checked again now it starts: it may have waited for another scan.
-                let gated = regate(state, &job.network_id);
-                async move {
-                    gated?;
-                    let id = job.network_id.clone();
-                    let report = scan_job(job, kind, scope).await?;
-                    if kind != ScanKind::Light {
-                        full_done
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(id);
-                    }
-                    Ok(Some(report))
-                }
-            })
-            .await?;
-        Some(outcome.and_then(|r| r.ok_or_else(|| COULDNT_SCAN.to_string())))
+        self.through_gate(state, who, network_id, move || async move {
+            let id = job.sink.network_id.clone();
+            let report = scan_job(job, kind, scope).await?;
+            if kind != ScanKind::Light {
+                lock(&full_done).insert(id);
+            }
+            Ok(report)
+        })
+        .await
     }
 
     /// A background scan (Join or Light), if the gate passes and nothing runs.
@@ -284,13 +264,7 @@ impl DeviceService {
                 return None;
             }
         };
-        if kind == ScanKind::Join
-            && self
-                .full_done
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&id)
-        {
+        if kind == ScanKind::Join && lock(&self.full_done).contains(&id) {
             return None;
         }
         let r = self
@@ -303,16 +277,14 @@ impl DeviceService {
     }
 }
 
-/// Why the current network may not be scanned, in the order the UI explains it.
-/// On success, the network's id.
-fn gate(state: &AppState) -> Result<String, String> {
-    gate_on(require_network(state)?, state.network_status())
-}
-
-/// The gate for network `id`, given the monitor's last status payload.
-fn gate_on(id: String, status: Option<NetworkChanged>) -> Result<String, String> {
-    let status = status.filter(|n| n.network_id.as_deref() == Some(id.as_str()));
-    let Some(status) = status else {
+/// Why the network the monitor reports may not be scanned, in the order the
+/// UI explains it, given its last status. On success, the network's id.
+fn gate_on<'a>(
+    current: Option<&'a str>,
+    status: Option<&NetworkChanged>,
+) -> Result<&'a str, String> {
+    let id = current.ok_or_else(|| NO_NETWORK_YET.to_string())?;
+    let Some(status) = status.filter(|n| n.network_id.as_deref() == Some(id)) else {
         return Err(SCANNING_OFF.to_string());
     };
     if status.identity_fallback {
@@ -327,14 +299,40 @@ fn gate_on(id: String, status: Option<NetworkChanged>) -> Result<String, String>
     Ok(id)
 }
 
-/// The gate again, when a scan that may have waited for another one starts:
-/// the network may have changed, or stopped being Home, in the meantime.
-fn regate(state: &AppState, network_id: &str) -> Result<(), String> {
-    match gate(state) {
-        Ok(id) if id == network_id => Ok(()),
-        Ok(_) => Err(ScanError::NetworkChanged.to_string()),
-        Err(reason) => Err(reason),
+/// Runs `check` on the gate while holding the monitor's current network and
+/// status, so nothing is copied.
+fn under_gate<R>(
+    current: &Mutex<Option<String>>,
+    status: &Mutex<Option<NetworkChanged>>,
+    check: impl FnOnce(Result<&str, String>) -> R,
+) -> R {
+    let current = lock(current);
+    let status = lock(status);
+    check(gate_on(current.as_deref(), status.as_ref()))
+}
+
+/// The gate for a run on `network_id`: `NetworkChanged` once the monitor
+/// reports another network.
+fn gate_matches(gate: Result<&str, String>, network_id: &str) -> Result<(), String> {
+    if gate? == network_id {
+        Ok(())
+    } else {
+        Err(ScanError::NetworkChanged.to_string())
     }
+}
+
+/// The gate for the current network; on success, its id.
+fn gate(state: &AppState) -> Result<String, String> {
+    under_gate(&state.current_network, &state.network_status_cell(), |g| {
+        g.map(str::to_string)
+    })
+}
+
+/// The gate again, when a run that may have waited for another one starts.
+fn regate(state: &AppState, network_id: &str) -> Result<(), String> {
+    under_gate(&state.current_network, &state.network_status_cell(), |g| {
+        gate_matches(g, network_id)
+    })
 }
 
 /// Stores a scan's results and tells the UI.
@@ -348,7 +346,10 @@ struct AppSink {
 }
 
 impl AppSink {
-    fn changed(&self, new_macs: Vec<String>) {
+    /// Writes `job` through, then tells the UI the devices changed.
+    fn write(&self, job: DeviceJob, new_macs: Vec<String>) {
+        self.writer.device_job(job);
+        self.writer.flush();
         self.events.changed(DevicesChanged {
             network_id: self.network_id.clone(),
             new_macs,
@@ -360,19 +361,9 @@ impl ScanSink for AppSink {
     /// The whole gate, not just the network id: the user may have marked the
     /// network Not mine, or a VPN may have come up, since the scan began.
     fn still_current(&self) -> bool {
-        let current = self
-            .current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let status = self
-            .status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        current
-            .and_then(|id| gate_on(id, status).ok())
-            .is_some_and(|id| id == self.network_id)
+        under_gate(&self.current, &self.status, |g| {
+            gate_matches(g, &self.network_id).is_ok()
+        })
     }
 
     fn progress(&self, p: ScanProgress) {
@@ -381,12 +372,11 @@ impl ScanSink for AppSink {
 
     fn apply_sweep(&self, plan: &SweepPlan) {
         let new_macs = plan.new_macs().into_iter().map(format_mac).collect();
-        self.writer.device_job(DeviceJob::ApplySweep {
+        let job = DeviceJob::ApplySweep {
             network_id: self.network_id.clone(),
             plan: plan.clone(),
-        });
-        self.writer.flush();
-        self.changed(new_macs);
+        };
+        self.write(job, new_macs);
     }
 
     fn apply_facts(
@@ -395,15 +385,14 @@ impl ScanSink for AppSink {
         rotations: Vec<Rotation>,
         events: Vec<DeviceEvent>,
     ) {
-        self.writer.device_job(DeviceJob::ApplyFacts {
+        let job = DeviceJob::ApplyFacts {
             network_id: self.network_id.clone(),
             now_ms: self.now_ms,
             facts,
             rotations,
             events,
-        });
-        self.writer.flush();
-        self.changed(Vec::new());
+        };
+        self.write(job, Vec::new());
     }
 }
 
@@ -412,41 +401,28 @@ fn read_failed(e: StoreError) -> String {
     COULDNT_READ_DEVICES.to_string()
 }
 
-fn blocking_failed(e: tokio::task::JoinError) -> String {
-    tracing::warn!(error = %e, "device scan task failed");
-    COULDNT_SCAN.to_string()
-}
-
-fn sink_for(job: &Job, now_ms: i64) -> AppSink {
-    AppSink {
-        network_id: job.network_id.clone(),
-        current: Arc::clone(&job.current),
-        status: Arc::clone(&job.status),
-        writer: Arc::clone(&job.writer),
-        events: Arc::clone(&job.events),
-        now_ms,
-    }
+/// A MAC from the UI; one that does not parse is not on this network.
+fn parse_device(mac: &str) -> Result<[u8; 6], String> {
+    parse_mac(mac).ok_or_else(|| DEVICE_GONE.to_string())
 }
 
 async fn scan_job(job: Job, kind: ScanKind, scope: SweepScope) -> Result<ScanReport, String> {
     let known = job
         .reads
-        .known_devices(&job.network_id)
+        .known_devices(&job.sink.network_id)
         .await
         .map_err(read_failed)?;
-    let now_ms = system_clock()();
-    let sink = sink_for(&job, now_ms);
-    let deps = (job.deps)();
-    let req = ScanRequest {
-        kind,
-        scope,
-        now_ms,
-    };
-    let result = tokio::task::spawn_blocking(move || {
-        run_scan(&deps, &ScanConfig::default(), &req, &known, &sink)
-    })
-    .await
-    .map_err(blocking_failed)?;
+    let events = Arc::clone(&job.sink.events);
+    let result = job
+        .run_blocking(move |deps, sink| {
+            let req = ScanRequest {
+                kind,
+                scope,
+                now_ms: sink.now_ms,
+            };
+            run_scan(deps, &ScanConfig::default(), &req, &known, sink)
+        })
+        .await?;
     match result {
         Ok(report) => {
             tracing::info!(
@@ -457,7 +433,7 @@ async fn scan_job(job: Job, kind: ScanKind, scope: SweepScope) -> Result<ScanRep
                 "device scan finished"
             );
             if !report.new_devices.is_empty() {
-                job.events.toast(&new_device_toast(&report.new_devices));
+                events.toast(&new_device_toast(&report.new_devices));
             }
             Ok(report)
         }
@@ -468,28 +444,20 @@ async fn scan_job(job: Job, kind: ScanKind, scope: SweepScope) -> Result<ScanRep
     }
 }
 
-async fn identify_job(job: Job, mac: [u8; 6]) -> Outcome {
-    let known = job
+async fn identify_job(job: Job, mac: [u8; 6]) -> Result<(), String> {
+    let target = job
         .reads
-        .known_devices(&job.network_id)
+        .known_device(&job.sink.network_id, mac)
         .await
-        .map_err(read_failed)?;
-    let target = known
-        .into_iter()
-        .find(|d| d.mac == mac)
+        .map_err(read_failed)?
         .ok_or_else(|| DEVICE_GONE.to_string())?;
-    let sink = sink_for(&job, system_clock()());
-    let deps = (job.deps)();
-    tokio::task::spawn_blocking(move || {
-        run_identify(&deps, &ScanConfig::default(), &target, &sink)
-    })
-    .await
-    .map_err(blocking_failed)?
-    .map_err(|e| {
-        tracing::warn!(error = %e, "device identify failed");
-        e.to_string()
-    })?;
-    Ok(None)
+    job.run_blocking(move |deps, sink| run_identify(deps, &ScanConfig::default(), &target, sink))
+        .await?
+        .map(drop)
+        .map_err(|e| {
+            tracing::warn!(error = %e, "device identify failed");
+            e.to_string()
+        })
 }
 
 /// The toast text for devices that joined the network.
@@ -559,18 +527,11 @@ pub async fn scan_devices_impl(state: &AppState, scope: SweepScope) -> Result<Sc
 
 pub async fn identify_device_impl(state: &AppState, mac: &str) -> Result<DeviceRow, String> {
     let id = gate(state)?;
-    let parsed = parse_mac(mac).ok_or_else(|| DEVICE_GONE.to_string())?;
+    let parsed = parse_device(mac)?;
     let job = state.devices.job(state, &id);
     state
         .devices
-        .through_gate(Who::Identify, &id, move || {
-            // Checked again now it starts: it may have waited for a scan.
-            let gated = regate(state, &job.network_id);
-            async move {
-                gated?;
-                identify_job(job, parsed).await
-            }
-        })
+        .through_gate(state, Who::Identify, &id, move || identify_job(job, parsed))
         .await
         .unwrap_or_else(|| Err(COULDNT_SCAN.to_string()))?;
     state
@@ -583,26 +544,13 @@ pub async fn identify_device_impl(state: &AppState, mac: &str) -> Result<DeviceR
         })
 }
 
-/// Queues a device write, then waits until the writer has applied it.
-async fn write_device(state: &AppState, job: DeviceJob) {
-    let writer = Arc::clone(&state.writer);
-    if let Err(e) = tokio::task::spawn_blocking(move || {
-        writer.device_job(job);
-        writer.flush();
-    })
-    .await
-    {
-        tracing::warn!(error = %e, "store flush task failed");
-    }
-}
-
 pub async fn rename_device_impl(
     state: &AppState,
     mac: &str,
     name: Option<String>,
 ) -> Result<(), String> {
     let id = require_network(state)?;
-    let mac = parse_mac(mac).ok_or_else(|| DEVICE_GONE.to_string())?;
+    let mac = parse_device(mac)?;
     let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
     if name
         .as_ref()
@@ -610,29 +558,27 @@ pub async fn rename_device_impl(
     {
         return Err(NAME_TOO_LONG.to_string());
     }
-    write_device(
-        state,
-        DeviceJob::Rename {
+    write_through(state, |s| {
+        s.writer.device_job(DeviceJob::Rename {
             network_id: id,
             mac,
             name,
-        },
-    )
+        })
+    })
     .await;
     Ok(())
 }
 
 pub async fn set_device_known_impl(state: &AppState, mac: &str, known: bool) -> Result<(), String> {
     let id = require_network(state)?;
-    let mac = parse_mac(mac).ok_or_else(|| DEVICE_GONE.to_string())?;
-    write_device(
-        state,
-        DeviceJob::SetKnown {
+    let mac = parse_device(mac)?;
+    write_through(state, |s| {
+        s.writer.device_job(DeviceJob::SetKnown {
             network_id: id,
             mac,
             known,
-        },
-    )
+        })
+    })
     .await;
     Ok(())
 }
@@ -645,23 +591,24 @@ pub async fn merge_devices_impl(state: &AppState, mac_a: &str, mac_b: &str) -> R
     if a == b {
         return Err(PICK_TWO.to_string());
     }
-    let now_ms = system_clock()();
     // The writer treats an unknown MAC as a no-op, so check both exist here.
     for mac in [a, b] {
-        match state.reads.device(&id, &format_mac(mac), now_ms).await {
-            Ok(_) => {}
-            Err(StoreError::NotFound) => return Err(PICK_TWO.to_string()),
-            Err(e) => return Err(read_failed(e)),
+        if !state
+            .reads
+            .has_device(&id, mac)
+            .await
+            .map_err(read_failed)?
+        {
+            return Err(PICK_TWO.to_string());
         }
     }
-    write_device(
-        state,
-        DeviceJob::Merge {
+    write_through(state, |s| {
+        s.writer.device_job(DeviceJob::Merge {
             network_id: id,
             a,
             b,
-        },
-    )
+        })
+    })
     .await;
     Ok(())
 }
@@ -716,54 +663,25 @@ pub async fn merge_devices(
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use netscope_core::discover::fake::{FakeLan, FakeNames, FakePorts};
+    use netscope_core::discover::fake::{ip, mac, FakeLan, FakeNames, FakePorts, GW};
     use netscope_core::discover::scan::{NewDevice, ScanDeps, ScanProgress};
     use netscope_core::discover::{ScanError, ScanKind, SweepScope};
     use netscope_core::model::Profile;
-    use netscope_core::monitor::IfaceSource;
-    use netscope_core::net::iface::{IfaceError, IfaceInfo};
     use netscope_core::store::{open_store, ReadPool};
 
     use super::*;
     use crate::commands::{HOME_NEEDS_ROUTER_ID, NO_NETWORK_YET};
     use crate::events::NetworkChanged;
     use crate::state::AppState;
+    use crate::test_support::HomeIface;
 
     const NET: &str = "net-a";
-    const GW: [u8; 6] = [0x28, 0x87, 0xBA, 0x4C, 0x10, 0xA2];
-
-    fn ip(n: u8) -> Ipv4Addr {
-        Ipv4Addr::new(192, 168, 0, n)
-    }
-
-    fn mac(n: u8) -> [u8; 6] {
-        [0x50, 0xA6, 0xD8, 0x00, 0x00, n]
-    }
 
     fn mac_text(n: u8) -> String {
-        format!("50:A6:D8:00:00:{n:02X}")
-    }
-
-    struct TestIface;
-
-    impl IfaceSource for TestIface {
-        fn current(&self) -> Result<IfaceInfo, IfaceError> {
-            Ok(IfaceInfo {
-                adapter: "Wi-Fi".into(),
-                is_wifi: true,
-                is_vpn: false,
-                ipv4: ip(245),
-                prefix_len: 24,
-                gateway: Some(ip(1)),
-                gateway_mac: Some(GW),
-                dns_servers: Vec::new(),
-                ssid: None,
-            })
-        }
+        format_mac(mac(n))
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -833,7 +751,7 @@ mod tests {
             lan: lan.clone(),
             names: Arc::new(FakeNames::default().rdns(ip(30), "tv.lan")),
             ports: Arc::new(FakePorts::default()),
-            iface: Arc::new(TestIface),
+            iface: Arc::new(HomeIface),
         }));
     }
 

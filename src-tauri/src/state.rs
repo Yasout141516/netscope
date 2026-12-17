@@ -2,10 +2,10 @@
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 use netscope_core::diagnose::live::{run_now, LiveConfig, LiveDeps, Progress};
 use netscope_core::diagnose::Verdict;
@@ -14,10 +14,17 @@ use netscope_core::monitor::{SupervisorHandle, SystemIface};
 use netscope_core::net::isp::RouteTrace;
 use netscope_core::net::link::WinLinkReader;
 use netscope_core::probe::win::WinProber;
-use netscope_core::store::{Diagnosis, ReadPool, StoreWriter};
+use netscope_core::store::{ReadPool, StoreWriter};
 
+use crate::commands::COULDNT_RUN;
 use crate::devices::{real_deps, DeviceService};
 use crate::events::NetworkChanged;
+use crate::single_flight::SingleFlight;
+
+/// Locks `m`, carrying on with its data if a panic poisoned it.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Runs the blocking right-now test. The real one probes the network; tests
 /// inject a fake so they never touch it.
@@ -59,18 +66,9 @@ impl LiveRunner for RealLiveRunner {
     }
 }
 
-/// What a finished right-now test hands to everyone waiting on it.
-pub type DiagnosisOutcome = Result<Diagnosis, String>;
-
-/// A right-now test in flight, and the network it is testing.
-pub struct RunningTest {
-    pub network_id: String,
-    pub tx: broadcast::Sender<DiagnosisOutcome>,
-}
-
-/// The running test, if any: late callers for the same network subscribe to it
-/// instead of starting another.
-pub type DiagnosisSlot = Arc<Mutex<Option<RunningTest>>>;
+/// The right-now test in flight, keyed by its network: late callers for the
+/// same network join it instead of starting another.
+pub type DiagnosisSlot = SingleFlight<String>;
 
 pub struct AppState {
     pub reads: ReadPool,
@@ -110,7 +108,7 @@ impl AppState {
             monitor_health: Mutex::new(None),
             recovered_from: Mutex::new(None),
             runner: Arc::new(RealLiveRunner),
-            diagnosis_run: Arc::default(),
+            diagnosis_run: SingleFlight::new(COULDNT_RUN, "right-now test task failed"),
             devices: DeviceService::new(real_deps()),
             supervisor: tokio::sync::Mutex::new(None),
             quitting: AtomicBool::new(false),
@@ -120,24 +118,15 @@ impl AppState {
     }
 
     pub fn current_network(&self) -> Option<String> {
-        self.current_network
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        lock(&self.current_network).clone()
     }
 
     pub fn set_current_network(&self, id: Option<String>) {
-        *self
-            .current_network
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = id;
+        *lock(&self.current_network) = id;
     }
 
     pub fn network_status(&self) -> Option<NetworkChanged> {
-        self.network_status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        lock(&self.network_status).clone()
     }
 
     /// The cell behind `network_status`, for checks that outlive the call.
@@ -146,18 +135,12 @@ impl AppState {
     }
 
     pub fn set_network_status(&self, status: NetworkChanged) {
-        *self
-            .network_status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(status);
+        *lock(&self.network_status) = Some(status);
     }
 
     /// Keeps the cached payload in step after the user sets a profile.
     pub fn update_network_profile(&self, network_id: &str, profile: Profile) {
-        let mut guard = self
-            .network_status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.network_status);
         if let Some(n) = guard
             .as_mut()
             .filter(|n| n.network_id.as_deref() == Some(network_id))
@@ -167,38 +150,25 @@ impl AppState {
     }
 
     pub fn recovered_from(&self) -> Option<String> {
-        self.recovered_from
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        lock(&self.recovered_from).clone()
     }
 
     pub fn set_recovered_from(&self, moved_to: Option<String>) {
-        *self
-            .recovered_from
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = moved_to;
+        *lock(&self.recovered_from) = moved_to;
     }
 
     pub fn set_monitor_health(&self, rx: watch::Receiver<MonitorHealth>) {
-        *self
-            .monitor_health
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(rx);
+        *lock(&self.monitor_health) = Some(rx);
     }
 
     /// The monitor's current health; "starting" until the supervisor exists.
     pub fn monitor_health(&self) -> MonitorHealth {
-        self.monitor_health
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map_or_else(
-                || MonitorHealth::Paused {
-                    reason: "starting".to_string(),
-                },
-                |rx| rx.borrow().clone(),
-            )
+        lock(&self.monitor_health).as_ref().map_or_else(
+            || MonitorHealth::Paused {
+                reason: "starting".to_string(),
+            },
+            |rx| rx.borrow().clone(),
+        )
     }
 
     /// Runs the shutdown sequence once: stops the monitor (closing any open

@@ -13,14 +13,14 @@ use netscope_core::store::{
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
-use tokio::sync::broadcast;
 
 use crate::events::{emit, DiagnoseProgress, NetworkChanged};
-use crate::state::{AppState, DiagnosisOutcome, DiagnosisSlot, LiveRunner, RunningTest};
+use crate::single_flight::Admit;
+use crate::state::{lock, AppState, DiagnosisSlot, LiveRunner};
 
 /// The right-now chart shows this much of the monitor's recent history.
 const RIGHT_NOW_SPAN_MS: i64 = 24 * 60_000;
-const COULDNT_RUN: &str = "Couldn't run the test. Try again.";
+pub(crate) const COULDNT_RUN: &str = "Couldn't run the test. Try again.";
 const COULDNT_READ: &str = "Couldn't read history.";
 const INCIDENT_GONE: &str = "That incident is no longer available.";
 /// Most incidents `list_incidents` returns.
@@ -162,7 +162,7 @@ pub async fn get_settings_impl(state: &AppState) -> Settings {
 
 /// Queues a write, then waits until the writer has applied it so the next read
 /// sees it.
-async fn write_through(state: &AppState, write: impl FnOnce(&AppState)) {
+pub(crate) async fn write_through(state: &AppState, write: impl FnOnce(&AppState)) {
     write(state);
     let writer = std::sync::Arc::clone(&state.writer);
     if let Err(e) = tokio::task::spawn_blocking(move || writer.flush()).await {
@@ -224,7 +224,7 @@ struct RightNow {
 }
 
 impl RightNow {
-    async fn run(self) -> DiagnosisOutcome {
+    async fn run(self) -> Result<Diagnosis, String> {
         let (known_trace, peak) = match &self.network_id {
             Some(id) => tokio::join!(
                 self.reads.known_trace(id),
@@ -242,8 +242,7 @@ impl RightNow {
                 .map_err(|e| couldnt_run(e, "right-now test could not run"))?;
         // The interface may have changed under the test, so the trace may
         // describe another network: store it only if this one is still current.
-        let store = self.store_trace
-            && *self.current.lock().unwrap_or_else(|e| e.into_inner()) == self.network_id;
+        let store = self.store_trace && *lock(&self.current) == self.network_id;
         if let (true, Some(id), Some(t)) = (store, &self.network_id, &new_trace) {
             self.writer.record_trace(id, t.clone());
         }
@@ -265,56 +264,27 @@ impl RightNow {
     }
 }
 
-/// Runs `start()` as the one test in flight, or joins the one already running
-/// for `network_id`. A test running for another network is waited out first,
-/// then a fresh one starts. The test runs on its own task, so it finishes (and
-/// clears the slot) even if the caller goes away, and a panic in it becomes an
-/// error for every waiter instead of a hang. A joiner's own `progress` sink is
-/// unused: the progress event is global.
+/// Runs `start()` in the diagnosis slot: a call for the network under test
+/// joins it; one for another network waits it out, then a fresh test starts.
+/// A joiner's own `progress` sink is unused: the progress event is global.
 async fn single_flight<F>(
     slot: &DiagnosisSlot,
     network_id: &str,
     start: impl FnOnce() -> F,
-) -> DiagnosisOutcome
+) -> Result<Diagnosis, String>
 where
-    F: std::future::Future<Output = DiagnosisOutcome> + Send + 'static,
+    F: std::future::Future<Output = Result<Diagnosis, String>> + Send + 'static,
 {
-    let mut start = Some(start);
-    loop {
-        let (mut rx, joined) = {
-            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-            match guard.as_ref() {
-                Some(r) => (r.tx.subscribe(), r.network_id == network_id),
-                None => {
-                    let Some(start) = start.take() else {
-                        return Err(COULDNT_RUN.to_string());
-                    };
-                    let (tx, rx) = broadcast::channel(1);
-                    *guard = Some(RunningTest {
-                        network_id: network_id.to_string(),
-                        tx: tx.clone(),
-                    });
-                    let job = tokio::spawn(start());
-                    let slot = Arc::clone(slot);
-                    tokio::spawn(async move {
-                        let outcome = job
-                            .await
-                            .unwrap_or_else(|e| Err(couldnt_run(e, "right-now test task failed")));
-                        // Clear before sending: a caller arriving after this
-                        // starts afresh.
-                        slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-                        let _ = tx.send(outcome);
-                    });
-                    (rx, true)
-                }
-            }
-        };
-        let result = rx.recv().await;
-        if joined {
-            return result.unwrap_or_else(|_| Err(COULDNT_RUN.to_string()));
+    let admit = |running: &String| {
+        if running == network_id {
+            Admit::Join
+        } else {
+            Admit::Wait
         }
-        // A test for another network was running; it is over, so try again.
-    }
+    };
+    slot.run(network_id.to_string(), admit, start)
+        .await
+        .unwrap_or_else(|| Err(COULDNT_RUN.to_string()))
 }
 
 /// One test at a time: a call made while a test runs for the same network
@@ -947,7 +917,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panic_in_the_async_job_does_not_wedge_the_slot() {
-        let slot = DiagnosisSlot::default();
+        let slot = DiagnosisSlot::new(COULDNT_RUN, "right-now test task failed");
         let err = tokio::time::timeout(
             WAIT,
             single_flight(&slot, "a", || async {
@@ -961,7 +931,7 @@ mod tests {
         .expect("the caller is not left hanging")
         .unwrap_err();
         assert_eq!(err, COULDNT_RUN);
-        assert!(slot.lock().unwrap().is_none(), "slot cleared");
+        assert!(slot.is_idle(), "slot cleared");
         // The next call starts a fresh run and its error is its own.
         let next = tokio::time::timeout(
             WAIT,
