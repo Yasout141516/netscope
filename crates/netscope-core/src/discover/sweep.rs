@@ -1,4 +1,5 @@
-//! The ARP sweep: `SendARP` on a bounded thread pool, then the neighbour table.
+//! The ARP sweep: `SendARP` on a bounded pool of small-stack threads (up to
+//! `MAX_THREADS`), then the neighbour table.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -10,7 +11,11 @@ use super::{ArpResult, LanAccess, Neighbor, ScanError};
 use crate::net::iface::{in_lan, IfaceInfo};
 use crate::probe::WinApiError;
 
-const MAX_THREADS: usize = 64;
+/// Worker ceiling: one wave for a /24. `SendARP` blocks about 3 s on an address with
+/// no device, so 64 workers needed 4 waves (12.7 s) and missed the 6 s goal.
+const MAX_THREADS: usize = 256;
+/// The workers only call into the OS and bump counters, so a small stack is enough.
+const WORKER_STACK: usize = 64 * 1024;
 const PROGRESS_EVERY: usize = 32;
 
 /// Probes every target, then adds reachable neighbour-table entries inside the
@@ -30,26 +35,36 @@ pub fn sweep(
     let errors: Mutex<(usize, Option<WinApiError>)> = Mutex::new((0, None));
 
     std::thread::scope(|s| {
+        let worker = || loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&ip) = targets.get(i) else { break };
+            match lan.resolve(ip, iface.ipv4) {
+                ArpResult::Found(mac) => {
+                    found.lock().unwrap().insert(ip, mac);
+                }
+                ArpResult::Absent => {}
+                ArpResult::Error(e) => {
+                    let mut g = errors.lock().unwrap();
+                    g.0 += 1;
+                    g.1.get_or_insert(e);
+                }
+            }
+            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_multiple_of(PROGRESS_EVERY) && n != total {
+                on_progress(n as u32, total as u32);
+            }
+        };
+        let mut spawned = 0;
         for _ in 0..threads.clamp(1, MAX_THREADS) {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&ip) = targets.get(i) else { break };
-                match lan.resolve(ip, iface.ipv4) {
-                    ArpResult::Found(mac) => {
-                        found.lock().unwrap().insert(ip, mac);
-                    }
-                    ArpResult::Absent => {}
-                    ArpResult::Error(e) => {
-                        let mut g = errors.lock().unwrap();
-                        g.0 += 1;
-                        g.1.get_or_insert(e);
-                    }
-                }
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if n.is_multiple_of(PROGRESS_EVERY) && n != total {
-                    on_progress(n as u32, total as u32);
-                }
-            });
+            let b = std::thread::Builder::new().stack_size(WORKER_STACK);
+            if b.spawn_scoped(s, worker).is_err() {
+                break;
+            }
+            spawned += 1;
+        }
+        // Could not start even one worker: do the sweep here rather than skip it.
+        if spawned == 0 {
+            worker();
         }
     });
     on_progress(total as u32, total as u32);
@@ -145,13 +160,19 @@ mod tests {
     }
 
     #[test]
-    fn sweep_never_runs_more_than_64_resolves_at_once() {
-        let lan = FakeLan::default().delay(Duration::from_millis(20));
+    fn sweep_never_runs_more_than_the_ceiling_of_resolves_at_once() {
+        let lan = FakeLan::default().delay(Duration::from_millis(50));
+        let iface = IfaceInfo::test_default();
+        let targets: Vec<Ipv4Addr> = (0..300u32)
+            .map(|i| Ipv4Addr::new(192, 168, (i / 250) as u8, (i % 250) as u8 + 1))
+            .collect();
         let start = Instant::now();
-        run(&lan).unwrap();
-        assert_eq!(lan.resolve_calls(), 253);
-        assert!(lan.max_in_flight() <= 64, "{}", lan.max_in_flight());
-        assert!(start.elapsed() < Duration::from_millis(400));
+        sweep(&lan, &iface, &targets, 1000, &|_, _| {}).unwrap();
+        assert_eq!(lan.resolve_calls(), 300);
+        let peak = lan.max_in_flight();
+        assert!(peak <= MAX_THREADS, "{peak}");
+        assert!(peak > 64, "the old cap of 64 is gone: {peak}");
+        assert!(start.elapsed() < Duration::from_millis(1500));
     }
 
     #[test]
@@ -198,7 +219,7 @@ mod tests {
         let iface = crate::net::iface::current_iface().unwrap();
         let t = subnet::targets(&iface, SweepScope::Capped).unwrap();
         let start = Instant::now();
-        let got = sweep(&WinLan, &iface, &t.addrs, 64, &|_, _| {}).unwrap();
+        let got = sweep(&WinLan, &iface, &t.addrs, MAX_THREADS, &|_, _| {}).unwrap();
         let elapsed = start.elapsed();
         eprintln!(
             "live sweep: {} targets, {} found, {} ms",

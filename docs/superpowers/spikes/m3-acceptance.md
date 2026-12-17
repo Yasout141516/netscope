@@ -24,17 +24,12 @@ run. Each has exact steps.
   passed, 0 failed (core unit 333, app 43, other integration 14).
 - [x] DONE - Live name sources. `live_name_sources_return_within_their_timeouts`
   passes on the dev PC (Wi-Fi, 192.168.0.245/24, no VPN).
-- [ ] FAILED - Live sweep. `live_sweep_finds_the_gateway_under_6s` fails on the dev
-  PC: 253 targets, 2 found, **12 707 ms** (an earlier run also exceeded 6 s). The
-  environment is clean (one Wi-Fi adapter, /24, no VPN, gateway found), so this is
-  the design, not the network. `SendARP` on an address with no device blocks for
-  about 3 s before it gives up, and the pool is capped at 64 threads, so 253
-  targets take 4 waves of about 3.2 s. Reaching 6 s needs at least 127 concurrent
-  probes (2 waves is still over; 3 s needs 253), which conflicts with the 64-thread
-  cap in Global Constraints. The threshold was not changed. Options for the owner:
-  raise the cap (the probes are blocking and idle, so threads are cheap), or send a
-  cheap UDP packet first so the neighbour table fills, or change the 6 s target to
-  what the cap allows.
+- [x] DONE - Live sweep. `cargo test -p netscope-core --features live -- live_`:
+  `live_sweep_finds_the_gateway_under_6s` passes on the dev PC: 253 targets, 3
+  found, **3 490 ms**. With the original 64-thread cap it took 12 707 ms:
+  `SendARP` blocks about 3 s on an address with no device, so 64 workers needed 4
+  waves. The ceiling is now 256 small-stack (64 KiB) workers, one wave for a /24;
+  the plan's Global Constraint was changed to match.
 - [ ] PENDING - USER: release build. Not rebuilt for this document.
 
 ## Pending, to run on your desktop
@@ -57,8 +52,8 @@ Start `D:\NetScope-test\NetScope.exe`. Logs are in `%LOCALAPPDATA%\NetScope\logs
 - [ ] PENDING - USER: scan on the Home network.
   Steps: set the network to Home, open Devices and press Scan. Devices should
   appear within 6 s; `ScanReport.sweep_ms` is in the log line `device scan
-  finished`. Given the live result above, expect about 12 s until the sweep cap is
-  revisited, and record the real number. Compare the list with
+  finished`. Expect about 3.5 s for a /24 (the live test measured 3.5 s); record
+  the real number. Compare the list with
   `Get-NetNeighbor -AddressFamily IPv4 -State Reachable,Stale` and the router's
   DHCP client list: every device on the network should be present.
 - [ ] PENDING - USER: a rename survives a relaunch.

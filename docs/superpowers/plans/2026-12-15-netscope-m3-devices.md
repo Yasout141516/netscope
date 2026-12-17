@@ -49,7 +49,7 @@
   - `Unknown` counts as Not mine.
   - A fallback-identity network is never scanned.
   - The off state reads exactly "Scanning is off on networks you don't own." and has a button to mark the network Home.
-- **Sweep:** `SendARP` on every address in the interface's subnet, on a thread pool capped at **64**. It also reads the neighbour table (`GetIpNetTable2`) for free hits.
+- **Sweep:** `SendARP` on every address in the interface's subnet, on a thread pool capped at **256** (SendARP blocks ~3 s per absent host; 64 gave 12.7 s on a /24). It also reads the neighbour table (`GetIpNetTable2`) for free hits.
 - **Large subnets:** cap the sweep at a **/22 (1022 hosts)**. Beyond that, the user must confirm.
 - **Enrichment**, each part with its own timeout:
   - OUI vendor via `oui-data`.

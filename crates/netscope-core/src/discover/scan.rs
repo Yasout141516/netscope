@@ -39,7 +39,7 @@ pub struct ScanConfig {
 impl Default for ScanConfig {
     fn default() -> Self {
         Self {
-            arp_threads: 64,
+            arp_threads: 256,
             mdns_window: Duration::from_secs(5),
             enrich: EnrichConfig::default(),
         }
