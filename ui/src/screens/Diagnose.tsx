@@ -86,13 +86,16 @@ export function Diagnose() {
 
   // dayLabel reads only the day of "now", so the labels change at most at midnight.
   const today = new Date().setHours(0, 0, 0, 0);
+  const linkedStart = past.data?.incident?.start_ms;
   const options = useMemo(() => {
     const recent = (incidents.data ?? []).slice(0, PAST).reverse();
-    return [
-      ...recent.map((i) => ({ value: String(i.id), label: dayLabel(i.start_ms, today) })),
-      { value: NOW, label: 'Right now' },
-    ];
-  }, [incidents.data, today]);
+    const shown = recent.map((i) => ({ value: String(i.id), label: dayLabel(i.start_ms, today) }));
+    // A linked incident older than the three shown still reads as the selected one.
+    if (selected !== NOW && !shown.some((o) => o.value === selected)) {
+      shown.unshift({ value: selected, label: linkedStart == null ? 'Linked incident' : dayLabel(linkedStart, today) });
+    }
+    return [...shown, { value: NOW, label: 'Right now' }];
+  }, [incidents.data, today, selected, linkedStart]);
 
   const layerKey = diagnosis ? `${selected}:${diagnosis.to_ms}` : '';
   const index = diagnosis ? (layer?.key === layerKey ? layer.index : defaultRow(diagnosis.verdict)) : 0;
@@ -182,14 +185,18 @@ function Verdict({
     );
   }
   const { verdict, incident } = diagnosis;
+  // A failed re-test leaves the last result on screen; say so above it.
+  const stale = selected === NOW && !!error;
   const tone = verdictTone(verdict);
-  const trouble = incident ? `${duration(incident.start_ms, incident.end_ms)} · ${kindName(incident.worst).toLowerCase()}` : 'Live check';
+  const live = stale ? 'Previous check' : 'Live check';
+  const trouble = incident ? `${duration(incident.start_ms, incident.end_ms)} · ${kindName(incident.worst).toLowerCase()}` : live;
   const range = incident
     ? `${when(diagnosis.from_ms, Date.now())}–${clock(diagnosis.to_ms)}`
     : `Last ${Math.max(1, Math.round((diagnosis.to_ms - diagnosis.from_ms) / 60_000))} min`;
   return (
     <section aria-labelledby="verdict-h" className={styles.verdict}>
       <h2 id="verdict-h" className={styles.srOnly}>Verdict</h2>
+      {stale && <p className={styles.detail}>{calm(error, COULDNT_RUN)}</p>}
       <div className={styles.verdictTop}>
         <span className={`${styles.badge} ${styles[tone]}`}>{verdict.badge}</span>
         <span className={styles.sep}>·</span>

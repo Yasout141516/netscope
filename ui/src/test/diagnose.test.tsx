@@ -110,7 +110,7 @@ test('arrow keys move the layer selection and the inspector follows', async () =
   expect(screen.getByRole('complementary', { name: /step 6 of 6/ })).toBeInTheDocument();
   await userEvent.keyboard('{ArrowUp}{ArrowUp}');
   const moved = screen.getByRole('complementary', { name: /step 4 of 6/ });
-  expect(within(moved).getByText('resolve 6 names')).toBeInTheDocument();
+  expect(within(moved).getByText('resolve 12 names')).toBeInTheDocument();
   expect(rows[3]).toHaveFocus();
 });
 
@@ -269,4 +269,39 @@ test('the backend\'s exact error strings are recognised', async () => {
   render(<App initialPath="/diagnose" />);
   await userEvent.click(runButton());
   expect(await screen.findByText('Couldn’t read history.')).toBeInTheDocument();
+});
+
+test('a failed re-test shows the error above the previous result, which says so', async () => {
+  const live = diagnosisFixture({ incident: null, trace: null });
+  mockInvoke('run_diagnosis', live);
+  render(<App initialPath="/diagnose" />);
+  await userEvent.click(runButton());
+  await screen.findByText('It was your provider. Your Wi-Fi and router were fine.');
+  expect(screen.getByText('Live check')).toBeInTheDocument();
+  mockInvoke('run_diagnosis', new Error('Couldn’t run the test. Try again.'));
+  await userEvent.click(runButton());
+  const error = await screen.findByText('Couldn’t run the test. Try again.');
+  expect(screen.getByText('Previous check')).toBeInTheDocument();
+  expect(screen.queryByText('Live check')).not.toBeInTheDocument();
+  const headline = screen.getByText('It was your provider. Your Wi-Fi and router were fine.');
+  expect(error.compareDocumentPosition(headline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // The next good run clears it.
+  mockInvoke('run_diagnosis', live);
+  await userEvent.click(runButton());
+  await vi.waitFor(() => expect(screen.queryByText('Couldn’t run the test. Try again.')).not.toBeInTheDocument());
+  expect(screen.getByText('Live check')).toBeInTheDocument();
+  expect(screen.queryByText('Previous check')).not.toBeInTheDocument();
+});
+
+test('?incident= for an incident outside the three most recent still shows it selected', async () => {
+  const base = incidentsFixture()[0];
+  mockInvoke('list_incidents', [9, 8, 7, 6].map((id, i) => ({ ...base, id, start_ms: base.start_ms - i * 86_400_000 })));
+  render(<App initialPath="/diagnose?incident=6" />);
+  await screen.findByText('It was your provider. Your Wi-Fi and router were fine.');
+  const group = screen.getByRole('group', { name: 'Problem time' });
+  await vi.waitFor(() => expect(within(group).getAllByRole('button')).toHaveLength(5));
+  const pressed = within(group).getAllByRole('button').filter((b) => b.getAttribute('aria-pressed') === 'true');
+  expect(pressed).toHaveLength(1);
+  expect(pressed[0]).not.toHaveTextContent('Right now');
+  expect(invoke).toHaveBeenCalledWith('get_incident_diagnosis', { incidentId: 6 });
 });

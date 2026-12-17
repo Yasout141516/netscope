@@ -1,4 +1,5 @@
-import { CULPRIT_TEXT, dayLabel, LAYER_META } from '../screens/diagnoseFormat';
+import type { Culprit, Verdict } from '../ipc/bindings';
+import { CULPRIT_TEXT, dayLabel, defaultRow, LAYER_META } from '../screens/diagnoseFormat';
 import { when } from '../screens/overviewFormat';
 
 describe('dayLabel', () => {
@@ -34,10 +35,16 @@ describe('core copies', () => {
   test('healthy thresholds match the documented defaults', () => {
     expect(LAYER_META.Router.healthy).toBe('under 30 ms, under 3% loss');
     expect(LAYER_META.Dns.healthy).toBe('under 150 ms, under 3% loss');
-    expect(LAYER_META.Dns.test).toBe('resolve 6 names');
+    expect(LAYER_META.Dns.test).toBe('resolve 12 names');
     expect(LAYER_META.Isp.healthy).toBe('under 80 ms, under 3% loss');
     expect(LAYER_META.Internet.healthy).toBe('under 150 ms, under 3% loss');
     expect(LAYER_META.Wifi.healthy).toBe('stronger than −75 dBm');
+  });
+  test('the default row is the layer that was blamed', () => {
+    const row = (culprit: Culprit) => defaultRow({ culprit } as Verdict);
+    expect(row('BeyondRouter')).toBe(5); // Internet: no provider hop was found
+    expect(row('BeyondProvider')).toBe(5);
+    expect(row('Provider')).toBe(4);
   });
   test('culprit text matches the core badges without the dot', () => {
     expect(CULPRIT_TEXT).toEqual({

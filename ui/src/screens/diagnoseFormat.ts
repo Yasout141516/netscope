@@ -21,7 +21,7 @@ export const LAYER_META: Record<Layer, { test: string; healthy: string }> = {
   Pc: { test: 'adapter + gateway check', healthy: 'address set, gateway reachable' },
   Wifi: { test: 'signal + link rate', healthy: 'stronger than −75 dBm' },
   Router: { test: 'ping router ×20', healthy: 'under 30 ms, under 3% loss' },
-  Dns: { test: 'resolve 6 names', healthy: 'under 150 ms, under 3% loss' },
+  Dns: { test: 'resolve 12 names', healthy: 'under 150 ms, under 3% loss' },
   Isp: { test: 'ping your provider’s hop ×20', healthy: 'under 80 ms, under 3% loss' },
   Internet: { test: 'ping 1.1.1.1 and 8.8.8.8 ×20', healthy: 'under 150 ms, under 3% loss' },
 };
@@ -35,7 +35,7 @@ const CULPRIT_ROW: Record<Culprit, number> = {
   Dns: 3,
   Provider: 4,
   BeyondProvider: 5,
-  BeyondRouter: 4,
+  BeyondRouter: 5,
 };
 export const defaultRow = (v: Verdict): number => CULPRIT_ROW[v.culprit];
 
