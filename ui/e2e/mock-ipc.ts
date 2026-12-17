@@ -1,6 +1,12 @@
 import type { Page } from '@playwright/test';
 import type { ThemeChoice } from '../src/ipc/bindings';
-import { overviewFixture, settingsFixture, statusFixture } from '../src/test/fixtures';
+import {
+  diagnosisFixture,
+  incidentsFixture,
+  overviewFixture,
+  settingsFixture,
+  statusFixture,
+} from '../src/test/fixtures';
 
 const THEME_CHOICE: Record<string, ThemeChoice> = {
   graphite: 'Graphite',
@@ -23,6 +29,9 @@ export async function installMockIpc(page: Page, theme = 'graphite'): Promise<vo
     get_overview: overviewFixture(),
     get_settings: settingsFixture({ theme: THEME_CHOICE[theme] ?? 'Graphite' }),
     get_status: statusFixture(),
+    list_incidents: incidentsFixture(),
+    run_diagnosis: diagnosisFixture(),
+    get_incident_diagnosis: diagnosisFixture(),
     set_theme: null,
     set_density: null,
     set_network_profile: null,

@@ -22,11 +22,14 @@ for (const theme of themes) {
       page.on('pageerror', (e) => errors.push(e.message));
       await page.addInitScript((t) => localStorage.setItem('netscope.theme', t), theme);
       await installMockIpc(page, theme);
-      await page.goto(route);
+      // Diagnose opens on the diagnosed past incident, so the whole screen (verdict, layers, chart, route) is checked.
+      await page.goto(route === '/diagnose' ? '/diagnose?incident=7' : route);
       // Per-route readiness: Overview waits for fixture data to render, the rest for their heading.
       if (route === '/') {
         await page.getByText('All layers healthy now.').waitFor();
         await page.getByRole('cell', { name: 'Router' }).waitFor();
+      } else if (route === '/diagnose') {
+        await page.getByText('It was your provider. Your Wi-Fi and router were fine.').waitFor();
       } else {
         await page.getByRole('heading', { name: headings[route], exact: true }).waitFor();
       }

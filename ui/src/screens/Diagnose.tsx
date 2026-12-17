@@ -253,7 +253,7 @@ function RouteLog({ diagnosis }: { diagnosis: Diagnosis }) {
         </Link>
       </div>
       {hops.length ? (
-        <div className={`${styles.route} mono`}>
+        <div className={`${styles.route} mono`} role="region" aria-labelledby="route-h" tabIndex={0}>
           {hops.map((h) => {
             const s = hopState(h);
             return (
