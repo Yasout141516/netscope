@@ -58,9 +58,15 @@ impl LiveRunner for RealLiveRunner {
 /// What a finished right-now test hands to everyone waiting on it.
 pub type DiagnosisOutcome = Result<Diagnosis, String>;
 
-/// The running test, if any: late callers subscribe to it instead of starting
-/// another.
-pub type DiagnosisSlot = Arc<Mutex<Option<broadcast::Sender<DiagnosisOutcome>>>>;
+/// A right-now test in flight, and the network it is testing.
+pub struct RunningTest {
+    pub network_id: String,
+    pub tx: broadcast::Sender<DiagnosisOutcome>,
+}
+
+/// The running test, if any: late callers for the same network subscribe to it
+/// instead of starting another.
+pub type DiagnosisSlot = Arc<Mutex<Option<RunningTest>>>;
 
 pub struct AppState {
     pub reads: ReadPool,

@@ -16,10 +16,13 @@ use tauri::{AppHandle, State};
 use tokio::sync::broadcast;
 
 use crate::events::{emit, DiagnoseProgress, NetworkChanged};
-use crate::state::{AppState, DiagnosisOutcome, DiagnosisSlot, LiveRunner};
+use crate::state::{AppState, DiagnosisOutcome, DiagnosisSlot, LiveRunner, RunningTest};
 
 /// The right-now chart shows this much of the monitor's recent history.
 const RIGHT_NOW_SPAN_MS: i64 = 24 * 60_000;
+const COULDNT_RUN: &str = "Couldn't run the test. Try again.";
+const COULDNT_READ: &str = "Couldn't read history.";
+const INCIDENT_GONE: &str = "That incident is no longer available.";
 /// Most incidents `list_incidents` returns.
 const MAX_INCIDENTS: u32 = 50;
 
@@ -196,8 +199,8 @@ struct RightNow {
     writer: Arc<StoreWriter>,
     runner: Arc<dyn LiveRunner>,
     network_id: String,
-    /// A fallback-identity network's traces are not stored (the monitor skips
-    /// them too).
+    /// A trace found by this test is not stored for a fallback-identity
+    /// network, as the monitor does for incident traces.
     store_trace: bool,
     progress: ProgressSink,
 }
@@ -205,9 +208,9 @@ struct RightNow {
 impl RightNow {
     async fn run(self) -> DiagnosisOutcome {
         let known_trace = self.reads.latest_trace(&self.network_id).await;
-        let (_, peak) = self
+        let peak = self
             .reads
-            .recent_window(&self.network_id, system_clock()(), 0)
+            .peak_throughput_7d(&self.network_id, system_clock()())
             .await;
         let runner = Arc::clone(&self.runner);
         let known = known_trace.clone();
@@ -215,7 +218,14 @@ impl RightNow {
         let (verdict, new_trace) =
             tokio::task::spawn_blocking(move || runner.run(known, peak, &*progress))
                 .await
-                .map_err(|e| format!("The test stopped unexpectedly: {e}"))??;
+                .map_err(|e| {
+                    tracing::warn!(error = %e, "right-now test task failed");
+                    COULDNT_RUN.to_string()
+                })?
+                .map_err(|e| {
+                    tracing::warn!(error = %e, "right-now test could not run");
+                    COULDNT_RUN.to_string()
+                })?;
         if let (true, Some(t)) = (self.store_trace, &new_trace) {
             self.writer.record_trace(&self.network_id, t.clone());
         }
@@ -237,41 +247,61 @@ impl RightNow {
     }
 }
 
-fn run_once(state: &AppState, network_id: String, progress: ProgressSink) -> DiagnosisRun {
-    let mut slot = state
-        .diagnosis_run
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if let Some(tx) = slot.as_ref() {
-        return tx.subscribe();
+/// Runs `start()` as the one test in flight, or joins the one already running
+/// for `network_id`. A test running for another network is waited out first,
+/// then a fresh one starts. The test runs on its own task, so it finishes (and
+/// clears the slot) even if the caller goes away, and a panic in it becomes an
+/// error for every waiter instead of a hang. A joiner's own `progress` sink is
+/// unused: the progress event is global.
+async fn single_flight<F>(
+    slot: &DiagnosisSlot,
+    network_id: &str,
+    start: impl FnOnce() -> F,
+) -> DiagnosisOutcome
+where
+    F: std::future::Future<Output = DiagnosisOutcome> + Send + 'static,
+{
+    let mut start = Some(start);
+    loop {
+        let (mut rx, joined) = {
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(r) => (r.tx.subscribe(), r.network_id == network_id),
+                None => {
+                    let Some(start) = start.take() else {
+                        return Err(COULDNT_RUN.to_string());
+                    };
+                    let (tx, rx) = broadcast::channel(1);
+                    *guard = Some(RunningTest {
+                        network_id: network_id.to_string(),
+                        tx: tx.clone(),
+                    });
+                    let job = tokio::spawn(start());
+                    let slot = Arc::clone(slot);
+                    tokio::spawn(async move {
+                        let outcome = job.await.unwrap_or_else(|e| {
+                            tracing::warn!(error = %e, "right-now test task failed");
+                            Err(COULDNT_RUN.to_string())
+                        });
+                        // Clear before sending: a caller arriving after this
+                        // starts afresh.
+                        slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        let _ = tx.send(outcome);
+                    });
+                    (rx, true)
+                }
+            }
+        };
+        let result = rx.recv().await;
+        if joined {
+            return result.unwrap_or_else(|_| Err(COULDNT_RUN.to_string()));
+        }
+        // A test for another network was running; it is over, so try again.
     }
-    let (tx, rx) = broadcast::channel(1);
-    *slot = Some(tx.clone());
-    let store_trace = !state
-        .network_status()
-        .is_some_and(|n| n.identity_fallback && n.network_id.as_deref() == Some(&network_id));
-    let job = RightNow {
-        reads: state.reads.clone(),
-        writer: Arc::clone(&state.writer),
-        runner: Arc::clone(&state.runner),
-        network_id,
-        store_trace,
-        progress,
-    };
-    let slot: DiagnosisSlot = Arc::clone(&state.diagnosis_run);
-    tokio::spawn(async move {
-        let outcome = job.run().await;
-        // Clear before sending: a caller arriving after this starts afresh.
-        slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let _ = tx.send(outcome);
-    });
-    rx
 }
 
-type DiagnosisRun = broadcast::Receiver<DiagnosisOutcome>;
-
-/// One test at a time: a call made while a test runs waits for it and gets
-/// the same diagnosis.
+/// One test at a time: a call made while a test runs for the same network
+/// waits for it and gets the same diagnosis.
 pub async fn run_diagnosis_impl(
     state: &AppState,
     progress: ProgressSink,
@@ -279,10 +309,19 @@ pub async fn run_diagnosis_impl(
     let Some(network_id) = state.current_network() else {
         return Err(NO_NETWORK_YET.to_string());
     };
-    let mut rx = run_once(state, network_id, progress);
-    rx.recv()
-        .await
-        .unwrap_or_else(|_| Err("The test stopped unexpectedly.".to_string()))
+    // A fallback-identity network's traces are not stored.
+    let store_trace = !state
+        .network_status()
+        .is_some_and(|n| n.identity_fallback && n.network_id.as_deref() == Some(&network_id));
+    let job = RightNow {
+        reads: state.reads.clone(),
+        writer: Arc::clone(&state.writer),
+        runner: Arc::clone(&state.runner),
+        network_id: network_id.clone(),
+        store_trace,
+        progress,
+    };
+    single_flight(&state.diagnosis_run, &network_id, move || job.run()).await
 }
 
 pub async fn get_incident_diagnosis_impl(
@@ -296,7 +335,13 @@ pub async fn get_incident_diagnosis_impl(
         .reads
         .incident_diagnosis(&id, incident_id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| match e {
+            StoreError::NotFound => INCIDENT_GONE.to_string(),
+            e => {
+                tracing::warn!(error = %e, "incident diagnosis read failed");
+                COULDNT_READ.to_string()
+            }
+        })
 }
 
 pub async fn list_incidents_impl(state: &AppState, limit: u32) -> Result<Vec<IncidentRow>, String> {
@@ -602,6 +647,8 @@ mod tests {
         new_trace: Option<RouteTrace>,
         gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         seen_known: Mutex<Vec<Option<RouteTrace>>>,
+        /// What the next runs do: 0 succeed, 1 return an error, 2 panic.
+        mode: AtomicU32,
     }
 
     impl FakeRunner {
@@ -611,6 +658,7 @@ mod tests {
                 new_trace,
                 gate: Mutex::new(None),
                 seen_known: Mutex::new(Vec::new()),
+                mode: AtomicU32::new(0),
             })
         }
 
@@ -639,7 +687,11 @@ mod tests {
             if let Some(rx) = self.gate.lock().unwrap().as_ref() {
                 let _ = rx.recv();
             }
-            Ok((verdict(Culprit::Router), self.new_trace.clone()))
+            match self.mode.load(Ordering::SeqCst) {
+                1 => Err("probe socket exploded: os error 10013".into()),
+                2 => panic!("fake runner panic"),
+                _ => Ok((verdict(Culprit::Router), self.new_trace.clone())),
+            }
         }
     }
 
@@ -675,9 +727,12 @@ mod tests {
         let d = get_incident_diagnosis_impl(&fx.state, id).await.unwrap();
         assert_eq!(d.incident.unwrap().id, id);
         assert_eq!(d.chart.first_values.len(), 24);
-        assert!(get_incident_diagnosis_impl(&fx.state, id + 99)
-            .await
-            .is_err());
+        assert_eq!(
+            get_incident_diagnosis_impl(&fx.state, id + 99)
+                .await
+                .unwrap_err(),
+            INCIDENT_GONE
+        );
     }
 
     #[tokio::test]
@@ -768,6 +823,18 @@ mod tests {
         assert_eq!(*runner.seen_known.lock().unwrap(), vec![Some(trace())]);
     }
 
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    async fn until_runs(runner: &FakeRunner, n: u32) {
+        tokio::time::timeout(WAIT, async {
+            while runner.runs.load(Ordering::SeqCst) < n {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the runner was invoked");
+    }
+
     #[tokio::test]
     async fn second_run_joins_the_running_test() {
         let mut fx = fixture();
@@ -781,26 +848,135 @@ mod tests {
             let state = Arc::clone(&state);
             async move { run_diagnosis_impl(&state, no_progress()).await }
         });
-        while runner.runs.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        until_runs(&runner, 1).await;
         let second = tokio::spawn({
             let state = Arc::clone(&state);
             async move { run_diagnosis_impl(&state, no_progress()).await }
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         release.send(()).unwrap();
-        let (a, b) = (
-            first.await.unwrap().unwrap(),
-            second.await.unwrap().unwrap(),
-        );
+        let (a, b) = tokio::time::timeout(WAIT, async {
+            (
+                first.await.unwrap().unwrap(),
+                second.await.unwrap().unwrap(),
+            )
+        })
+        .await
+        .expect("both callers finish");
         assert_eq!(a, b);
         assert_eq!(runner.runs.load(Ordering::SeqCst), 1);
 
         // Finished: the next call is a fresh run.
         release.send(()).unwrap();
-        run_diagnosis_impl(&state, no_progress()).await.unwrap();
+        tokio::time::timeout(WAIT, run_diagnosis_impl(&state, no_progress()))
+            .await
+            .expect("fresh run finishes")
+            .unwrap();
         assert_eq!(runner.runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failing_or_panicking_runner_gives_a_plain_error_and_the_next_call_runs_fresh() {
+        let mut fx = fixture();
+        let runner = FakeRunner::new(None);
+        fx.state.runner = runner.clone();
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.set_current_network(Some("a".into()));
+        for (mode, expected_runs) in [(1, 1), (2, 2)] {
+            runner.mode.store(mode, Ordering::SeqCst);
+            let err = tokio::time::timeout(WAIT, run_diagnosis_impl(&fx.state, no_progress()))
+                .await
+                .expect("the caller is not left hanging")
+                .unwrap_err();
+            assert_eq!(err, COULDNT_RUN);
+            assert_eq!(runner.runs.load(Ordering::SeqCst), expected_runs);
+        }
+        runner.mode.store(0, Ordering::SeqCst);
+        let d = tokio::time::timeout(WAIT, run_diagnosis_impl(&fx.state, no_progress()))
+            .await
+            .expect("a fresh run finishes")
+            .unwrap();
+        assert_eq!(d.verdict.culprit, Culprit::Router);
+        assert_eq!(runner.runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_the_async_job_does_not_wedge_the_slot() {
+        let slot = DiagnosisSlot::default();
+        let err = tokio::time::timeout(
+            WAIT,
+            single_flight(&slot, "a", || async {
+                if true {
+                    panic!("async part panicked");
+                }
+                Err::<Diagnosis, String>(String::new())
+            }),
+        )
+        .await
+        .expect("the caller is not left hanging")
+        .unwrap_err();
+        assert_eq!(err, COULDNT_RUN);
+        assert!(slot.lock().unwrap().is_none(), "slot cleared");
+        // The next call starts a fresh run and its error is its own.
+        let next = tokio::time::timeout(
+            WAIT,
+            single_flight(&slot, "a", || async { Err("fresh".to_string()) }),
+        )
+        .await
+        .expect("fresh run finishes");
+        assert_eq!(next.unwrap_err(), "fresh");
+    }
+
+    #[tokio::test]
+    async fn a_call_for_another_network_waits_then_runs_fresh() {
+        let mut fx = fixture();
+        let (runner, release) = FakeRunner::gated(None);
+        fx.state.runner = runner.clone();
+        seed_two_minutes(&fx.state, system_clock()());
+        let b_trace = trace();
+        fx.state.writer.record_trace("b", b_trace.clone());
+        fx.state.writer.flush();
+        fx.state.set_current_network(Some("a".into()));
+        let state = Arc::new(fx.state);
+
+        let first = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { run_diagnosis_impl(&state, no_progress()).await }
+        });
+        until_runs(&runner, 1).await;
+        state.set_current_network(Some("b".into()));
+        let second = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { run_diagnosis_impl(&state, no_progress()).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(runner.runs.load(Ordering::SeqCst), 1, "B did not join A");
+        release.send(()).unwrap();
+        until_runs(&runner, 2).await;
+        release.send(()).unwrap();
+        tokio::time::timeout(WAIT, async {
+            first.await.unwrap().unwrap();
+            second.await.unwrap().unwrap();
+        })
+        .await
+        .expect("both finish");
+        // A ran with no known trace; B's own saved trace went to its run.
+        assert_eq!(
+            *runner.seen_known.lock().unwrap(),
+            vec![None, Some(b_trace)]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_incident_says_it_is_no_longer_available() {
+        let fx = fixture();
+        fx.state.set_current_network(Some("a".into()));
+        assert_eq!(
+            get_incident_diagnosis_impl(&fx.state, 42)
+                .await
+                .unwrap_err(),
+            INCIDENT_GONE
+        );
     }
 
     #[tokio::test]

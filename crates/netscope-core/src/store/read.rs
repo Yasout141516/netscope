@@ -198,6 +198,18 @@ impl ReadPool {
         })
     }
 
+    /// Highest throughput in the 7 days up to `to_ms`.
+    pub async fn peak_throughput_7d(&self, network_id: &str, to_ms: i64) -> Option<f64> {
+        let id = network_id.to_string();
+        let r = self
+            .run(move |c| Ok(diag_read::peak_throughput_7d(c, &id, to_ms)?))
+            .await;
+        r.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "peak throughput read failed");
+            None
+        })
+    }
+
     /// The samples in `[to_ms - span_ms, to_ms]` and the 7-day peak throughput.
     pub async fn recent_window(
         &self,

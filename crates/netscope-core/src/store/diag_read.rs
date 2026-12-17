@@ -242,21 +242,29 @@ fn chart_width(from: i64, to: i64) -> i64 {
     ((to - from) / CHART_BUCKETS as i64).max(1)
 }
 
+/// Mean of each of the 24 equal buckets starting at `from`; `None` when empty.
+fn bucketize(points: impl Iterator<Item = (i64, f64)>, from: i64, width: i64) -> Vec<Option<f64>> {
+    let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); CHART_BUCKETS];
+    for (ts, v) in points {
+        buckets[bucket_of(ts, from, width)].push(v);
+    }
+    buckets.iter().map(|b| mean(b)).collect()
+}
+
 /// The same chart as an incident's, built from samples already in memory (the
 /// right-now diagnosis charts the monitor's last minutes).
 pub fn chart_from_samples(samples: &[Sample], from: i64, to: i64, culprit: Culprit) -> Chart {
     let (first, second) = chart_kinds(culprit);
     let width = chart_width(from, to);
     let series = |kind: SampleKind| -> Vec<Option<f64>> {
-        let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); CHART_BUCKETS];
-        for s in samples {
-            if let (true, true, Some(v)) = (s.kind == kind, s.ok, s.value) {
-                if s.ts_ms >= from && s.ts_ms <= to {
-                    buckets[bucket_of(s.ts_ms, from, width)].push(v);
-                }
-            }
-        }
-        buckets.iter().map(|b| mean(b)).collect()
+        bucketize(
+            samples
+                .iter()
+                .filter(|s| s.kind == kind && s.ok && s.ts_ms >= from && s.ts_ms <= to)
+                .filter_map(|s| s.value.map(|v| (s.ts_ms, v))),
+            from,
+            width,
+        )
     };
     Chart {
         first,
@@ -278,7 +286,7 @@ fn build_chart(
     let (first, second) = chart_kinds(culprit);
     let width = chart_width(from, to);
     let series = |kind: SampleKind| -> rusqlite::Result<Vec<Option<f64>>> {
-        let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); CHART_BUCKETS];
+        let mut points: Vec<(i64, f64)> = Vec::new();
         if raw {
             let mut st = c.prepare_cached(
                 "SELECT ts_ms, value FROM samples \
@@ -289,7 +297,7 @@ fn build_chart(
             })?;
             for row in rows {
                 if let (ts, Some(v)) = row? {
-                    buckets[bucket_of(ts, from, width)].push(v);
+                    points.push((ts, v));
                 }
             }
         } else {
@@ -303,11 +311,11 @@ fn build_chart(
             })?;
             for row in rows {
                 if let (minute, Some(v)) = row? {
-                    buckets[bucket_of(minute, from, width)].push(v);
+                    points.push((minute, v));
                 }
             }
         }
-        Ok(buckets.iter().map(|b| mean(b)).collect())
+        Ok(bucketize(points.into_iter(), from, width))
     };
     Ok(Chart {
         first,
