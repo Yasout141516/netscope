@@ -3,17 +3,19 @@
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, CachedStatement, Connection, OptionalExtension};
 
 use crate::discover::kind::{explain, DeviceKind, KindFacts, NameOrigin};
 use crate::discover::mac::{format_mac, parse_mac};
 use crate::discover::ports::port_label;
+use crate::discover::ScanKind;
 
-use super::device_write::{parse_scan_kind, ScanRecord};
+use super::device_write::ScanRecord;
+use super::rollup::DAY_MS;
 use super::{ReadPool, StoreError};
 
 /// Unseen this long, an unnamed device that is not marked known is hidden.
-const HIDE_AFTER_MS: i64 = 30 * 86_400_000;
+const HIDE_AFTER_MS: i64 = 30 * DAY_MS;
 const RECENT_EVENTS: i64 = 20;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -103,7 +105,10 @@ impl ReadPool {
         let mac = parse_mac(mac).map(format_mac);
         self.run(move |c| {
             let mac = mac.ok_or(StoreError::NotFound)?;
-            device_rows(c, &id, now_ms, Some(&mac))?
+            let newest_scan = c
+                .prepare_cached("SELECT MAX(ts_ms) FROM device_scans WHERE network_id = ?1")?
+                .query_row([&id], |r| r.get(0))?;
+            device_rows(c, &id, now_ms, newest_scan, Some(&mac))?
                 .pop()
                 .ok_or(StoreError::NotFound)
         })
@@ -113,31 +118,62 @@ impl ReadPool {
     /// Every device on the network, hidden ones included.
     pub async fn known_devices(&self, network_id: &str) -> Result<Vec<KnownDevice>, StoreError> {
         let id = network_id.to_string();
-        self.run(move |c| known_sync(c, &id)).await
+        self.run(move |c| known_sync(c, &id, None)).await
+    }
+
+    /// One device as the scan planner remembers it; `None` when it is not on
+    /// this network.
+    pub async fn known_device(
+        &self,
+        network_id: &str,
+        mac: [u8; 6],
+    ) -> Result<Option<KnownDevice>, StoreError> {
+        let id = network_id.to_string();
+        let mac = format_mac(mac);
+        self.run(move |c| Ok(known_sync(c, &id, Some(&mac))?.pop()))
+            .await
+    }
+
+    /// Whether the device is stored for this network.
+    pub async fn has_device(&self, network_id: &str, mac: [u8; 6]) -> Result<bool, StoreError> {
+        let id = network_id.to_string();
+        let mac = format_mac(mac);
+        self.run(move |c| {
+            Ok(c.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM devices WHERE network_id = ?1 AND mac = ?2)",
+            )?
+            .query_row(params![id, mac], |r| r.get(0))?)
+        })
+        .await
     }
 }
 
 fn devices_sync(c: &Connection, network_id: &str, now_ms: i64) -> Result<DeviceList, StoreError> {
-    let devices = device_rows(c, network_id, now_ms, None)?;
     let last_scan = c
-        .query_row(
+        .prepare_cached(
             "SELECT ts_ms, kind, sweep_ms, found, addresses, capped_from FROM device_scans \
              WHERE network_id = ?1 ORDER BY ts_ms DESC LIMIT 1",
-            [network_id],
-            |r| {
-                Ok(ScanRecord {
-                    ts_ms: r.get(0)?,
-                    kind: parse_scan_kind(&r.get::<_, String>(1)?),
-                    sweep_ms: r.get(2)?,
-                    found: r.get(3)?,
-                    addresses: r.get(4)?,
-                    capped_from: r.get(5)?,
-                })
-            },
-        )
+        )?
+        .query_row([network_id], |r| {
+            Ok(ScanRecord {
+                ts_ms: r.get(0)?,
+                kind: ScanKind::parse(&r.get::<_, String>(1)?).unwrap_or(ScanKind::Manual),
+                sweep_ms: r.get(2)?,
+                found: r.get(3)?,
+                addresses: r.get(4)?,
+                capped_from: r.get(5)?,
+            })
+        })
         .optional()?;
+    let devices = device_rows(
+        c,
+        network_id,
+        now_ms,
+        last_scan.as_ref().map(|s| s.ts_ms),
+        None,
+    )?;
     let events = c
-        .prepare(
+        .prepare_cached(
             "SELECT ts_ms, kind, ip, mac, detail FROM device_events WHERE network_id = ?1 \
              ORDER BY ts_ms DESC, id DESC LIMIT ?2",
         )?
@@ -167,6 +203,23 @@ fn ip_key(ip: &str) -> u32 {
     ip.parse::<Ipv4Addr>().map_or(u32::MAX, u32::from)
 }
 
+/// `select` (ending in `WHERE network_id = ?1`), limited to the MAC in `?2`
+/// when `only` is set, then `order`. Bind it with [`scope`].
+fn scoped<'c>(
+    c: &'c Connection,
+    select: &str,
+    order: &str,
+    only: Option<&str>,
+) -> rusqlite::Result<CachedStatement<'c>> {
+    let mac = if only.is_some() { " AND mac = ?2" } else { "" };
+    c.prepare_cached(&format!("{select}{mac}{order}"))
+}
+
+/// The parameters for a [`scoped`] statement.
+fn scope<'a>(network_id: &'a str, only: Option<&'a str>) -> impl rusqlite::Params + 'a {
+    params_from_iter(std::iter::once(network_id).chain(only))
+}
+
 /// Open ports per MAC, ascending; `only` limits it to one device.
 fn open_ports(
     c: &Connection,
@@ -174,11 +227,13 @@ fn open_ports(
     only: Option<&str>,
 ) -> rusqlite::Result<HashMap<String, Vec<u16>>> {
     let mut by_mac: HashMap<String, Vec<u16>> = HashMap::new();
-    let mut s = c.prepare(
-        "SELECT mac, port FROM device_ports WHERE network_id = ?1 AND (?2 IS NULL OR mac = ?2) \
-         ORDER BY port",
+    let mut s = scoped(
+        c,
+        "SELECT mac, port FROM device_ports WHERE network_id = ?1",
+        " ORDER BY port",
+        only,
     )?;
-    let rows = s.query_map(params![network_id, only], |r| {
+    let rows = s.query_map(scope(network_id, only), |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, u16>(1)?))
     })?;
     for row in rows {
@@ -214,12 +269,15 @@ fn stored_rows(
     network_id: &str,
     only: Option<&str>,
 ) -> rusqlite::Result<Vec<Stored>> {
-    c.prepare(
+    scoped(
+        c,
         "SELECT mac, ip, vendor, hostname, name_origin, user_name, kind, private_mac, known, is_new, \
                 first_seen_ms, last_seen_ms, services_json, ports_checked_ms \
-         FROM devices WHERE network_id = ?1 AND (?2 IS NULL OR mac = ?2)",
+         FROM devices WHERE network_id = ?1",
+        "",
+        only,
     )?
-    .query_map(params![network_id, only], |r| {
+    .query_map(scope(network_id, only), |r| {
         Ok(Stored {
             mac: r.get(0)?,
             ip: r.get(1)?,
@@ -261,13 +319,9 @@ fn device_rows(
     c: &Connection,
     network_id: &str,
     now_ms: i64,
+    newest_scan: Option<i64>,
     only: Option<&str>,
 ) -> Result<Vec<DeviceRow>, StoreError> {
-    let newest_scan: Option<i64> = c.query_row(
-        "SELECT MAX(ts_ms) FROM device_scans WHERE network_id = ?1",
-        [network_id],
-        |r| r.get(0),
-    )?;
     let mut ports = open_ports(c, network_id, only)?;
     let mut rows: Vec<DeviceRow> = stored_rows(c, network_id, only)?
         .into_iter()
@@ -321,9 +375,13 @@ fn device_rows(
     Ok(rows)
 }
 
-fn known_sync(c: &Connection, network_id: &str) -> Result<Vec<KnownDevice>, StoreError> {
-    let mut ports = open_ports(c, network_id, None)?;
-    Ok(stored_rows(c, network_id, None)?
+fn known_sync(
+    c: &Connection,
+    network_id: &str,
+    only: Option<&str>,
+) -> Result<Vec<KnownDevice>, StoreError> {
+    let mut ports = open_ports(c, network_id, only)?;
+    Ok(stored_rows(c, network_id, only)?
         .into_iter()
         .filter_map(|s| {
             Some(KnownDevice {

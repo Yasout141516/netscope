@@ -242,7 +242,7 @@ mod win {
 
     /// The interface row of the adapter that carries the default route.
     fn default_route_row() -> Option<MIB_IF_ROW2> {
-        let dest = u32::from_ne_bytes(Ipv4Addr::new(1, 1, 1, 1).octets());
+        let dest = crate::probe::ip_to_u32(Ipv4Addr::new(1, 1, 1, 1));
         let mut index = 0u32;
         // SAFETY: `index` is a live out-pointer.
         if unsafe { GetBestInterface(dest, &mut index) } != 0 {

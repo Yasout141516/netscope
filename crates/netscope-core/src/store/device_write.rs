@@ -8,12 +8,14 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::discover::enrich::DeviceFacts;
 use crate::discover::kind::{DeviceKind, NameOrigin};
-use crate::discover::mac::{format_mac, parse_mac};
+use crate::discover::mac::format_mac;
 use crate::discover::ScanKind;
 use crate::model::NetworkId;
 
+use super::rollup::DAY_MS;
+
 /// Events and scans older than this are pruned when a sweep is applied.
-const RETENTION_MS: i64 = 30 * 86_400_000;
+const RETENTION_MS: i64 = 30 * DAY_MS;
 
 /// What a sweep saw of one device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,11 +56,21 @@ pub struct ScanRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepPlan {
     pub upserts: Vec<DeviceUpsert>,
-    pub new_macs: Vec<[u8; 6]>,
     /// The first sweep that found devices on this network: nothing is new.
     pub baseline: bool,
     pub events: Vec<DeviceEvent>,
     pub scan: ScanRecord,
+}
+
+impl SweepPlan {
+    /// The devices this sweep found for the first time, in sweep order.
+    pub fn new_macs(&self) -> Vec<[u8; 6]> {
+        self.upserts
+            .iter()
+            .filter(|u| u.insert_new)
+            .map(|u| u.mac)
+            .collect()
+    }
 }
 
 /// A private-MAC device that came back under a new address.
@@ -93,11 +105,11 @@ pub enum DeviceJob {
         mac: [u8; 6],
         known: bool,
     },
-    /// MACs as formatted text; an unknown MAC makes this a no-op.
+    /// An unknown MAC makes this a no-op.
     Merge {
         network_id: NetworkId,
-        a: String,
-        b: String,
+        a: [u8; 6],
+        b: [u8; 6],
     },
 }
 
@@ -110,22 +122,6 @@ impl fmt::Debug for DeviceJob {
             DeviceJob::SetKnown { .. } => "SetKnown",
             DeviceJob::Merge { .. } => "Merge",
         })
-    }
-}
-
-pub(super) fn scan_kind_str(k: ScanKind) -> &'static str {
-    match k {
-        ScanKind::Manual => "manual",
-        ScanKind::Join => "join",
-        ScanKind::Light => "light",
-    }
-}
-
-pub(super) fn parse_scan_kind(s: &str) -> ScanKind {
-    match s {
-        "join" => ScanKind::Join,
-        "light" => ScanKind::Light,
-        _ => ScanKind::Manual,
     }
 }
 
@@ -144,12 +140,7 @@ pub(crate) fn apply(conn: &mut Connection, job: &DeviceJob) -> rusqlite::Result<
                 apply_fact(&tx, network_id, *now_ms, f)?;
             }
             for r in rotations {
-                merge(
-                    &tx,
-                    network_id,
-                    &format_mac(r.old_mac),
-                    &format_mac(r.new_mac),
-                )?;
+                merge(&tx, network_id, r.old_mac, r.new_mac)?;
             }
             insert_events(&tx, network_id, events)?;
         }
@@ -175,7 +166,7 @@ pub(crate) fn apply(conn: &mut Connection, job: &DeviceJob) -> rusqlite::Result<
                 params![network_id, format_mac(*mac), known],
             )?;
         }
-        DeviceJob::Merge { network_id, a, b } => merge(&tx, network_id, a, b)?,
+        DeviceJob::Merge { network_id, a, b } => merge(&tx, network_id, *a, *b)?,
     }
     tx.commit()
 }
@@ -213,7 +204,7 @@ fn apply_sweep(conn: &Connection, network_id: &str, plan: &SweepPlan) -> rusqlit
         params![
             network_id,
             s.ts_ms,
-            scan_kind_str(s.kind),
+            s.kind.as_str(),
             s.sweep_ms,
             s.found,
             s.addresses,
@@ -257,37 +248,34 @@ fn apply_fact(
     let mac = format_mac(f.mac);
     let services = serde_json::to_string(&f.services)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    // A name is only ever replaced by another name, never erased.
-    conn.execute(
+    // A name is only ever replaced by another name, never erased. Ports are
+    // stamped as checked only when they were.
+    conn.prepare_cached(
         "UPDATE devices SET \
              hostname = COALESCE(?3, hostname), \
              name_origin = CASE WHEN ?3 IS NULL THEN name_origin ELSE ?4 END, \
-             services_json = ?5, kind = ?6 \
+             services_json = ?5, kind = ?6, \
+             ports_checked_ms = COALESCE(?7, ports_checked_ms) \
          WHERE network_id = ?1 AND mac = ?2",
-        params![
-            network_id,
-            mac,
-            f.hostname,
-            f.origin.map(NameOrigin::as_str),
-            services,
-            f.kind.as_str()
-        ],
-    )?;
+    )?
+    .execute(params![
+        network_id,
+        mac,
+        f.hostname,
+        f.origin.map(NameOrigin::as_str),
+        services,
+        f.kind.as_str(),
+        f.open_ports.as_ref().map(|_| now_ms),
+    ])?;
     if let Some(ports) = &f.open_ports {
-        conn.execute(
-            "DELETE FROM device_ports WHERE network_id = ?1 AND mac = ?2",
-            params![network_id, mac],
-        )?;
+        conn.prepare_cached("DELETE FROM device_ports WHERE network_id = ?1 AND mac = ?2")?
+            .execute(params![network_id, mac])?;
         let mut ins = conn.prepare_cached(
             "INSERT OR REPLACE INTO device_ports(network_id, mac, port, seen_ms) VALUES (?1, ?2, ?3, ?4)",
         )?;
         for p in ports {
             ins.execute(params![network_id, mac, p, now_ms])?;
         }
-        conn.execute(
-            "UPDATE devices SET ports_checked_ms = ?3 WHERE network_id = ?1 AND mac = ?2",
-            params![network_id, mac, now_ms],
-        )?;
     }
     Ok(())
 }
@@ -301,38 +289,37 @@ struct MergeRow {
     is_new: bool,
 }
 
-fn merge_row(conn: &Connection, network_id: &str, mac: &str) -> rusqlite::Result<Option<MergeRow>> {
-    conn.query_row(
+fn merge_row(
+    conn: &Connection,
+    network_id: &str,
+    mac: String,
+) -> rusqlite::Result<Option<MergeRow>> {
+    conn.prepare_cached(
         "SELECT first_seen_ms, last_seen_ms, user_name, known, is_new \
          FROM devices WHERE network_id = ?1 AND mac = ?2",
-        params![network_id, mac],
-        |r| {
-            Ok(MergeRow {
-                mac: mac.to_string(),
-                first_seen_ms: r.get(0)?,
-                last_seen_ms: r.get(1)?,
-                user_name: r.get(2)?,
-                known: r.get(3)?,
-                is_new: r.get(4)?,
-            })
-        },
-    )
+    )?
+    .query_row(params![network_id, mac], |r| {
+        Ok(MergeRow {
+            mac: mac.clone(),
+            first_seen_ms: r.get(0)?,
+            last_seen_ms: r.get(1)?,
+            user_name: r.get(2)?,
+            known: r.get(3)?,
+            is_new: r.get(4)?,
+        })
+    })
     .optional()
 }
 
-/// Folds two rows into the one seen most recently. A MAC that does not parse
-/// or has no row makes this a no-op.
-fn merge(conn: &Connection, network_id: &str, a: &str, b: &str) -> rusqlite::Result<()> {
-    let (Some(a), Some(b)) = (parse_mac(a), parse_mac(b)) else {
-        return Ok(());
-    };
-    let (a, b) = (format_mac(a), format_mac(b));
+/// Folds two rows into the one seen most recently. A MAC with no row makes
+/// this a no-op.
+fn merge(conn: &Connection, network_id: &str, a: [u8; 6], b: [u8; 6]) -> rusqlite::Result<()> {
     if a == b {
         return Ok(());
     }
     let (Some(ra), Some(rb)) = (
-        merge_row(conn, network_id, &a)?,
-        merge_row(conn, network_id, &b)?,
+        merge_row(conn, network_id, format_mac(a))?,
+        merge_row(conn, network_id, format_mac(b))?,
     ) else {
         return Ok(());
     };
@@ -342,35 +329,32 @@ fn merge(conn: &Connection, network_id: &str, a: &str, b: &str) -> rusqlite::Res
     } else {
         (rb, ra)
     };
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE devices SET user_name = ?3, known = ?4, first_seen_ms = ?5, last_seen_ms = ?6, is_new = ?7 \
          WHERE network_id = ?1 AND mac = ?2",
-        params![
-            network_id,
-            keep.mac,
-            keep.user_name.or(gone.user_name),
-            keep.known || gone.known,
-            keep.first_seen_ms.min(gone.first_seen_ms),
-            keep.last_seen_ms.max(gone.last_seen_ms),
-            keep.is_new && gone.is_new,
-        ],
-    )?;
-    conn.execute(
+    )?
+    .execute(params![
+        network_id,
+        keep.mac,
+        keep.user_name.or(gone.user_name),
+        keep.known || gone.known,
+        keep.first_seen_ms.min(gone.first_seen_ms),
+        keep.last_seen_ms.max(gone.last_seen_ms),
+        keep.is_new && gone.is_new,
+    ])?;
+    conn.prepare_cached(
         "INSERT INTO device_ports(network_id, mac, port, seen_ms) \
          SELECT network_id, ?3, port, seen_ms FROM device_ports WHERE network_id = ?1 AND mac = ?2 \
          ON CONFLICT(network_id, mac, port) DO UPDATE SET seen_ms = MAX(seen_ms, excluded.seen_ms)",
-        params![network_id, gone.mac, keep.mac],
-    )?;
-    conn.execute(
-        "DELETE FROM device_ports WHERE network_id = ?1 AND mac = ?2",
-        params![network_id, gone.mac],
-    )?;
-    conn.execute(
-        "DELETE FROM devices WHERE network_id = ?1 AND mac = ?2",
-        params![network_id, gone.mac],
-    )?;
+    )?
+    .execute(params![network_id, gone.mac, keep.mac])?;
+    conn.prepare_cached("DELETE FROM device_ports WHERE network_id = ?1 AND mac = ?2")?
+        .execute(params![network_id, gone.mac])?;
+    conn.prepare_cached("DELETE FROM devices WHERE network_id = ?1 AND mac = ?2")?
+        .execute(params![network_id, gone.mac])?;
     Ok(())
 }
+
 #[cfg(test)]
 pub(super) mod fixtures {
     use std::net::Ipv4Addr;
@@ -425,7 +409,6 @@ pub(super) mod fixtures {
     pub fn plan(ts_ms: i64, upserts: Vec<DeviceUpsert>, events: Vec<DeviceEvent>) -> SweepPlan {
         let found = upserts.len() as u32;
         SweepPlan {
-            new_macs: vec![],
             baseline: false,
             upserts,
             events,
@@ -752,7 +735,7 @@ mod tests {
                 .unwrap();
             }
         }
-        let merge = |a: String, b: String| {
+        let merge = |a: [u8; 6], b: [u8; 6]| {
             job(
                 &f,
                 DeviceJob::Merge {
@@ -762,10 +745,10 @@ mod tests {
                 },
             );
         };
-        merge(format_mac(mac(5)), "00:00:00:00:00:99".into());
+        merge(mac(5), [0, 0, 0, 0, 0, 0x99]);
         assert_eq!(count(&f, "devices"), 2, "an unknown MAC is a no-op");
 
-        merge(format_mac(mac(5)), format_mac(mac(6)));
+        merge(mac(5), mac(6));
         assert!(row(&f, 5).is_none(), "the older MAC is gone");
         let r = row(&f, 6).unwrap();
         assert_eq!(r.1, 100, "earliest first_seen");

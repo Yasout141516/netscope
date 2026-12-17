@@ -1,4 +1,5 @@
-//! Scriptable `LanAccess` for tests (also reused by the app's own tests).
+//! Scriptable `LanAccess` and friends for tests, and the addresses they use
+//! (also reused by the app's own tests).
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -7,9 +8,45 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use super::mac::is_private_mac;
 use super::ports::PortProbe;
 use super::{ArpResult, LanAccess, MdnsHost, NameSource, NeighborEntry};
 use crate::probe::WinApiError;
+use crate::store::KnownDevice;
+
+/// The test router's MAC (a TP-Link prefix).
+pub const GW: [u8; 6] = [0x28, 0x87, 0xBA, 0x4C, 0x10, 0xA2];
+
+/// `192.168.0.n`, on the test LAN.
+pub fn ip(n: u8) -> Ipv4Addr {
+    Ipv4Addr::new(192, 168, 0, n)
+}
+
+/// A device MAC with a registered vendor prefix.
+pub fn mac(n: u8) -> [u8; 6] {
+    [0x50, 0xA6, 0xD8, 0x00, 0x00, n]
+}
+
+/// A private (locally administered) MAC.
+pub fn private(n: u8) -> [u8; 6] {
+    [0x02, 0x00, 0x00, 0x00, 0x00, n]
+}
+
+/// A stored device at `ip(n)`; nothing else is known about it.
+pub fn known(mac: [u8; 6], n: u8, hostname: Option<&str>) -> KnownDevice {
+    KnownDevice {
+        mac,
+        ip: ip(n),
+        vendor: None,
+        hostname: hostname.map(str::to_string),
+        origin: None,
+        services: vec![],
+        ports: vec![],
+        private_mac: is_private_mac(mac),
+        last_seen_ms: 0,
+        ports_checked_ms: None,
+    }
+}
 
 #[derive(Default)]
 pub struct FakeLan {

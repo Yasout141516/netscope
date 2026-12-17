@@ -4,8 +4,7 @@
 use std::ffi::c_void;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{GetLastError, HANDLE};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -13,7 +12,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 
 use super::dns::{build_query, parse_response};
-use super::{ProbeResult, Prober, WinApiError};
+use super::{fresh_id, ip_to_u32, ProbeResult, Prober, WinApiError};
 
 const IP_SUCCESS: u32 = 0;
 const IP_DEST_NET_UNREACHABLE: u32 = 11002;
@@ -62,18 +61,8 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-fn next_id() -> u16 {
-    static COUNTER: AtomicU16 = AtomicU16::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let c = COUNTER.fetch_add(1, Ordering::Relaxed);
-    ((nanos ^ (nanos >> 16)) as u16) ^ c.wrapping_mul(0x9E37)
-}
-
 fn icmp_v4(handle: &IcmpHandle, target: Ipv4Addr, ttl: u8, timeout: Duration) -> ProbeResult {
-    let dest = u32::from_ne_bytes(target.octets());
+    let dest = ip_to_u32(target);
     let payload = [0u8; 32];
     let opts = IP_OPTION_INFORMATION {
         Ttl: ttl,
@@ -157,7 +146,7 @@ fn dns_probe(server: IpAddr, name: &str, timeout: Duration) -> ProbeResult {
     if let Err(e) = sock.connect((server, 53)) {
         return io_error("connect", &e);
     }
-    let id = next_id();
+    let id = fresh_id();
     if sock.send(&build_query(id, name)).is_err() {
         return ProbeResult::Timeout;
     }

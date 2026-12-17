@@ -9,17 +9,13 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::Networking::WinSock::{NlnsReachable, AF_INET};
 
 use super::{ArpResult, LanAccess, NeighborEntry};
-use crate::probe::WinApiError;
+use crate::probe::{ip_to_u32, WinApiError};
 
 const ERROR_GEN_FAILURE: u32 = 31;
 const ERROR_BAD_NET_NAME: u32 = 67;
 const ERROR_NOT_FOUND: u32 = 1168;
 
 pub struct WinLan;
-
-fn ip_to_u32(ip: Ipv4Addr) -> u32 {
-    u32::from_ne_bytes(ip.octets())
-}
 
 /// Maps a `SendARP` outcome: no device at the address is not an error.
 fn arp_outcome(code: u32, mac: [u8; 6], len: u32) -> ArpResult {

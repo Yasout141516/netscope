@@ -14,7 +14,7 @@ use super::ports::PortProbe;
 use super::reconcile::{match_rotations, plan_sweep, SweepCtx};
 use super::subnet::targets;
 use super::sweep::sweep;
-use super::{ArpResult, LanAccess, MdnsHost, NameSource, ScanError, ScanKind, SweepScope};
+use super::{ArpResult, LanAccess, NameSource, ScanError, ScanKind, SweepScope};
 use crate::monitor::IfaceSource;
 use crate::net::iface::IfaceInfo;
 use crate::store::KnownDevice;
@@ -47,7 +47,6 @@ impl Default for ScanConfig {
 }
 
 pub struct ScanRequest {
-    pub network_id: String,
     pub kind: ScanKind,
     pub scope: SweepScope,
     pub now_ms: i64,
@@ -98,7 +97,7 @@ pub trait ScanSink: Sync {
     /// that puts traffic on the wire and before every write.
     fn still_current(&self) -> bool;
     fn progress(&self, p: ScanProgress);
-    fn apply_sweep(&self, plan: SweepPlan);
+    fn apply_sweep(&self, plan: &SweepPlan);
     fn apply_facts(
         &self,
         facts: Vec<DeviceFacts>,
@@ -112,8 +111,8 @@ pub trait ScanSink: Sync {
 struct Monotonic<'a> {
     phase: ScanPhase,
     sink: &'a dyn ScanSink,
-    last: Mutex<Option<u32>>,
-    closed: Mutex<bool>,
+    /// The highest `done` sent so far, and whether `total/total` was sent.
+    state: Mutex<(Option<u32>, bool)>,
 }
 
 impl<'a> Monotonic<'a> {
@@ -121,19 +120,16 @@ impl<'a> Monotonic<'a> {
         Self {
             phase,
             sink,
-            last: Mutex::new(None),
-            closed: Mutex::new(false),
+            state: Mutex::new((None, false)),
         }
     }
 
     fn send(&self, done: u32, total: u32) {
         // Held across the call so two threads cannot deliver out of order.
-        let Ok(mut last) = self.last.lock() else {
+        let Ok(mut state) = self.state.lock() else {
             return;
         };
-        let Ok(mut closed) = self.closed.lock() else {
-            return;
-        };
+        let (last, closed) = &mut *state;
         let forward = last.is_none_or(|l| done > l) || (done == total && !*closed);
         if !forward {
             return;
@@ -211,14 +207,6 @@ fn enrich_targets(
         .collect()
 }
 
-struct Swept {
-    plan: SweepPlan,
-    sweep_ms: u32,
-    mdns: Vec<MdnsHost>,
-    addresses: u32,
-    capped_from: Option<u32>,
-}
-
 pub fn run_scan(
     deps: &ScanDeps,
     cfg: &ScanConfig,
@@ -230,13 +218,11 @@ pub fn run_scan(
     let (iface, gateway) = current_iface(deps)?;
     let target_set = targets(&iface, req.scope)?;
     let this_pc = deps.lan.own_mac().map(|m| (iface.ipv4, m));
-    let addresses = target_set.addrs.len() as u32;
-    let capped_from = target_set.capped_from;
     let browse_with_sweep = matches!(req.kind, ScanKind::Manual | ScanKind::Join);
 
     // Phase 1: sweep and store the devices, with mDNS listening alongside.
     ensure_current(sink)?;
-    let swept = std::thread::scope(|s| -> Result<Swept, ScanError> {
+    let (plan, mut mdns) = std::thread::scope(|s| -> Result<_, ScanError> {
         let mdns = browse_with_sweep
             .then(|| s.spawn(|| deps.names.mdns_browse(iface.ipv4, cfg.mdns_window)));
         let progress = Monotonic::new(ScanPhase::Sweep, sink);
@@ -257,34 +243,22 @@ pub fn run_scan(
                 gateway,
                 this_pc,
                 sweep_ms,
-                addresses,
-                capped_from,
+                addresses: target_set.addrs.len() as u32,
+                capped_from: target_set.capped_from,
             },
         );
         ensure_current(sink)?;
-        sink.apply_sweep(plan.clone());
+        sink.apply_sweep(&plan);
         let mdns = match mdns {
             Some(h) => h.join().unwrap_or_default(),
             None => Vec::new(),
         };
-        Ok(Swept {
-            plan,
-            sweep_ms,
-            mdns,
-            addresses,
-            capped_from,
-        })
+        Ok((plan, mdns))
     })?;
-    let Swept {
-        plan,
-        sweep_ms,
-        mut mdns,
-        addresses,
-        capped_from,
-    } = swept;
+    let new_macs = plan.new_macs();
 
     // Phase 2: names and ports.
-    if req.kind == ScanKind::Light && !plan.new_macs.is_empty() {
+    if req.kind == ScanKind::Light && !new_macs.is_empty() {
         ensure_current(sink)?;
         mdns = deps.names.mdns_browse(iface.ipv4, cfg.mdns_window);
     }
@@ -304,7 +278,7 @@ pub fn run_scan(
     let seen_macs: Vec<[u8; 6]> = plan.upserts.iter().map(|u| u.mac).collect();
     let new_facts: Vec<DeviceFacts> = facts
         .iter()
-        .filter(|f| plan.new_macs.contains(&f.mac))
+        .filter(|f| new_macs.contains(&f.mac))
         .cloned()
         .collect();
     let rotations = match_rotations(existing, &seen_macs, &new_facts);
@@ -348,10 +322,10 @@ pub fn run_scan(
         found: plan.scan.found,
         new_devices,
         baseline: plan.baseline,
-        sweep_ms,
+        sweep_ms: plan.scan.sweep_ms,
         total_ms: started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
-        addresses,
-        capped_from,
+        addresses: plan.scan.addresses,
+        capped_from: plan.scan.capped_from,
     })
 }
 
@@ -383,7 +357,6 @@ fn still_at_its_address(
 pub fn run_identify(
     deps: &ScanDeps,
     cfg: &ScanConfig,
-    _network_id: &str,
     target: &KnownDevice,
     sink: &dyn ScanSink,
 ) -> Result<DeviceFacts, ScanError> {
@@ -426,9 +399,10 @@ pub fn run_identify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discover::fake::{FakeLan, FakeNames, FakePorts};
+    use crate::discover::fake::{ip, mac, private, FakeLan, FakeNames, FakePorts, GW};
     use crate::discover::mac::format_mac;
     use crate::discover::ports::PORTS;
+    use crate::discover::MdnsHost;
     use crate::monitor::test_support::{home_iface, FakeIface};
     use crate::net::iface::IfaceInfo;
     use std::net::Ipv4Addr;
@@ -438,32 +412,14 @@ mod tests {
 
     const NOW: i64 = 1_700_000_000_000;
     const HOUR: i64 = 3_600_000;
-    const GW: [u8; 6] = [0x28, 0x87, 0xBA, 0x4C, 0x10, 0xA2];
 
-    fn ip(n: u8) -> Ipv4Addr {
-        Ipv4Addr::new(192, 168, 0, n)
-    }
-
-    fn mac(n: u8) -> [u8; 6] {
-        [0x50, 0xA6, 0xD8, 0x00, 0x00, n]
-    }
-
-    fn private(n: u8) -> [u8; 6] {
-        [0x02, 0x00, 0x00, 0x00, 0x00, n]
-    }
-
+    /// Seen an hour ago, with its vendor and when its ports were checked.
     fn known(mac: [u8; 6], n: u8, hostname: Option<&str>, checked: Option<i64>) -> KnownDevice {
         KnownDevice {
-            mac,
-            ip: ip(n),
             vendor: crate::discover::mac::vendor(mac).map(str::to_string),
-            hostname: hostname.map(str::to_string),
-            origin: None,
-            services: vec![],
-            ports: vec![],
-            private_mac: crate::discover::mac::is_private_mac(mac),
             last_seen_ms: NOW - HOUR,
             ports_checked_ms: checked,
+            ..crate::discover::fake::known(mac, n, hostname)
         }
     }
 
@@ -540,8 +496,8 @@ mod tests {
         fn progress(&self, p: ScanProgress) {
             self.log.lock().unwrap().push(Call::Progress(p));
         }
-        fn apply_sweep(&self, plan: SweepPlan) {
-            self.log.lock().unwrap().push(Call::Sweep(plan));
+        fn apply_sweep(&self, plan: &SweepPlan) {
+            self.log.lock().unwrap().push(Call::Sweep(plan.clone()));
         }
         fn apply_facts(
             &self,
@@ -599,7 +555,6 @@ mod tests {
 
     fn req(kind: ScanKind) -> ScanRequest {
         ScanRequest {
-            network_id: "net".into(),
             kind,
             scope: SweepScope::Capped,
             now_ms: NOW,
@@ -661,7 +616,7 @@ mod tests {
         let plan = sink.plan();
         assert_eq!(plan.upserts.len(), 3);
         assert!(plan.upserts.iter().any(|u| u.mac == pc && u.insert_known));
-        assert!(plan.new_macs.is_empty());
+        assert!(plan.new_macs().is_empty());
     }
 
     #[test]
@@ -1051,7 +1006,7 @@ mod tests {
         f.run(ScanKind::Light, &existing, &RecordingSink::new())
             .unwrap();
         let target = known(mac(3), 3, None, None);
-        run_identify(&f.deps(), &cfg(), "net", &target, &RecordingSink::new()).unwrap();
+        run_identify(&f.deps(), &cfg(), &target, &RecordingSink::new()).unwrap();
         assert_eq!(f.names.mdns_ifaces(), vec![own, own, own]);
     }
 
@@ -1062,7 +1017,7 @@ mod tests {
         let f = Fixture::new(lan_with(&[(mac(9), 9)]), names, ports);
         let target = known(mac(9), 9, None, None);
         let sink = RecordingSink::new();
-        let got = run_identify(&f.deps(), &cfg(), "net", &target, &sink).unwrap();
+        let got = run_identify(&f.deps(), &cfg(), &target, &sink).unwrap();
         assert_eq!(got.mac, mac(9));
         assert_eq!(got.hostname.as_deref(), Some("tv"));
         assert_eq!(got.open_ports, Some(vec![8008]));
@@ -1082,7 +1037,7 @@ mod tests {
             let f = Fixture::new(lan, names, FakePorts::default().open(ip(9), 8008));
             let target = known(mac(9), 9, Some("phone"), None);
             let sink = RecordingSink::new();
-            let e = run_identify(&f.deps(), &cfg(), "net", &target, &sink).unwrap_err();
+            let e = run_identify(&f.deps(), &cfg(), &target, &sink).unwrap_err();
             assert_eq!(e, ScanError::NotAnswering);
             assert_eq!(
                 e.to_string(),
@@ -1107,13 +1062,13 @@ mod tests {
         );
         let mut target = known(pc, 0, None, None);
         target.ip = own_ip;
-        run_identify(&f.deps(), &cfg(), "net", &target, &RecordingSink::new()).unwrap();
+        run_identify(&f.deps(), &cfg(), &target, &RecordingSink::new()).unwrap();
         assert_eq!(f.lan.resolve_calls(), 0);
 
         // this PC has a new address since: the stored one is stale
         target.ip = ip(77);
         let sink = RecordingSink::new();
-        let e = run_identify(&f.deps(), &cfg(), "net", &target, &sink).unwrap_err();
+        let e = run_identify(&f.deps(), &cfg(), &target, &sink).unwrap_err();
         assert_eq!(e, ScanError::NotAnswering);
         assert!(!sink.wrote());
     }
@@ -1131,13 +1086,13 @@ mod tests {
             ..home_iface()
         });
         let sink = RecordingSink::new();
-        let e = run_identify(&f.deps(), &cfg(), "net", &target, &sink).unwrap_err();
+        let e = run_identify(&f.deps(), &cfg(), &target, &sink).unwrap_err();
         assert_eq!(e, ScanError::Vpn);
         assert_eq!(f.ports.calls(), 0);
 
         f.iface.set(home_iface());
         let sink = RecordingSink::changing_after(0);
-        let e = run_identify(&f.deps(), &cfg(), "net", &target, &sink).unwrap_err();
+        let e = run_identify(&f.deps(), &cfg(), &target, &sink).unwrap_err();
         assert_eq!(e, ScanError::NetworkChanged);
         assert!(!sink.wrote());
         assert_eq!(f.lan.resolve_calls(), 0);

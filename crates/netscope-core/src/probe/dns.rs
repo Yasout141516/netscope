@@ -45,15 +45,19 @@ impl fmt::Display for DnsParseError {
 
 impl std::error::Error for DnsParseError {}
 
-/// Build an A query with RD set. An unparseable name falls back to the root name.
-pub fn build_query(id: u16, name: &str) -> Vec<u8> {
+/// A one-question query with RD set.
+pub(crate) fn build_dns_query(id: u16, name: Name, rtype: RecordType) -> Vec<u8> {
     let mut msg = Message::new(id, MessageType::Query, OpCode::Query);
     msg.metadata.recursion_desired = true;
+    msg.add_query(Query::query(name, rtype));
+    msg.to_vec().expect("DNS query serialises")
+}
+
+/// Build an A query with RD set. An unparseable name falls back to the root name.
+pub fn build_query(id: u16, name: &str) -> Vec<u8> {
     let parsed = Name::from_ascii(name);
     debug_assert!(parsed.is_ok(), "unparseable DNS name: {name:?}");
-    let qname = parsed.unwrap_or_else(|_| Name::root());
-    msg.add_query(Query::query(qname, RecordType::A));
-    msg.to_vec().expect("DNS query serialises")
+    build_dns_query(id, parsed.unwrap_or_else(|_| Name::root()), RecordType::A)
 }
 
 /// `Ok(true)` for NOERROR with at least one answer, `Ok(false)` for any other

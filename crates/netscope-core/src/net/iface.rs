@@ -118,13 +118,16 @@ pub fn network_label(ssid: Option<&str>, id: &str) -> String {
     }
 }
 
+/// The netmask of a `/prefix` network; prefixes over 32 count as 32.
+pub(crate) fn prefix_mask(prefix: u8) -> u32 {
+    match prefix.min(32) {
+        0 => 0,
+        p => u32::MAX << (32 - u32::from(p)),
+    }
+}
+
 pub fn in_lan(ip: Ipv4Addr, iface: &IfaceInfo) -> bool {
-    let prefix = u32::from(iface.prefix_len.min(32));
-    let mask = if prefix == 0 {
-        0
-    } else {
-        u32::MAX << (32 - prefix)
-    };
+    let mask = prefix_mask(iface.prefix_len);
     u32::from(ip) & mask == u32::from(iface.ipv4) & mask
 }
 

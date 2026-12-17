@@ -40,6 +40,26 @@ pub enum ScanKind {
     Light,
 }
 
+impl ScanKind {
+    /// The text stored in `device_scans.kind`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScanKind::Manual => "manual",
+            ScanKind::Join => "join",
+            ScanKind::Light => "light",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "manual" => Some(ScanKind::Manual),
+            "join" => Some(ScanKind::Join),
+            "light" => Some(ScanKind::Light),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Neighbor {
     pub ip: Ipv4Addr,

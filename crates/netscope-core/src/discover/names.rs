@@ -4,10 +4,12 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
-use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::op::{Message, ResponseCode};
 use hickory_proto::rr::{Name, RData, RecordType};
 
 use super::{mdns, netbios, MdnsHost, NameSource};
+use crate::probe::dns::build_dns_query;
+use crate::probe::fresh_id;
 
 const DNS_PORT: u16 = 53;
 const NETBIOS_PORT: u16 = 137;
@@ -17,10 +19,7 @@ pub fn build_ptr_query(id: u16, ip: Ipv4Addr) -> Vec<u8> {
     let [a, b, c, d] = ip.octets();
     let qname = Name::from_ascii(format!("{d}.{c}.{b}.{a}.in-addr.arpa."))
         .expect("an in-addr.arpa name parses");
-    let mut msg = Message::new(id, MessageType::Query, OpCode::Query);
-    msg.metadata.recursion_desired = true;
-    msg.add_query(Query::query(qname, RecordType::PTR));
-    msg.to_vec().expect("DNS query serialises")
+    build_dns_query(id, qname, RecordType::PTR)
 }
 
 /// The first label of the first PTR answer. `None` on an id mismatch, an error
@@ -97,16 +96,6 @@ fn udp_exchange(
     }
 }
 
-/// A transaction id that differs between calls and sockets.
-fn fresh_id() -> u16 {
-    use std::sync::atomic::{AtomicU16, Ordering};
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    (nanos as u16) ^ NEXT.fetch_add(0x9E37, Ordering::Relaxed)
-}
-
 /// The real name sources. Each call opens its own socket, so it is safe to call
 /// from several threads at once.
 pub struct NetNames;
@@ -141,6 +130,7 @@ impl NameSource for NetNames {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hickory_proto::op::OpCode;
     use hickory_proto::rr::rdata::PTR;
     use hickory_proto::rr::Record;
 

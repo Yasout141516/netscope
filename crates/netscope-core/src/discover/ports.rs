@@ -1,6 +1,5 @@
 //! TCP port checks for the ports that say what a device is.
 
-use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -45,24 +44,9 @@ impl PortProbe for TcpPortProbe {
     }
 }
 
-/// Probes every port in `PORTS` on every IP. Each IP maps to its open ports, ascending.
-pub fn probe_ports(
-    p: &dyn PortProbe,
-    ips: &[Ipv4Addr],
-    concurrency: usize,
-    timeout: Duration,
-) -> HashMap<Ipv4Addr, Vec<u16>> {
-    let found = Mutex::new(HashMap::new());
-    probe_each(p, ips, concurrency, timeout, &|i, open| {
-        if let Ok(mut m) = found.lock() {
-            m.insert(ips[i], open);
-        }
-    });
-    found.into_inner().unwrap_or_default()
-}
-
-/// Like `probe_ports`, but calls `on_ip(index, open_ports)` as soon as each IP's
-/// ports have all been tried. The connection cap is shared across all IPs.
+/// Probes every port in `PORTS` on every IP, calling `on_ip(index,
+/// open_ports)` (ascending) as soon as each IP's ports have all been tried.
+/// The connection cap is shared across all IPs.
 pub(crate) fn probe_each(
     p: &dyn PortProbe,
     ips: &[Ipv4Addr],
@@ -101,8 +85,23 @@ pub(crate) fn probe_each(
 mod tests {
     use super::*;
     use crate::discover::fake::FakePorts;
+    use std::collections::HashMap;
     use std::net::Ipv4Addr;
     use std::time::Duration;
+
+    /// Each IP's open ports, ascending.
+    fn probe_ports(
+        p: &dyn PortProbe,
+        ips: &[Ipv4Addr],
+        concurrency: usize,
+        timeout: Duration,
+    ) -> HashMap<Ipv4Addr, Vec<u16>> {
+        let found = Mutex::new(HashMap::new());
+        probe_each(p, ips, concurrency, timeout, &|i, open| {
+            found.lock().unwrap().insert(ips[i], open);
+        });
+        found.into_inner().unwrap()
+    }
 
     #[test]
     fn port_list_is_the_spec_list() {

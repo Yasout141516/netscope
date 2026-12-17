@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 
 use super::{ScanError, SweepScope};
-use crate::net::iface::IfaceInfo;
+use crate::net::iface::{prefix_mask, IfaceInfo};
 
 /// Capped sweeps cover the /22 around this PC.
 const CAP_PREFIX: u8 = 22;
@@ -17,14 +17,6 @@ pub struct Targets {
     pub capped_from: Option<u32>,
 }
 
-fn mask(prefix: u8) -> u32 {
-    if prefix == 0 {
-        0
-    } else {
-        u32::MAX << (32 - u32::from(prefix))
-    }
-}
-
 pub fn targets(iface: &IfaceInfo, scope: SweepScope) -> Result<Targets, ScanError> {
     let gateway = iface.gateway.ok_or(ScanError::NoGateway)?;
     let own = u32::from(iface.ipv4);
@@ -32,8 +24,8 @@ pub fn targets(iface: &IfaceInfo, scope: SweepScope) -> Result<Targets, ScanErro
     let hosts = ((1u64 << (32 - u32::from(p))).saturating_sub(2)).min(u64::from(u32::MAX)) as u32;
 
     let collect = |prefix: u8| -> Vec<Ipv4Addr> {
-        let net = own & mask(prefix);
-        let bcast = net | !mask(prefix);
+        let net = own & prefix_mask(prefix);
+        let bcast = net | !prefix_mask(prefix);
         (net + 1..bcast)
             .filter(|a| *a != own)
             .map(Ipv4Addr::from)

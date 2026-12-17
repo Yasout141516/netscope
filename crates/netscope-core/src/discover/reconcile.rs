@@ -52,7 +52,6 @@ pub fn plan_sweep(existing: &[KnownDevice], seen: &[Neighbor], ctx: &SweepCtx) -
     let stored: HashSet<[u8; 6]> = existing.iter().map(|d| d.mac).collect();
 
     let mut upserts = Vec::with_capacity(rows.len());
-    let mut new_macs = Vec::new();
     let mut events = Vec::new();
     for n in &rows {
         let is_pc = ctx.this_pc.is_some_and(|(_, m)| m == n.mac);
@@ -62,7 +61,6 @@ pub fn plan_sweep(existing: &[KnownDevice], seen: &[Neighbor], ctx: &SweepCtx) -
         let vendor = vendor(n.mac).map(str::to_string);
         let insert_new = !baseline && !infra && !stored.contains(&n.mac);
         if insert_new {
-            new_macs.push(n.mac);
             let detail = if private_mac {
                 "private MAC".to_string()
             } else {
@@ -103,7 +101,6 @@ pub fn plan_sweep(existing: &[KnownDevice], seen: &[Neighbor], ctx: &SweepCtx) -
     ));
     SweepPlan {
         upserts,
-        new_macs,
         baseline,
         events,
         scan: ScanRecord {
@@ -166,44 +163,15 @@ pub fn match_rotations(
 mod tests {
     use super::*;
     use crate::discover::enrich::DeviceFacts;
+    use crate::discover::fake::{ip, known, mac, private, GW};
     use crate::discover::kind::DeviceKind;
     use crate::discover::mac::format_mac;
     use crate::discover::{Neighbor, ScanKind};
-    use crate::store::KnownDevice;
-    use std::net::Ipv4Addr;
 
-    const GW: [u8; 6] = [0x28, 0x87, 0xBA, 0x4C, 0x10, 0xA2];
     const PC: [u8; 6] = [0x50, 0xA6, 0xD8, 0x00, 0x00, 0xEE];
-
-    fn ip(n: u8) -> Ipv4Addr {
-        Ipv4Addr::new(192, 168, 0, n)
-    }
-
-    fn mac(n: u8) -> [u8; 6] {
-        [0x50, 0xA6, 0xD8, 0x00, 0x00, n]
-    }
-
-    fn private(n: u8) -> [u8; 6] {
-        [0x02, 0x00, 0x00, 0x00, 0x00, n]
-    }
 
     fn seen(mac: [u8; 6], n: u8) -> Neighbor {
         Neighbor { mac, ip: ip(n) }
-    }
-
-    fn known(mac: [u8; 6], n: u8, hostname: Option<&str>) -> KnownDevice {
-        KnownDevice {
-            mac,
-            ip: ip(n),
-            vendor: None,
-            hostname: hostname.map(str::to_string),
-            origin: None,
-            services: vec![],
-            ports: vec![],
-            private_mac: mac[0] & 2 != 0,
-            last_seen_ms: 0,
-            ports_checked_ms: None,
-        }
     }
 
     fn ctx() -> SweepCtx {
@@ -236,7 +204,7 @@ mod tests {
         let plan = plan_sweep(&[], &rows, &ctx());
         assert!(plan.baseline);
         assert!(plan.upserts.iter().all(|u| !u.insert_new));
-        assert!(plan.new_macs.is_empty());
+        assert!(plan.new_macs().is_empty());
         assert!(plan.events.iter().all(|e| e.kind != "device.joined"));
     }
 
@@ -246,14 +214,14 @@ mod tests {
         let rows = [seen(mac(2), 2), seen(mac(3), 3), seen(private(4), 4)];
         let plan = plan_sweep(&existing, &rows, &ctx());
         assert!(!plan.baseline);
-        assert_eq!(plan.new_macs, vec![mac(3), private(4)]);
+        assert_eq!(plan.new_macs(), vec![mac(3), private(4)]);
         let new: Vec<_> = plan
             .upserts
             .iter()
             .filter(|u| u.insert_new)
             .map(|u| u.mac)
             .collect();
-        assert_eq!(new, plan.new_macs);
+        assert_eq!(new, plan.new_macs());
         let joined: Vec<_> = plan
             .events
             .iter()
@@ -279,7 +247,7 @@ mod tests {
         assert!(pc.insert_known && !pc.insert_new);
         assert_eq!(pc.kind, Some(DeviceKind::ThisPc));
         assert_eq!(pc.ip, ip(245));
-        assert!(plan.new_macs.is_empty());
+        assert!(plan.new_macs().is_empty());
         assert!(plan.events.iter().all(|e| e.kind != "device.joined"));
     }
 

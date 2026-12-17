@@ -379,11 +379,11 @@ impl ScanSink for AppSink {
         self.events.progress(p);
     }
 
-    fn apply_sweep(&self, plan: SweepPlan) {
-        let new_macs = plan.new_macs.iter().copied().map(format_mac).collect();
+    fn apply_sweep(&self, plan: &SweepPlan) {
+        let new_macs = plan.new_macs().into_iter().map(format_mac).collect();
         self.writer.device_job(DeviceJob::ApplySweep {
             network_id: self.network_id.clone(),
-            plan,
+            plan: plan.clone(),
         });
         self.writer.flush();
         self.changed(new_macs);
@@ -438,7 +438,6 @@ async fn scan_job(job: Job, kind: ScanKind, scope: SweepScope) -> Result<ScanRep
     let sink = sink_for(&job, now_ms);
     let deps = (job.deps)();
     let req = ScanRequest {
-        network_id: job.network_id.clone(),
         kind,
         scope,
         now_ms,
@@ -481,9 +480,8 @@ async fn identify_job(job: Job, mac: [u8; 6]) -> Outcome {
         .ok_or_else(|| DEVICE_GONE.to_string())?;
     let sink = sink_for(&job, system_clock()());
     let deps = (job.deps)();
-    let network_id = job.network_id.clone();
     tokio::task::spawn_blocking(move || {
-        run_identify(&deps, &ScanConfig::default(), &network_id, &target, &sink)
+        run_identify(&deps, &ScanConfig::default(), &target, &sink)
     })
     .await
     .map_err(blocking_failed)?
@@ -647,11 +645,10 @@ pub async fn merge_devices_impl(state: &AppState, mac_a: &str, mac_b: &str) -> R
     if a == b {
         return Err(PICK_TWO.to_string());
     }
-    let (a, b) = (format_mac(a), format_mac(b));
     let now_ms = system_clock()();
     // The writer treats an unknown MAC as a no-op, so check both exist here.
-    for mac in [&a, &b] {
-        match state.reads.device(&id, mac, now_ms).await {
+    for mac in [a, b] {
+        match state.reads.device(&id, &format_mac(mac), now_ms).await {
             Ok(_) => {}
             Err(StoreError::NotFound) => return Err(PICK_TWO.to_string()),
             Err(e) => return Err(read_failed(e)),

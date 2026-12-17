@@ -63,6 +63,13 @@ struct Names {
     netbios: Option<String>,
 }
 
+/// What the workers found for one target.
+#[derive(Default)]
+struct Found {
+    names: Names,
+    ports: Vec<u16>,
+}
+
 /// Counts a target as done once both its name and port work have finished.
 struct Progress<'a> {
     remaining: Vec<AtomicUsize>,
@@ -112,10 +119,9 @@ pub fn enrich(
         done: AtomicUsize::new(0),
         on_done,
     };
-    let looked_up: Vec<Mutex<Names>> = targets.iter().map(|_| Mutex::default()).collect();
-    let port_ips: Vec<Ipv4Addr> = targets.iter().filter(|t| t.ports).map(|t| t.ip).collect();
+    let found: Vec<Mutex<Found>> = targets.iter().map(|_| Mutex::default()).collect();
     let port_targets: Vec<usize> = (0..targets.len()).filter(|i| targets[*i].ports).collect();
-    let found_ports: Mutex<HashMap<Ipv4Addr, Vec<u16>>> = Mutex::default();
+    let port_ips: Vec<Ipv4Addr> = port_targets.iter().map(|i| targets[*i].ip).collect();
 
     let next = AtomicUsize::new(0);
     let workers = cfg.name_concurrency.max(1).min(targets.len());
@@ -126,8 +132,8 @@ pub fn enrich(
                 let Some(t) = targets.get(i) else { break };
                 if t.names {
                     let n = lookup_names(names, router, t.ip, cfg.name_timeout);
-                    if let Ok(mut slot) = looked_up[i].lock() {
-                        *slot = n;
+                    if let Ok(mut slot) = found[i].lock() {
+                        slot.names = n;
                     }
                 }
                 progress.finish_part(i);
@@ -141,23 +147,23 @@ pub fn enrich(
                     cfg.port_concurrency,
                     cfg.port_timeout,
                     &|k, open| {
-                        if let Ok(mut m) = found_ports.lock() {
-                            m.insert(port_ips[k], open);
+                        let i = port_targets[k];
+                        if let Ok(mut slot) = found[i].lock() {
+                            slot.ports = open;
                         }
-                        progress.finish_part(port_targets[k]);
+                        progress.finish_part(i);
                     },
                 );
             });
         }
     });
 
-    let found_ports = found_ports.into_inner().unwrap_or_default();
     let by_ip: HashMap<Ipv4Addr, &MdnsHost> = mdns.iter().map(|h| (h.ip, h)).collect();
     targets
         .iter()
-        .zip(looked_up)
-        .map(|(t, n)| {
-            let n = n.into_inner().unwrap_or_default();
+        .zip(found)
+        .map(|(t, found)| {
+            let Found { names: n, ports } = found.into_inner().unwrap_or_default();
             let m = by_ip.get(&t.ip);
             // Cleaned first, so a name with nothing printable falls through.
             let fresh = [
@@ -175,9 +181,7 @@ pub fn enrich(
                 Some(h) => h.services.clone(),
                 None => t.prior_services.clone(),
             };
-            let open_ports = t
-                .ports
-                .then(|| found_ports.get(&t.ip).cloned().unwrap_or_default());
+            let open_ports = t.ports.then_some(ports);
             let kind = guess_kind(&KindFacts {
                 is_gateway: t.is_gateway,
                 is_this_pc: t.is_this_pc,
