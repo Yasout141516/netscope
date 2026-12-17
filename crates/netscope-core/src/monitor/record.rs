@@ -80,7 +80,8 @@ const LATENCY_KEYS: [&str; 4] = ["router", "isp", "internet", "dns"];
 
 /// Writes `<dir>/<from_ms + 600000>.json` (the incident start) with the
 /// network's samples in `[from_ms, to_ms]`, grouped by timestamp. A timeout is
-/// `null`; a kind with no sample at a timestamp is omitted.
+/// `null`; a kind with no sample at a timestamp is omitted. Throughput is kept
+/// under `throughput` so a replay can see heavy own traffic.
 pub fn dump(
     conn: &Connection,
     network_id: &str,
@@ -105,7 +106,7 @@ pub fn dump(
             (1, Some(v)) => json!(v),
             _ => Value::Null,
         };
-        if LATENCY_KEYS.contains(&kind.as_str()) || kind == "wifi_rssi" {
+        if LATENCY_KEYS.contains(&kind.as_str()) || kind == "wifi_rssi" || kind == "throughput" {
             entry.insert(kind, v);
         }
     }
@@ -174,6 +175,33 @@ pub fn load_fixture(path: &Path) -> Result<Vec<Tick>, FixtureError> {
             })
         })
         .collect()
+}
+
+/// The `(ts_ms, bytes per second)` throughput readings of a dump, so a replay
+/// can judge heavy own traffic. Recordings made before the key existed have
+/// none.
+pub fn load_throughput(path: &Path) -> Result<Vec<(i64, f64)>, FixtureError> {
+    let text = fs::read_to_string(path)?;
+    let doc: Value =
+        serde_json::from_str(&text).map_err(|e| FixtureError::Malformed(e.to_string()))?;
+    let ticks = doc
+        .get("ticks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| FixtureError::Malformed("missing `ticks` array".into()))?;
+    let mut out = Vec::new();
+    for (i, t) in ticks.iter().enumerate() {
+        let (Some(ts), Some(v)) = (
+            t.get("ts_ms").and_then(Value::as_i64),
+            t.get("throughput").filter(|v| !v.is_null()),
+        ) else {
+            continue;
+        };
+        let v = v
+            .as_f64()
+            .ok_or_else(|| FixtureError::Malformed(format!("tick {i}: bad throughput")))?;
+        out.push((ts, v));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -248,6 +276,26 @@ mod tests {
         assert_eq!(t[1].router, Obs::Rtt(5.0));
         assert_eq!(t[1].isp, Obs::Missing);
         assert_eq!(t[1].wifi_rssi, None);
+    }
+
+    #[test]
+    fn dump_keeps_throughput_and_old_dumps_have_none() {
+        // Minor 3: heavy own traffic must replay.
+        let dir = tempfile::tempdir().unwrap();
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE samples(network_id TEXT, kind TEXT, ts_ms INTEGER, value REAL, ok INTEGER);
+             INSERT INTO samples VALUES ('n','router',1000,4.5,1);
+             INSERT INTO samples VALUES ('n','throughput',1000,9000000.0,1);
+             INSERT INTO samples VALUES ('n','router',2000,5.0,1);",
+        )
+        .unwrap();
+        let p = dump(&c, "n", 0, 5000, dir.path()).unwrap();
+        assert_eq!(load_throughput(&p).unwrap(), vec![(1000, 9e6)]);
+        assert_eq!(load_fixture(&p).unwrap().len(), 2);
+        let old = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/handmade_router_outage.json");
+        assert!(load_throughput(&old).unwrap().is_empty());
     }
 
     #[test]

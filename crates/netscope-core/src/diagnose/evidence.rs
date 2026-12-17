@@ -3,8 +3,8 @@
 
 use super::{layer_index, Judgement, LayerEvidence, LayerFacts, LAYER_ORDER};
 use crate::model::{Layer, Sample, SampleKind};
-use crate::monitor::detector::p95_sorted;
-use crate::monitor::Thresholds;
+use crate::monitor::detector::{p95_sorted, RING};
+use crate::monitor::{Thresholds, TICK_MS};
 use crate::store::nearest_rank;
 
 const MIN_SAMPLES: u32 = 6;
@@ -77,6 +77,45 @@ pub fn stats_from_samples(
         over_threshold: over,
         max_timeout_run: Some(max_run),
     }
+}
+
+/// The window an incident is judged over, shared by the writer at close, the
+/// stored-incident diagnosis and the replay tests.
+///
+/// The detector opens an incident inside its ring, so the bad samples that
+/// opened it can start up to `RING - 1` ticks before `start_ms`; it closes
+/// only after `RECOVERY_STREAK` clean ticks, which say nothing about the
+/// problem. So the window runs from `start_ms - (RING - 1) * TICK` to the last
+/// router, internet or DNS sample in `[start_ms, end_ms]` that was not clean
+/// (a timeout, or over its threshold), or `end_ms` when there is none (for
+/// example when only roll-ups are left). The provider hop never holds an
+/// incident open, so it does not move the end either.
+pub fn incident_evidence_window(
+    start_ms: i64,
+    end_ms: i64,
+    samples: &[Sample],
+    thresholds: &Thresholds,
+) -> (i64, i64) {
+    let from = start_ms - (RING as i64 - 1) * TICK_MS;
+    let limit = |kind: SampleKind| match kind {
+        SampleKind::Router => Some(thresholds.router_ms),
+        SampleKind::Internet => Some(thresholds.internet_ms),
+        SampleKind::Dns => Some(thresholds.dns_ms),
+        _ => None,
+    };
+    let to = samples
+        .iter()
+        .filter(|s| s.ts_ms >= start_ms && s.ts_ms <= end_ms)
+        .filter(|s| {
+            limit(s.kind).is_some_and(|t| match s.value.filter(|v| s.ok && v.is_finite()) {
+                Some(v) => v > t,
+                None => true,
+            })
+        })
+        .map(|s| s.ts_ms)
+        .max()
+        .unwrap_or(end_ms);
+    (from, to)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -508,6 +547,41 @@ mod tests {
         let v = verdict(&evidence(&inp), Mode::Now);
         let wifi = &v.layers[crate::diagnose::layer_index(Layer::Wifi)];
         assert_eq!(wifi.evidence, "Wi-Fi signal looked fine: median -60 dBm.");
+    }
+
+    #[test]
+    fn the_incident_window_starts_with_the_ring_and_ends_at_the_last_bad_sample() {
+        use crate::monitor::detector::{RECOVERY_STREAK, RING};
+        use crate::monitor::TICK_MS;
+        let t = Thresholds::default();
+        let start = 1_000_000;
+        // Detector shape: the last bad sample, then RECOVERY_STREAK clean ticks.
+        let last_bad = start + 3 * TICK_MS;
+        let end = last_bad + i64::from(RECOVERY_STREAK) * TICK_MS;
+        let at = |kind, ts, v| Sample {
+            network_id: "n".into(),
+            kind,
+            ts_ms: ts,
+            value: v,
+            ok: v.is_some(),
+        };
+        let mut smp = vec![
+            at(SampleKind::Router, start, None),
+            at(SampleKind::Dns, last_bad, Some(400.0)), // over its threshold
+            at(SampleKind::Isp, end - TICK_MS, None),   // the hop never holds it open
+            at(SampleKind::Router, end, Some(4.0)),
+        ];
+        let from = start - (RING as i64 - 1) * TICK_MS;
+        assert_eq!(
+            incident_evidence_window(start, end, &smp, &t),
+            (from, last_bad)
+        );
+        // Nothing non-clean in the window: the stored end.
+        smp.retain(|s| s.kind == SampleKind::Router && s.value.is_some());
+        assert_eq!(incident_evidence_window(start, end, &smp, &t), (from, end));
+        // A bad sample before the start does not move the end.
+        smp.push(at(SampleKind::Router, start - TICK_MS, None));
+        assert_eq!(incident_evidence_window(start, end, &smp, &t), (from, end));
     }
 
     #[test]

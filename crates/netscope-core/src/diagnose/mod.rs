@@ -6,11 +6,11 @@ pub mod evidence;
 pub mod live;
 mod verdict;
 
-pub use evidence::{evidence, EvidenceInput, PcFacts, RollupRow};
+pub use evidence::{evidence, incident_evidence_window, EvidenceInput, PcFacts, RollupRow};
 pub use verdict::verdict;
 
 use crate::model::Layer;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Layers in walk order. `LayerEvidence::layers` is indexed in this order.
 pub const LAYER_ORDER: [Layer; 6] = [
@@ -23,7 +23,7 @@ pub const LAYER_ORDER: [Layer; 6] = [
 ];
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Judgement {
     Good,
     Slow,
@@ -75,7 +75,7 @@ pub fn layer_index(layer: Layer) -> usize {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Culprit {
     None,
     Pc,
@@ -117,7 +117,7 @@ impl Culprit {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Confidence {
     High,
     Low,
@@ -148,7 +148,7 @@ pub enum Mode {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayerResult {
     pub layer: Layer,
     pub judgement: Judgement,
@@ -158,7 +158,7 @@ pub struct LayerResult {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Verdict {
     pub culprit: Culprit,
     pub confidence: Confidence,

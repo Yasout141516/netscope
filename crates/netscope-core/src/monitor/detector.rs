@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{LayerState, Obs, SampleKind};
 
-const RING: usize = 12;
+/// Ticks judged together when classifying a layer; an incident opens inside it.
+pub(crate) const RING: usize = 12;
 const GAP_MS: i64 = 30_000;
-const RECOVERY_STREAK: u32 = 24;
+/// Clean ticks in a row that close an incident.
+pub(crate) const RECOVERY_STREAK: u32 = 24;
 const CALM_RUN_FOR_SLOW: u32 = 12;
 const WIFI_SLOW_BELOW: f64 = -75.0;
 const WIFI_OK_FROM: f64 = -70.0;

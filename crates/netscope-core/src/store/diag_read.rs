@@ -6,7 +6,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::diagnose::{
-    evidence, verdict, Culprit, EvidenceInput, Mode, PcFacts, RollupRow, Verdict,
+    evidence, incident_evidence_window, verdict, Culprit, EvidenceInput, Mode, PcFacts, RollupRow,
+    Verdict,
 };
 use crate::model::{Sample, SampleKind};
 use crate::monitor::Thresholds;
@@ -180,9 +181,14 @@ pub(super) fn peak_throughput_7d(
     })
 }
 
-/// Builds the evidence for `[start_ms, end_ms]` (raw or roll-up per
-/// [`use_raw`]) and runs the verdict. Returns the verdict and whether raw
-/// samples were used.
+/// Where an incident's evidence starts, before any samples are read.
+fn window_from(start_ms: i64, end_ms: i64) -> i64 {
+    incident_evidence_window(start_ms, end_ms, &[], &Thresholds::default()).0
+}
+
+/// Judges an incident over its evidence window ([`incident_evidence_window`]),
+/// from raw samples or roll-ups per [`use_raw`], and runs the verdict.
+/// Returns the verdict and whether raw samples were used.
 pub(super) fn window_verdict(
     c: &Connection,
     network_id: &str,
@@ -192,11 +198,16 @@ pub(super) fn window_verdict(
     now_ms: i64,
     mode: Mode,
 ) -> rusqlite::Result<(Verdict, bool)> {
-    let raw = use_raw(c, network_id, start_ms, end_ms, now_ms)?;
+    let thresholds = Thresholds::default();
+    let from = window_from(start_ms, end_ms);
+    let raw = use_raw(c, network_id, from, end_ms, now_ms)?;
     let (samples, rollups) = if raw {
-        (raw_samples(c, network_id, start_ms, end_ms)?, Vec::new())
+        let all = raw_samples(c, network_id, from, end_ms)?;
+        let (_, to) = incident_evidence_window(start_ms, end_ms, &all, &thresholds);
+        let samples = all.into_iter().filter(|s| s.ts_ms <= to).collect();
+        (samples, Vec::new())
     } else {
-        let rows = rollup_rows(c, network_id, start_ms, end_ms)?;
+        let rows = rollup_rows(c, network_id, from, end_ms)?;
         (Vec::new(), rows.into_iter().map(|(_, r)| r).collect())
     };
     let has_kind =
@@ -205,7 +216,7 @@ pub(super) fn window_verdict(
     let input = EvidenceInput {
         samples: &samples,
         rollups: &rollups,
-        thresholds: Thresholds::default(),
+        thresholds,
         is_wifi,
         isp_hop_known: has_kind(SampleKind::Isp),
         vpn,
@@ -365,28 +376,35 @@ pub(super) fn latest_provider_trace_sync(
     Ok(None)
 }
 
-/// The stored trace nearest after `start_ms`, else the latest before it.
+/// A trace this long after an incident still shows the route "at that time".
+const TRACE_AFTER_MS: i64 = 10 * MINUTE_MS;
+
+/// The route at the incident's time: the stored trace nearest after
+/// `start_ms` up to `end_ms + 10 min`, else the latest one before `start_ms`.
 fn trace_for_incident(
     c: &Connection,
     network_id: &str,
     start_ms: i64,
+    end_ms: i64,
 ) -> rusqlite::Result<Option<RouteTrace>> {
-    for sql in [
+    let one = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<Option<RouteTrace>> {
+        let row: Option<(i64, String)> = c
+            .query_row(sql, p, |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row.and_then(|(ts, j)| trace_from_row(ts, &j)))
+    };
+    if let Some(t) = one(
         "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 AND ts_ms >= ?2 \
-         ORDER BY ts_ms ASC LIMIT 1",
+         AND ts_ms <= ?3 ORDER BY ts_ms ASC LIMIT 1",
+        params![network_id, start_ms, end_ms + TRACE_AFTER_MS],
+    )? {
+        return Ok(Some(t));
+    }
+    one(
         "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 AND ts_ms < ?2 \
          ORDER BY ts_ms DESC LIMIT 1",
-    ] {
-        let row: Option<(i64, String)> = c
-            .query_row(sql, params![network_id, start_ms], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
-        if let Some(t) = row.and_then(|(ts, j)| trace_from_row(ts, &j)) {
-            return Ok(Some(t));
-        }
-    }
-    Ok(None)
+        params![network_id, start_ms],
+    )
 }
 
 /// An open incident is diagnosed as "right now" (its window ends at `now_ms`);
@@ -397,13 +415,14 @@ pub(super) fn incident_diagnosis_sync(
     incident_id: i64,
     now_ms: i64,
 ) -> Result<Diagnosis, StoreError> {
-    let (incident, vpn): (IncidentRow, bool) = c
+    let (incident, vpn, stored): (IncidentRow, bool, Option<String>) = c
         .query_row(
             &format!(
-                "SELECT {INCIDENT_COLS}, vpn FROM incidents WHERE id = ?1 AND network_id = ?2"
+                "SELECT {INCIDENT_COLS}, vpn, verdict_json FROM incidents \
+                 WHERE id = ?1 AND network_id = ?2"
             ),
             params![incident_id, network_id],
-            |r| Ok((incident_row(r)?, r.get::<_, i64>(9)? != 0)),
+            |r| Ok((incident_row(r)?, r.get::<_, i64>(9)? != 0, r.get(10)?)),
         )
         .optional()?
         .ok_or(StoreError::NotFound)?;
@@ -411,12 +430,23 @@ pub(super) fn incident_diagnosis_sync(
     let closed = incident.end_ms.is_some();
     let end = incident.end_ms.unwrap_or(now_ms).max(start);
     let mode = if closed { Mode::Past } else { Mode::Now };
-    let (verdict, raw) = window_verdict(c, network_id, start, end, vpn, now_ms, mode)?;
+    // While raw samples cover the window the verdict is recomputed, so
+    // engine fixes still apply. Once only roll-ups are left, the verdict
+    // stored at close is the answer of record: roll-ups have no run rule and
+    // can judge the same incident differently.
+    let raw = use_raw(c, network_id, window_from(start, end), end, now_ms)?;
+    let stored = stored
+        .filter(|_| !raw)
+        .and_then(|j| serde_json::from_str::<Verdict>(&j).ok());
+    let verdict = match stored {
+        Some(v) => v,
+        None => window_verdict(c, network_id, start, end, vpn, now_ms, mode)?.0,
+    };
     let pad = ((end - start) / 2).max(MIN_CHART_PAD_MS);
     let from_ms = start - pad;
     let to_ms = if closed { end + pad } else { end };
     let chart = build_chart(c, network_id, from_ms, to_ms, raw, verdict.culprit)?;
-    let trace = trace_for_incident(c, network_id, start)?;
+    let trace = trace_for_incident(c, network_id, start, end)?;
     Ok(Diagnosis {
         verdict,
         incident: Some(incident),
@@ -794,6 +824,200 @@ mod tests {
             .unwrap();
         assert_eq!(d.verdict.culprit, Culprit::Router);
         assert_eq!(d.incident.unwrap().culprit, Some(d.verdict.culprit));
+    }
+
+    #[tokio::test]
+    async fn a_two_tick_outage_is_judged_over_the_ticks_that_opened_it() {
+        // I3: the detector opens on the 2nd bad tick and closes 24 clean
+        // ticks later. Judged over [start, end] the window is 1 timeout and
+        // 24 clean samples per layer, which reads as "every layer was fine".
+        use crate::model::Obs;
+        use crate::monitor::detector::{Detector, DetectorEvent, Tick};
+        use crate::monitor::TICK_MS;
+        let f = fixture();
+        let t0 = now() - 3_600_000;
+        let mut det = Detector::new(Thresholds::default());
+        let (mut start, mut end) = (None, None);
+        let mut samples = Vec::new();
+        for i in 0..80i64 {
+            let ts = t0 + i * TICK_MS;
+            let bad = i == 30 || i == 31;
+            let o = |v: f64| if bad { Obs::Timeout } else { Obs::Rtt(v) };
+            let tick = Tick {
+                ts_ms: ts,
+                router: o(4.0),
+                isp: o(12.0),
+                internet: o(19.0),
+                dns: o(12.0),
+                wifi_rssi: None,
+            };
+            for ev in det.observe(&tick) {
+                match ev {
+                    DetectorEvent::IncidentOpened { start_ms, .. } => start = Some(start_ms),
+                    DetectorEvent::IncidentClosed { end_ms, .. } => end = Some(end_ms),
+                    _ => {}
+                }
+            }
+            for (kind, v) in [
+                (SampleKind::Router, 4.0),
+                (SampleKind::Isp, 12.0),
+                (SampleKind::Dns, 12.0),
+                (SampleKind::Internet, 19.0),
+            ] {
+                samples.push(sample("n", kind, ts, (!bad).then_some(v)));
+            }
+        }
+        let (start, end) = (start.expect("opened"), end.expect("closed"));
+        f.w.send(WriteBatch {
+            samples,
+            incidents: open_close("n", start, end),
+            ..Default::default()
+        });
+        f.w.flush();
+        let d = f
+            .pool
+            .incident_diagnosis("n", incident_id(&f))
+            .await
+            .unwrap();
+        assert_ne!(
+            (d.verdict.culprit, d.verdict.confidence),
+            (Culprit::None, crate::diagnose::Confidence::High),
+            "{:?}",
+            d.verdict
+        );
+        assert_eq!(d.verdict.culprit, Culprit::Router, "{:?}", d.verdict);
+        assert_eq!(d.incident.unwrap().culprit, Some(Culprit::Router));
+    }
+
+    fn seed_aged_dns_incident(f: &Fixture, verdict_json: Option<&str>) -> i64 {
+        let t0 = now() - 10 * DAY_MS;
+        let t0 = t0 - t0.rem_euclid(MINUTE_MS);
+        f.conn
+            .execute(
+                "INSERT INTO incidents(network_id,start_ms,end_ms,worst_kind,culprit,confidence,verdict_json) \
+                 VALUES ('n',?1,?2,'dns','dns',1.0,?3)",
+                params![t0, t0 + 3 * MINUTE_MS, verdict_json],
+            )
+            .unwrap();
+        for m in 0..3i64 {
+            for (kind, lost, p) in [
+                ("router", 0, 4.0),
+                ("isp", 0, 12.0),
+                ("internet", 0, 19.0),
+                ("dns", [2, 1, 0][m as usize], 12.0),
+            ] {
+                f.conn
+                    .execute(
+                        "INSERT INTO rollup_1m VALUES ('n',?1,?2,12,?3,?4,?4,?4)",
+                        params![kind, t0 + m * MINUTE_MS, lost, p],
+                    )
+                    .unwrap();
+            }
+        }
+        incident_id(f)
+    }
+
+    /// The verdict stored when a DNS outage closed: 3 timeouts in a row.
+    fn dns_high_verdict() -> Verdict {
+        let t0 = now() - 3_600_000;
+        let mut smp = five_minutes("n", t0, &[]);
+        for s in smp.iter_mut().filter(|s| s.kind == SampleKind::Dns).take(3) {
+            s.value = None;
+            s.ok = false;
+        }
+        smp.sort_by_key(|s| s.ts_ms);
+        let ev = evidence(&EvidenceInput {
+            samples: &smp,
+            rollups: &[],
+            thresholds: Thresholds::default(),
+            is_wifi: false,
+            isp_hop_known: true,
+            vpn: false,
+            peak_throughput_7d: None,
+            pc: PcFacts {
+                connected: true,
+                ..Default::default()
+            },
+        });
+        verdict(&ev, Mode::Past)
+    }
+
+    #[tokio::test]
+    async fn an_aged_out_incident_serves_its_stored_verdict() {
+        // I6: roll-ups have no run rule, so 3 lost of 36 reads as slow DNS,
+        // which is always Low. The verdict stored at close is the answer.
+        let stored = dns_high_verdict();
+        assert_eq!(
+            (stored.culprit, stored.confidence),
+            (Culprit::Dns, crate::diagnose::Confidence::High)
+        );
+        let f = fixture();
+        let id = seed_aged_dns_incident(&f, None);
+        let recomputed = f.pool.incident_diagnosis("n", id).await.unwrap();
+        assert_eq!(
+            recomputed.verdict.confidence,
+            crate::diagnose::Confidence::Low,
+            "roll-ups alone judge it differently"
+        );
+        let f = fixture();
+        let json = serde_json::to_string(&stored).unwrap();
+        let id = seed_aged_dns_incident(&f, Some(&json));
+        let d = f.pool.incident_diagnosis("n", id).await.unwrap();
+        assert_eq!(d.verdict, stored);
+        assert_eq!(d.chart.second, SampleKind::Dns, "chart still from roll-ups");
+        assert!(d.chart.first_values.iter().flatten().all(|v| *v == 4.0));
+    }
+
+    #[tokio::test]
+    async fn a_window_with_raw_samples_is_recomputed_not_read_back() {
+        let f = fixture();
+        seed_router_incident(&f, "n", now() - 3_600_000);
+        let json = serde_json::to_string(&dns_high_verdict()).unwrap();
+        f.conn
+            .execute("UPDATE incidents SET verdict_json = ?1", [json])
+            .unwrap();
+        let d = f
+            .pool
+            .incident_diagnosis("n", incident_id(&f))
+            .await
+            .unwrap();
+        assert_eq!(d.verdict.culprit, Culprit::Router);
+    }
+
+    #[tokio::test]
+    async fn the_route_shown_is_from_the_incident_time() {
+        // Minor 7: nearest in [start, end + 10 min], else latest before start.
+        let f = fixture();
+        let t0 = now() - 6 * 3_600_000;
+        seed_router_incident(&f, "n", t0);
+        let end = t0 + 300_000;
+        for ts in [t0 - 3_600_000, end + 3 * 3_600_000] {
+            f.w.record_trace(
+                "n",
+                RouteTrace {
+                    ts_ms: ts,
+                    hops: vec![hop(1)],
+                },
+            );
+        }
+        f.w.flush();
+        let id = incident_id(&f);
+        let d = f.pool.incident_diagnosis("n", id).await.unwrap();
+        assert_eq!(
+            d.trace.unwrap().ts_ms,
+            t0 - 3_600_000,
+            "hours later is not that time"
+        );
+        f.w.record_trace(
+            "n",
+            RouteTrace {
+                ts_ms: end + 5 * MINUTE_MS,
+                hops: vec![hop(1)],
+            },
+        );
+        f.w.flush();
+        let d = f.pool.incident_diagnosis("n", id).await.unwrap();
+        assert_eq!(d.trace.unwrap().ts_ms, end + 5 * MINUTE_MS);
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 //! End-to-end scenarios: recorded samples in, expected verdict out.
 
 use netscope_core::diagnose::{
-    evidence, verdict, Confidence, Culprit, EvidenceInput, Mode, PcFacts,
+    evidence, incident_evidence_window, verdict, Confidence, Culprit, EvidenceInput, Mode, PcFacts,
 };
 use netscope_core::model::{Sample, SampleKind};
 use netscope_core::monitor::Thresholds;
@@ -69,7 +69,7 @@ fn every_fixture_matches_its_expected_verdict() {
 // ---- Recorded real incidents (`NETSCOPE_RECORD=1` dumps) ----
 
 use netscope_core::model::Obs;
-use netscope_core::monitor::record::load_fixture;
+use netscope_core::monitor::record::{load_fixture, load_throughput};
 use netscope_core::monitor::{Detector, DetectorEvent};
 use std::path::Path;
 
@@ -135,10 +135,22 @@ fn replay_verdict(
     );
     let start = start.unwrap_or_else(|| panic!("{}: no incident in fixture", path.display()));
     let end = end.unwrap_or_else(|| ticks.last().map_or(start, |t| t.ts_ms));
-    let all = tick_samples(&ticks);
+    let mut all = tick_samples(&ticks);
+    // Old recordings have no throughput key: no samples.
+    let throughput = load_throughput(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    all.extend(throughput.into_iter().map(|(ts_ms, v)| Sample {
+        network_id: "fixture".into(),
+        kind: SampleKind::Throughput,
+        ts_ms,
+        value: Some(v),
+        ok: true,
+    }));
+    all.sort_by_key(|s| s.ts_ms);
+    // The same window the writer judges at close.
+    let (from, to) = incident_evidence_window(start, end, &all, &Thresholds::default());
     let samples: Vec<Sample> = all
         .into_iter()
-        .filter(|s| s.ts_ms >= start && s.ts_ms <= end)
+        .filter(|s| s.ts_ms >= from && s.ts_ms <= to)
         .collect();
     let has = |k: SampleKind| samples.iter().any(|s| s.kind == k);
     let is_wifi = has(SampleKind::WifiRssi);
@@ -263,6 +275,52 @@ fn recorded_hook_applies_the_stored_vpn_flag() {
 fn recorded_hook_vpn_is_not_ignored() {
     let d = temp_case(r#"{ "culprit": "router", "confidence": "High", "vpn": true }"#);
     check_recorded(d.path());
+}
+
+#[test]
+fn a_recorded_two_tick_outage_replays_over_the_production_window() {
+    // I3: judged over [start, end] it read as "none, High".
+    let ticks: Vec<Value> = (0..80i64)
+        .map(|i| {
+            let bad = i == 30 || i == 31;
+            let v = |x: f64| if bad { Value::Null } else { x.into() };
+            serde_json::json!({
+                "ts_ms": 1_000_000 + i * 5_000,
+                "router": v(4.0), "isp": v(12.0), "internet": v(19.0), "dns": v(12.0)
+            })
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("real-blip.json"),
+        serde_json::json!({ "network_id": "x", "ticks": ticks }).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("real-blip.expect.json"),
+        r#"{ "culprit": "router" }"#,
+    )
+    .unwrap();
+    assert_eq!(check_recorded(dir.path()), 1);
+}
+
+#[test]
+fn recorded_throughput_replays_heavy_own_traffic() {
+    // Minor 3: a recording's throughput and its 7-day peak make it Low.
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/handmade_router_outage.json");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(src).unwrap()).unwrap();
+    for t in v["ticks"].as_array_mut().unwrap() {
+        t["throughput"] = 9e6.into();
+    }
+    let case = |expect: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("real-sample.json"), v.to_string()).unwrap();
+        std::fs::write(dir.path().join("real-sample.expect.json"), expect).unwrap();
+        check_recorded(dir.path());
+    };
+    case(r#"{ "culprit": "router", "confidence": "High", "peak_throughput_7d": 50e6 }"#);
+    case(r#"{ "culprit": "router", "confidence": "Low", "peak_throughput_7d": 10e6 }"#);
 }
 
 #[test]

@@ -26,6 +26,9 @@ pub use detector::{CloseReason, Detector, DetectorEvent, Thresholds, Tick};
 pub use supervisor::{spawn_supervised, SupervisorHandle};
 pub use tick::{run_tick, NetCtx, RouterMode};
 
+/// The monitor's tick length in milliseconds.
+pub(crate) const TICK_MS: i64 = 5_000;
+
 /// Millisecond clock used for every `ts_ms` and the heartbeat.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -79,7 +82,7 @@ impl Default for MonitorConfig {
         Self {
             anchors: [IpAddr::from([1, 1, 1, 1]), IpAddr::from([8, 8, 8, 8])],
             thresholds: Thresholds::default(),
-            tick: Duration::from_secs(5),
+            tick: Duration::from_millis(TICK_MS as u64),
             probe_timeout: Duration::from_secs(1),
             probe_exec: ProbeExec::Blocking,
             record_dir: None,

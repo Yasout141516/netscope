@@ -578,9 +578,10 @@ impl Worker {
     }
 }
 
-/// Runs the verdict over the just-closed incident's window and stores its
-/// culprit and confidence (1.0 High / 0.0 Low).
-fn store_culprit(conn: &Connection, id: i64, now_ms: i64) -> rusqlite::Result<()> {
+/// Runs the verdict over the just-closed incident's evidence window and
+/// stores its culprit, confidence (1.0 High / 0.0 Low) and the whole verdict,
+/// which is the answer of record once the raw samples age out.
+pub(super) fn store_culprit(conn: &Connection, id: i64, now_ms: i64) -> rusqlite::Result<()> {
     let (network_id, start_ms, end_ms, vpn): (String, i64, Option<i64>, bool) = conn.query_row(
         "SELECT network_id, start_ms, end_ms, vpn FROM incidents WHERE id = ?1",
         [id],
@@ -596,9 +597,11 @@ fn store_culprit(conn: &Connection, id: i64, now_ms: i64) -> rusqlite::Result<()
         now_ms,
         Mode::Past,
     )?;
+    let json = serde_json::to_string(&v)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     conn.execute(
-        "UPDATE incidents SET culprit = ?2, confidence = ?3 WHERE id = ?1",
-        params![id, v.culprit.as_str(), v.confidence.as_f64()],
+        "UPDATE incidents SET culprit = ?2, confidence = ?3, verdict_json = ?4 WHERE id = ?1",
+        params![id, v.culprit.as_str(), v.confidence.as_f64(), json],
     )?;
     Ok(())
 }
@@ -615,7 +618,8 @@ const LAST_SAMPLE_BEFORE: &str = "SELECT MAX(t) FROM (\
      UNION ALL SELECT (SELECT MAX(ts_ms) FROM samples WHERE network_id = ?1 AND kind = 'isp' AND ts_ms < ?2))";
 
 /// `fail_mid` is only ever true under test: fail after samples, before commit.
-/// Returns the ids of the incidents the batch closed.
+/// Returns the ids of the incidents the batch closed, including any orphan
+/// closed by a new Open.
 fn write_batch(
     conn: &mut Connection,
     batch: &WriteBatch,
@@ -667,7 +671,15 @@ fn write_batch(
             } => {
                 // An incident still open here lost its Close. End it at the
                 // network's last sample before the new start (as startup does),
-                // never later, so an orphan cannot stretch over hours.
+                // never later, so an orphan cannot stretch over hours. It is
+                // judged after commit like any other closed incident.
+                let mut open = tx.prepare_cached(
+                    "SELECT id FROM incidents WHERE network_id = ?1 AND end_ms IS NULL",
+                )?;
+                for id in open.query_map([network_id], |r| r.get::<_, i64>(0))? {
+                    closed.push(id?);
+                }
+                drop(open);
                 tx.execute(
                     &format!(
                         "UPDATE incidents SET end_ms = MAX(start_ms, COALESCE(({LAST_SAMPLE_BEFORE}), start_ms)), \
@@ -1323,6 +1335,113 @@ mod tests {
             })
             .unwrap();
         assert_eq!((culprit.as_str(), conf), ("router", 1.0));
+    }
+
+    fn dead_router_samples(net: &str, from: i64) -> Vec<Sample> {
+        let mut samples = Vec::new();
+        for i in 0..60 {
+            for kind in [
+                SampleKind::Router,
+                SampleKind::Isp,
+                SampleKind::Dns,
+                SampleKind::Internet,
+            ] {
+                samples.push(Sample {
+                    network_id: net.into(),
+                    kind,
+                    ts_ms: from + i * 5_000,
+                    value: None,
+                    ok: false,
+                });
+            }
+        }
+        samples
+    }
+
+    fn open_op(start_ms: i64) -> IncidentOp {
+        IncidentOp::Open {
+            network_id: "n".into(),
+            start_ms,
+            worst: SampleKind::Router,
+            vpn: false,
+        }
+    }
+
+    fn stored(c: &Connection, start_ms: i64) -> (Option<String>, Option<String>) {
+        c.query_row(
+            "SELECT culprit, verdict_json FROM incidents WHERE start_ms = ?1",
+            [start_ms],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn closing_an_incident_stores_its_verdict() {
+        // I6: the verdict of record, for when raw samples have aged out.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.send(WriteBatch {
+            samples: dead_router_samples("n", 1_000_000),
+            incidents: vec![
+                open_op(1_000_000),
+                IncidentOp::Close {
+                    network_id: "n".into(),
+                    end_ms: 1_300_000,
+                    reason: CloseReason::Recovered,
+                },
+            ],
+            ..Default::default()
+        });
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let (_, json) = stored(&c, 1_000_000);
+        let v: crate::diagnose::Verdict = serde_json::from_str(&json.expect("stored")).unwrap();
+        assert_eq!(v.culprit, crate::diagnose::Culprit::Router);
+        assert_eq!(v.headline, "It was your router. Your Wi-Fi was fine.");
+    }
+
+    #[test]
+    fn an_incident_whose_close_was_lost_still_gets_a_culprit() {
+        // Minor 2: the next Open closes the orphan; it is judged too.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.send(WriteBatch {
+            samples: dead_router_samples("n", 1_000_000),
+            incidents: vec![open_op(1_000_000)],
+            ..Default::default()
+        });
+        w.send(WriteBatch {
+            incidents: vec![open_op(7_200_000)],
+            ..Default::default()
+        });
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let (culprit, json) = stored(&c, 1_000_000);
+        assert_eq!(culprit.as_deref(), Some("router"));
+        assert!(json.is_some());
+        assert_eq!(stored(&c, 7_200_000), (None, None), "still open");
+    }
+
+    #[test]
+    fn an_incident_closed_at_startup_still_gets_a_culprit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.send(WriteBatch {
+            samples: dead_router_samples("n", 1_000_000),
+            incidents: vec![open_op(1_000_000)],
+            ..Default::default()
+        });
+        drop(w);
+        let (_w2, report) = open_store(&path, 2_000_000).unwrap();
+        assert_eq!(report.closed_open_incidents, 1);
+        let c = Connection::open(&path).unwrap();
+        let (culprit, json) = stored(&c, 1_000_000);
+        assert_eq!(culprit.as_deref(), Some("router"));
+        assert!(json.is_some());
     }
 
     #[test]

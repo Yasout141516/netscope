@@ -67,8 +67,14 @@ CREATE TABLE traces(
 ALTER TABLE incidents ADD COLUMN vpn INTEGER NOT NULL DEFAULT 0;
 ";
 
+/// The verdict stored when an incident closes: the answer of record once its
+/// raw samples have aged out (roll-ups alone can judge it differently).
+const V3: &str = "
+ALTER TABLE incidents ADD COLUMN verdict_json TEXT;
+";
+
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(V1), M::up(V2)])
+    Migrations::new(vec![M::up(V1), M::up(V2), M::up(V3)])
 }
 
 #[cfg(test)]
@@ -79,6 +85,50 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         super::migrations().validate().unwrap();
+    }
+
+    #[test]
+    fn migration_v3_adds_verdict_json_and_keeps_v2_rows() {
+        // The real database is already at user_version 2.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.db");
+        {
+            let mut c = Connection::open(&path).unwrap();
+            Migrations::new(vec![M::up(super::V1), M::up(super::V2)])
+                .to_latest(&mut c)
+                .unwrap();
+            c.execute(
+                "INSERT INTO incidents(network_id, start_ms, end_ms, worst_kind, culprit, confidence, vpn) \
+                 VALUES ('n', 5, 9, 'dns', 'dns', 1.0, 1)",
+                [],
+            )
+            .unwrap();
+            c.execute("INSERT INTO traces VALUES ('n', 7, '[]')", [])
+                .unwrap();
+            c.execute("INSERT INTO samples VALUES ('n','router',1,1.0,1)", [])
+                .unwrap();
+        }
+        let (w, _) = crate::store::open_store(&path, 0).unwrap();
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        let row: (i64, Option<i64>, String, i64, Option<String>) = c
+            .query_row(
+                "SELECT start_ms, end_ms, culprit, vpn, verdict_json FROM incidents",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (5, Some(9), "dns".into(), 1, None));
+        for table in ["traces", "samples"] {
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1, "{table}");
+        }
     }
 
     #[test]

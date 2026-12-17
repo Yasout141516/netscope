@@ -195,6 +195,10 @@ pub fn open_store(path: &Path, now_ms: i64) -> Result<(StoreWriter, OpenReport),
         }
     };
     migrations::migrations().to_latest(&mut conn)?;
+    let orphans: Vec<i64> = conn
+        .prepare("SELECT id FROM incidents WHERE end_ms IS NULL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let closed = conn.execute(
         "UPDATE incidents SET
              end_ms = MAX(start_ms, COALESCE(
@@ -204,6 +208,13 @@ pub fn open_store(path: &Path, now_ms: i64) -> Result<(StoreWriter, OpenReport),
          WHERE end_ms IS NULL",
         [NOTE_STOPPED],
     )?;
+    // Closed by a crash or quit mid-incident: judge them like any other. A
+    // verdict failure never stops the store from opening.
+    for id in orphans {
+        if let Err(e) = writer::store_culprit(&conn, id, now_ms) {
+            tracing::warn!(error = %e, incident = id, "incident verdict failed");
+        }
+    }
     let writer = StoreWriter::spawn(conn);
     Ok((
         writer,
