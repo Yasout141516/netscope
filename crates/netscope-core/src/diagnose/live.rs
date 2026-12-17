@@ -29,7 +29,11 @@ const WIFI_MAX_ATTEMPTS: u32 = 10;
 /// Consecutive TCP misses after which the router rescue gives up.
 const MAX_TCP_MISSES: u32 = 3;
 /// DNS rounds; each asks every server at once and keeps the best answer.
-const DNS_ROUNDS: usize = 6;
+/// Twelve, so one or two lost answers stay under the 20% loss line.
+const DNS_ROUNDS: usize = 12;
+/// DNS rounds asked at the same time. A dead resolver costs one probe
+/// timeout per wave, so 12 rounds take 3 waves (about 3 s), not 12 s.
+const DNS_WAVE: usize = 4;
 
 #[derive(Clone, Debug)]
 pub struct LiveConfig {
@@ -169,7 +173,11 @@ fn samples(kind: SampleKind, rounds: &[Obs]) -> Vec<Sample> {
 /// The monitor's per-tick router rule, per round: a silent echo in a round
 /// where the internet answered through the router is the router ignoring
 /// pings, not loss. Such a round is `Missing` unless TCP 80/443 answers.
-/// The first rescued round asks both ports; later ones ask only the port that
+/// When the router was silent on every echo, TCP is tried whatever the
+/// internet did: a router that ignores pings must not be blamed for an
+/// outage past it. If TCP answers, every round is its TCP result (or
+/// `Missing`); if not, only the internet-answered rounds are `Missing`.
+/// The first round asks both ports; later ones ask only the port that
 /// answered, and after three misses in a row the rest stay `Missing` rather
 /// than wait out every timeout.
 fn router_rounds(
@@ -179,10 +187,17 @@ fn router_rounds(
     mut rounds: Vec<Obs>,
     internet: &[Obs],
 ) -> Vec<Obs> {
+    let silent = |i: usize| rounds[i] == Obs::Timeout;
     let rescue: Vec<usize> = (0..rounds.len())
-        .filter(|&i| rounds[i] == Obs::Timeout && matches!(internet.get(i), Some(Obs::Rtt(_))))
+        .filter(|&i| silent(i) && matches!(internet.get(i), Some(Obs::Rtt(_))))
         .collect();
-    let Some((&first, rest)) = rescue.split_first() else {
+    let all_silent = !rounds.is_empty() && (0..rounds.len()).all(silent);
+    let targets: Vec<usize> = if all_silent {
+        (0..rounds.len()).collect()
+    } else {
+        rescue.clone()
+    };
+    let Some((&first, rest)) = targets.split_first() else {
         return rounds;
     };
     for &i in &rescue {
@@ -196,6 +211,9 @@ fn router_rounds(
     let Some((port, rtt)) = tcp_any(cfg, prober, &addrs) else {
         return rounds;
     };
+    for &i in &targets {
+        rounds[i] = Obs::Missing;
+    }
     rounds[first] = Obs::Rtt(rtt);
     let mut misses = 0;
     for &i in rest {
@@ -214,22 +232,30 @@ fn router_rounds(
 }
 
 /// Per round, every server is asked the same name at once and the best
-/// answer counts, as in the monitor's tick.
+/// answer counts, as in the monitor's tick. Rounds run `DNS_WAVE` at a time.
 fn dns_rounds(cfg: &LiveConfig, prober: &dyn Prober, servers: &[IpAddr]) -> Vec<Obs> {
     let servers: Vec<IpAddr> = servers.iter().copied().take(MAX_DNS_SERVERS).collect();
-    (0..DNS_ROUNDS)
-        .map(|i| {
-            let name = DNS_NAMES[i % DNS_NAMES.len()];
-            let obs: Vec<Obs> = thread::scope(|s| {
-                let handles: Vec<_> = servers
-                    .iter()
-                    .map(|&server| {
-                        s.spawn(move || to_obs(&prober.dns(server, name, cfg.probe_timeout), "dns"))
-                    })
-                    .collect();
-                handles.into_iter().map(join).collect()
-            });
-            best(&obs)
+    let round = |i: usize| {
+        let name = DNS_NAMES[i % DNS_NAMES.len()];
+        let obs: Vec<Obs> = thread::scope(|s| {
+            let handles: Vec<_> = servers
+                .iter()
+                .map(|&server| {
+                    s.spawn(move || to_obs(&prober.dns(server, name, cfg.probe_timeout), "dns"))
+                })
+                .collect();
+            handles.into_iter().map(join).collect()
+        });
+        best(&obs)
+    };
+    let rounds: Vec<usize> = (0..DNS_ROUNDS).collect();
+    rounds
+        .chunks(DNS_WAVE)
+        .flat_map(|wave| {
+            thread::scope(|s| {
+                let handles: Vec<_> = wave.iter().map(|&i| s.spawn(move || round(i))).collect();
+                handles.into_iter().map(join).collect::<Vec<_>>()
+            })
         })
         .collect()
 }
@@ -282,6 +308,7 @@ pub fn run_now(
                 step(layer);
             }
             let ev = evidence(&EvidenceInput {
+                burst: true,
                 samples: &[],
                 rollups: &[],
                 thresholds,
@@ -342,18 +369,12 @@ pub fn run_now(
         });
         let isp = s.spawn(|| {
             let (hop, trace) = if need_trace {
-                let (disc, hops) = trace_route(prober, &iface, cfg.anchors[0], 1);
+                let (_, hops) = trace_route(prober, &iface, cfg.anchors[0], 1);
                 let trace = RouteTrace {
                     ts_ms: system_clock()(),
                     hops,
                 };
-                (
-                    provider_addr(&trace).or(match disc.hop {
-                        crate::net::isp::IspHop::Hop(h) => Some(h),
-                        _ => None,
-                    }),
-                    Some(trace),
-                )
+                (provider_addr(&trace), Some(trace))
             } else {
                 (known_hop, None)
             };
@@ -403,6 +424,7 @@ pub fn run_now(
     all.extend(throughput.and_then(|v| sample("", SampleKind::Throughput, 0, Obs::Rtt(v))));
 
     let ev = evidence(&EvidenceInput {
+        burst: true,
         samples: &all,
         rollups: &[],
         thresholds,
@@ -975,6 +997,148 @@ mod tests {
         assert_eq!((v.culprit, v.confidence), (Culprit::None, Confidence::High));
     }
 
+    fn timeouts(keys: &[ProbeKey]) -> impl FnOnce(FakeProber) -> FakeProber + '_ {
+        move |p| {
+            keys.iter()
+                .fold(p, |p, k| p.script(k.clone(), vec![ProbeResult::Timeout]))
+        }
+    }
+
+    #[test]
+    fn a_router_that_ignores_pings_is_not_blamed_when_the_internet_is_down_too() {
+        // R1: router silent on ICMP but its web port answers; both anchors
+        // are silent on every probe. The router is reachable.
+        let silent = [
+            ProbeKey::Icmp(ip("192.168.0.1"), 64),
+            ProbeKey::Icmp(ip("1.1.1.1"), 64),
+            ProbeKey::Icmp(ip("8.8.8.8"), 64),
+            ProbeKey::Icmp(ip("203.0.113.9"), 64),
+        ];
+        let p = timeouts(&silent)(healthy()).script(
+            ProbeKey::Tcp("192.168.0.1:443".parse().unwrap()),
+            vec![reply(3.0, "192.168.0.1")],
+        );
+        let d = deps(p, Ok(home(true)), wifi_link(), Some(trace_with_provider()));
+        let (v, _, _) = run(&cfg(), &d);
+        assert_eq!(j(&v, Layer::Router), Judgement::Good, "{v:?}");
+        assert_eq!(v.culprit, Culprit::Provider, "{v:?}");
+        // No provider hop known: the internet is named, not the router.
+        let p = timeouts(&silent[..3])(healthy()).script(
+            ProbeKey::Tcp("192.168.0.1:443".parse().unwrap()),
+            vec![reply(3.0, "192.168.0.1")],
+        );
+        let d = deps(
+            p,
+            Ok(home(true)),
+            wifi_link(),
+            Some(router_only_trace(false)),
+        );
+        let (v, _, _) = run(&cfg(), &d);
+        assert_eq!(v.culprit, Culprit::BeyondRouter, "{v:?}");
+    }
+
+    #[test]
+    fn three_lost_pings_in_a_row_in_a_short_burst_are_not_bad() {
+        // R2: 3 in a row out of 20 (15%) is not a failed layer in a 5 s burst.
+        let t = ProbeResult::Timeout;
+        let mut seq = vec![t.clone(), t.clone(), t];
+        seq.extend((0..17).map(|_| reply(2.0, "192.168.0.1")));
+        let mut anchors = vec![ProbeResult::Timeout; 3];
+        anchors.extend((0..17).map(|_| reply(10.0, "1.1.1.1")));
+        let p = healthy()
+            .script(ProbeKey::Icmp(ip("192.168.0.1"), 64), seq)
+            .script(ProbeKey::Icmp(ip("1.1.1.1"), 64), anchors.clone())
+            .script(ProbeKey::Icmp(ip("8.8.8.8"), 64), anchors);
+        let cfg = LiveConfig { pings: 20, ..cfg() };
+        let d = deps(p, Ok(home(true)), wifi_link(), Some(trace_with_provider()));
+        let (v, _, _) = run(&cfg, &d);
+        assert_ne!(j(&v, Layer::Router), Judgement::Bad, "{v:?}");
+    }
+
+    /// Counts DNS queries and lets chosen ones time out; each takes `delay`.
+    struct CountingDns {
+        inner: FakeProber,
+        calls: AtomicU32,
+        lose: fn(u32) -> bool,
+        delay: Duration,
+    }
+
+    impl Prober for CountingDns {
+        fn icmp(&self, t: IpAddr, ttl: u8, to: Duration) -> ProbeResult {
+            self.inner.icmp(t, ttl, to)
+        }
+        fn tcp_connect(&self, a: std::net::SocketAddr, to: Duration) -> ProbeResult {
+            self.inner.tcp_connect(a, to)
+        }
+        fn dns(&self, s: IpAddr, n: &str, to: Duration) -> ProbeResult {
+            let i = self.calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(self.delay);
+            if (self.lose)(i) {
+                ProbeResult::Timeout
+            } else {
+                self.inner.dns(s, n, to)
+            }
+        }
+    }
+
+    fn dns_run(lose: fn(u32) -> bool, delay: Duration) -> (Verdict, u32, Duration) {
+        let prober = Arc::new(CountingDns {
+            inner: healthy(),
+            calls: AtomicU32::new(0),
+            lose,
+            delay,
+        });
+        let d = LiveDeps {
+            prober: prober.clone(),
+            link: wifi_link(),
+            iface: Arc::new(FixedIface(Ok(home(true)))),
+            known_trace: Some(trace_with_provider()),
+        };
+        let start = Instant::now();
+        let (v, _, _) = run(&cfg(), &d);
+        (v, prober.calls.load(Ordering::SeqCst), start.elapsed())
+    }
+
+    #[test]
+    fn dns_asks_twelve_rounds_and_two_lost_are_not_bad() {
+        // R2: 2 of 12 lost (17%) is not Bad (6 rounds would make it 33%).
+        let (v, calls, _) = dns_run(|i| i < 2, Duration::ZERO);
+        assert_eq!(calls, 12);
+        assert_ne!(j(&v, Layer::Dns), Judgement::Bad, "{v:?}");
+    }
+
+    #[test]
+    fn dns_fully_silent_is_bad_and_stays_inside_the_time_budget() {
+        // R2: every round lost is 100% loss, still Bad. 12 rounds at 150 ms
+        // each would take 1.8 s one after another; they run in waves.
+        let (v, calls, took) = dns_run(|_| true, Duration::from_millis(150));
+        assert_eq!(calls, 12);
+        assert_eq!(j(&v, Layer::Dns), Judgement::Bad, "{v:?}");
+        assert!(took < Duration::from_millis(1200), "took {took:?}");
+    }
+
+    #[test]
+    fn an_anchor_behind_silent_hops_leaves_the_isp_layer_not_used() {
+        // R3: router -> silent -> silent -> anchor. The anchor is the
+        // internet, not the provider's hop.
+        let p = healthy()
+            .script(
+                ProbeKey::Icmp(ip("1.1.1.1"), 1),
+                vec![ProbeResult::TtlExpired {
+                    rtt_ms: 2.0,
+                    from: ip("192.168.0.1"),
+                }],
+            )
+            .script(
+                ProbeKey::Icmp(ip("1.1.1.1"), 4),
+                vec![reply(10.0, "1.1.1.1")],
+            );
+        let d = deps(p, Ok(home(true)), wifi_link(), None);
+        let (v, t, _) = run(&cfg(), &d);
+        assert!(t.expect("traced").provider_hop().is_none());
+        assert_eq!(j(&v, Layer::Isp), Judgement::NotUsed, "{v:?}");
+    }
+
     #[test]
     fn failed_wifi_reads_are_not_counted() {
         // Minor 4: as the monitor, a failed signal read is no reading.
@@ -1188,6 +1352,7 @@ mod tests {
             samples.extend(s);
         }
         let ev = evidence(&EvidenceInput {
+            burst: false,
             samples: &samples,
             rollups: &[],
             thresholds: Thresholds::default(),

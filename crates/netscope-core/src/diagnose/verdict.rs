@@ -189,7 +189,14 @@ pub fn verdict(e: &LayerEvidence, mode: Mode) -> Verdict {
         )
     } else {
         (
-            copy::headline(culprit, dns_slow_only, mode).to_string(),
+            copy::headline(
+                culprit,
+                dns_slow_only,
+                mode,
+                e.facts(Layer::Wifi).judgement == Judgement::NotUsed,
+                pc_down(e),
+            )
+            .to_string(),
             copy::confident_detail(e, culprit),
         )
     };
@@ -589,5 +596,57 @@ mod tests {
         let v = now(&[(Layer::Wifi, NotUsed), (Layer::Router, Bad)]);
         assert!(!v.detail.contains("Wi-Fi was fine"));
         assert!(v.detail.contains("wired"));
+    }
+
+    #[test]
+    fn a_wired_pc_headline_never_mentions_wifi() {
+        // N1: nothing about Wi-Fi was measured.
+        let wired = |extra: &[(Layer, Judgement)], mode| {
+            let mut set = vec![(Layer::Wifi, NotUsed)];
+            set.extend_from_slice(extra);
+            verdict(&ev(&set), mode)
+        };
+        let v = wired(&[(Layer::Router, Bad)], Mode::Now);
+        assert_eq!(v.headline, "It's your router.");
+        assert_eq!(
+            wired(&[(Layer::Router, Bad)], Mode::Past).headline,
+            "It was your router."
+        );
+        let v = wired(&[(Layer::Isp, Bad), (Layer::Internet, Bad)], Mode::Now);
+        assert_eq!(v.culprit, Culprit::Provider);
+        assert_eq!(v.headline, "It's your provider. Your router is fine.");
+        let v = wired(&[(Layer::Isp, Bad), (Layer::Internet, Bad)], Mode::Past);
+        assert_eq!(v.headline, "It was your provider. Your router was fine.");
+        let mut e = ev(&[(Layer::Wifi, NotUsed), (Layer::Internet, Bad)]);
+        e.isp_hop_known = false;
+        e.layers[layer_index(Layer::Isp)].judgement = NotUsed;
+        let v = verdict(&e, Mode::Now);
+        assert_eq!(v.culprit, Culprit::BeyondRouter);
+        assert_eq!(
+            v.headline,
+            "The problem is beyond your router. Your router is fine."
+        );
+        assert_eq!(
+            verdict(&e, Mode::Past).headline,
+            "The problem was beyond your router. Your router was fine."
+        );
+    }
+
+    #[test]
+    fn wifi_off_headline_does_not_claim_the_internet_is_fine() {
+        // N1: with the PC down nothing past it was measured.
+        let mut e = ev(&[(Layer::Pc, Bad)]);
+        e.wifi_adapter_present = true;
+        assert_eq!(
+            verdict(&e, Mode::Now).headline,
+            "It's your Wi-Fi. This PC isn't connected to a network."
+        );
+        assert_eq!(
+            verdict(&e, Mode::Past).headline,
+            "It was your Wi-Fi. This PC wasn't connected to a network."
+        );
+        // A weak signal with the PC up keeps the old words.
+        let v = now(&[(Layer::Wifi, Bad), (Layer::Router, Bad)]);
+        assert_eq!(v.headline, "It's your Wi-Fi. The internet itself is fine.");
     }
 }

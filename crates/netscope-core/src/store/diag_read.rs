@@ -222,6 +222,7 @@ fn judge_window(
         |k: SampleKind| samples.iter().any(|s| s.kind == k) || rollups.iter().any(|r| r.kind == k);
     let is_wifi = has_kind(SampleKind::WifiRssi);
     let input = EvidenceInput {
+        burst: false,
         samples: &samples,
         rollups: &rollups,
         thresholds,
@@ -390,16 +391,41 @@ fn latest_provider_trace_sync(
     Ok(None)
 }
 
-/// The saved trace the right-now test starts from: the newest one with a
-/// provider hop, else the newest one, so the test can tell an undiscoverable
-/// hop from an outage's blind trace.
+/// The newest discovery (single-probe) trace: the monitor's own look at the
+/// route, which an outage's detailed trace is not.
+fn latest_discovery_trace_sync(
+    c: &Connection,
+    network_id: &str,
+) -> rusqlite::Result<Option<RouteTrace>> {
+    let mut st = c.prepare_cached(
+        "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 ORDER BY ts_ms DESC",
+    )?;
+    let mut rows = st.query(params![network_id])?;
+    while let Some(r) = rows.next()? {
+        let trace = trace_from_row(r.get(0)?, &r.get::<_, String>(1)?);
+        if let Some(t) = trace.filter(|t| !t.is_detailed()) {
+            return Ok(Some(t));
+        }
+    }
+    Ok(None)
+}
+
+/// The saved trace the right-now test starts from. A discovery trace newer
+/// than the newest provider trace wins: the provider hop it lacks is gone, so
+/// the old one must not be kept. Otherwise the newest trace with a provider
+/// hop, else the newest one, so the test can tell an undiscoverable hop from
+/// an outage's blind trace.
 pub(super) fn known_trace_sync(
     c: &Connection,
     network_id: &str,
 ) -> rusqlite::Result<Option<RouteTrace>> {
-    match latest_provider_trace_sync(c, network_id)? {
-        Some(t) => Ok(Some(t)),
-        None => latest_trace_sync(c, network_id),
+    let provider = latest_provider_trace_sync(c, network_id)?;
+    let discovery = latest_discovery_trace_sync(c, network_id)?;
+    match (provider, discovery) {
+        (Some(p), Some(d)) if d.ts_ms > p.ts_ms => Ok(Some(d)),
+        (Some(p), _) => Ok(Some(p)),
+        (None, Some(d)) => Ok(Some(d)),
+        (None, None) => latest_trace_sync(c, network_id),
     }
 }
 
@@ -947,6 +973,7 @@ mod tests {
         }
         smp.sort_by_key(|s| s.ts_ms);
         let ev = evidence(&EvidenceInput {
+            burst: false,
             samples: &smp,
             rollups: &[],
             thresholds: Thresholds::default(),
@@ -1081,6 +1108,52 @@ mod tests {
         assert_eq!(f.pool.known_trace("n").await.unwrap().ts_ms, t0);
         assert_eq!(f.pool.known_trace("m").await.unwrap().ts_ms, t0);
         assert_eq!(f.pool.known_trace("other").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_newer_discovery_trace_without_a_provider_hop_wins_over_an_old_one() {
+        // R5: the provider hop found 3 days ago is gone; do not keep it.
+        let f = fixture();
+        let t0 = now() - 3 * DAY_MS;
+        let mut provider = hop(2);
+        provider.addr = Some("203.0.113.9".into());
+        provider.role = HopRole::Provider;
+        f.w.record_trace(
+            "n",
+            RouteTrace {
+                ts_ms: t0,
+                hops: vec![hop(1), provider.clone()],
+            },
+        );
+        f.w.record_trace(
+            "n",
+            RouteTrace {
+                ts_ms: t0 + 2 * DAY_MS,
+                hops: vec![hop(1)],
+            },
+        );
+        // Network "m": the discovery trace is older than the provider one.
+        f.w.record_trace(
+            "m",
+            RouteTrace {
+                ts_ms: t0,
+                hops: vec![hop(1)],
+            },
+        );
+        f.w.record_trace(
+            "m",
+            RouteTrace {
+                ts_ms: t0 + 1000,
+                hops: vec![hop(1), provider],
+            },
+        );
+        f.w.flush();
+        let n = f.pool.known_trace("n").await.unwrap();
+        assert_eq!(n.ts_ms, t0 + 2 * DAY_MS);
+        assert!(n.provider_hop().is_none());
+        let m = f.pool.known_trace("m").await.unwrap();
+        assert_eq!(m.ts_ms, t0 + 1000);
+        assert!(m.provider_hop().is_some());
     }
 
     #[test]

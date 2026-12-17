@@ -178,7 +178,8 @@ fn walk(
             role,
         });
         if outside {
-            if hop == IspHop::Unavailable {
+            // The anchor is the internet itself, never the provider's hop.
+            if hop == IspHop::Unavailable && !is_anchor {
                 hop = IspHop::Hop(from);
             }
             if first_public.is_none() && is_public(from) {
@@ -280,8 +281,23 @@ mod tests {
                 }],
             );
         let d = discover_isp_hop(&p, &iface(), a);
-        assert_eq!(d.hop, IspHop::Hop(a));
+        // R3: the anchor is the internet, never the provider hop.
+        assert_eq!(d.hop, IspHop::Unavailable);
         assert_eq!(d.first_public, Some((2, a)));
+    }
+
+    #[test]
+    fn an_anchor_behind_silent_hops_is_not_the_provider_hop() {
+        // R3: router -> silent -> silent -> anchor.
+        let a: IpAddr = "8.8.8.8".parse().unwrap();
+        let p = FakeProber::new()
+            .script(ProbeKey::Icmp(a, 1), vec![ttl("192.168.0.1")])
+            .script(ProbeKey::Icmp(a, 4), vec![reply_from(a, 9.0)]);
+        assert_eq!(discover_isp_hop(&p, &iface(), a).hop, IspHop::Unavailable);
+        let (d, hops) = trace_route(&p, &iface(), a, 1);
+        assert_eq!(d.hop, IspHop::Unavailable);
+        assert!(hops.iter().all(|h| h.role != HopRole::Provider));
+        assert_eq!(hops.last().map(|h| h.role), Some(HopRole::Internet));
     }
 
     #[test]

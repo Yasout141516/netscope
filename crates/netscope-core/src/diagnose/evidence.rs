@@ -213,6 +213,9 @@ pub struct EvidenceInput<'a> {
     pub vpn: bool,
     pub peak_throughput_7d: Option<f64>,
     pub pc: PcFacts,
+    /// A seconds-long burst (the right-now test), not a monitor window: the
+    /// "3 timeouts in a row" rule is off and only loss over 20% is Bad.
+    pub burst: bool,
 }
 
 pub fn evidence(input: &EvidenceInput) -> LayerEvidence {
@@ -224,11 +227,15 @@ pub fn evidence(input: &EvidenceInput) -> LayerEvidence {
     }
     let of_kind = |kind: SampleKind| by_kind.get(&kind).into_iter().flatten().copied();
     let stats = |kind: SampleKind, thr: Option<f64>| {
-        if use_samples {
+        let mut st = if use_samples {
             kind_stats(of_kind(kind), thr)
         } else {
             stats_from_rollups(input.rollups, kind, thr)
+        };
+        if input.burst {
+            st.max_timeout_run = None;
         }
+        st
     };
     let t = &input.thresholds;
     let facts = |layer: Layer, judgement: Judgement, st: &KindStats, value: Option<f64>| {
@@ -371,6 +378,7 @@ mod tests {
                 connected: true,
                 ..Default::default()
             },
+            burst: false,
         }
     }
 
@@ -654,5 +662,24 @@ mod tests {
         let st = router(&v);
         assert!(loss_pct(&st) < 20.0);
         assert_eq!(judge(&st, 30.0), Judgement::Bad);
+    }
+
+    #[test]
+    fn a_burst_has_no_timeout_run_rule() {
+        // R2: 3 in a row out of 20 is 15% loss; only a monitor window may
+        // call that Bad.
+        let mut v = vec![None; 3];
+        v.extend(vec![Some(5.0); 17]);
+        let samples = series(SampleKind::Router, &v);
+        let mut i = input(&samples, &[]);
+        let j = |i: &EvidenceInput| evidence(i).facts(Layer::Router).judgement;
+        assert_eq!(j(&i), Judgement::Bad);
+        i.burst = true;
+        assert_ne!(j(&i), Judgement::Bad);
+        // Fully down is still Bad.
+        let down = series(SampleKind::Router, &[None; 12]);
+        let mut i = input(&down, &[]);
+        i.burst = true;
+        assert_eq!(j(&i), Judgement::Bad);
     }
 }

@@ -39,6 +39,7 @@ fn every_fixture_matches_its_expected_verdict() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let samples = load_samples(&v, &name);
         let input = EvidenceInput {
+            burst: false,
             samples: &samples,
             rollups: &[],
             thresholds: Thresholds::default(),
@@ -155,6 +156,7 @@ fn replay_verdict(
     let has = |k: SampleKind| samples.iter().any(|s| s.kind == k);
     let is_wifi = has(SampleKind::WifiRssi);
     let input = EvidenceInput {
+        burst: false,
         samples: &samples,
         rollups: &[],
         thresholds: Thresholds::default(),

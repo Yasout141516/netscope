@@ -1398,7 +1398,8 @@ mod tests {
         let (_, json) = stored(&c, 1_000_000);
         let v: crate::diagnose::Verdict = serde_json::from_str(&json.expect("stored")).unwrap();
         assert_eq!(v.culprit, crate::diagnose::Culprit::Router);
-        assert_eq!(v.headline, "It was your router. Your Wi-Fi was fine.");
+        // Wired (no Wi-Fi samples): the headline says nothing about Wi-Fi.
+        assert_eq!(v.headline, "It was your router.");
     }
 
     #[test]

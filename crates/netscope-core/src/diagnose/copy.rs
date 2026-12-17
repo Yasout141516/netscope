@@ -32,21 +32,39 @@ pub fn badge(culprit: Culprit, low: bool) -> &'static str {
     }
 }
 
-pub fn headline(culprit: Culprit, dns_slow_only: bool, mode: Mode) -> &'static str {
+/// `wired`: the Wi-Fi layer was not used, so nothing about Wi-Fi was measured.
+/// `pc_down`: nothing past this PC was measured.
+pub fn headline(
+    culprit: Culprit,
+    dns_slow_only: bool,
+    mode: Mode,
+    wired: bool,
+    pc_down: bool,
+) -> &'static str {
     let now = mode == Mode::Now;
     match (culprit, now) {
         (Culprit::None, true) => "Every layer passed. Nothing is wrong right now.",
         (Culprit::None, false) => "Every layer looked fine during this period.",
         (Culprit::Pc, true) => "This PC isn't connected.",
         (Culprit::Pc, false) => "This PC wasn't connected.",
+        (Culprit::Wifi, true) if pc_down => {
+            "It's your Wi-Fi. This PC isn't connected to a network."
+        }
+        (Culprit::Wifi, false) if pc_down => {
+            "It was your Wi-Fi. This PC wasn't connected to a network."
+        }
         (Culprit::Wifi, true) => "It's your Wi-Fi. The internet itself is fine.",
         (Culprit::Wifi, false) => "It was your Wi-Fi. The internet itself was fine.",
+        (Culprit::Router, true) if wired => "It's your router.",
+        (Culprit::Router, false) if wired => "It was your router.",
         (Culprit::Router, true) => "It's your router. Your Wi-Fi is fine.",
         (Culprit::Router, false) => "It was your router. Your Wi-Fi was fine.",
         (Culprit::Dns, true) if dns_slow_only => "It's DNS. Your DNS server is slow to answer.",
         (Culprit::Dns, false) if dns_slow_only => "It was DNS. Your DNS server was slow to answer.",
         (Culprit::Dns, true) => "It's DNS. Your DNS server isn't answering.",
         (Culprit::Dns, false) => "It was DNS. Your DNS server stopped answering.",
+        (Culprit::Provider, true) if wired => "It's your provider. Your router is fine.",
+        (Culprit::Provider, false) if wired => "It was your provider. Your router was fine.",
         (Culprit::Provider, true) => "It's your provider. Your Wi-Fi and router are fine.",
         (Culprit::Provider, false) => "It was your provider. Your Wi-Fi and router were fine.",
         (Culprit::BeyondProvider, true) => {
@@ -54,6 +72,12 @@ pub fn headline(culprit: Culprit, dns_slow_only: bool, mode: Mode) -> &'static s
         }
         (Culprit::BeyondProvider, false) => {
             "The problem was beyond your provider. Your network was fine."
+        }
+        (Culprit::BeyondRouter, true) if wired => {
+            "The problem is beyond your router. Your router is fine."
+        }
+        (Culprit::BeyondRouter, false) if wired => {
+            "The problem was beyond your router. Your router was fine."
         }
         (Culprit::BeyondRouter, true) => {
             "The problem is beyond your router. Your Wi-Fi and router are fine."
