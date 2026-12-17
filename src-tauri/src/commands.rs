@@ -122,10 +122,21 @@ pub fn get_status_impl(state: &AppState) -> Status {
     }
 }
 
+/// The monitor's current network, or `NO_NETWORK_YET` for the UI.
+fn require_network(state: &AppState) -> Result<String, String> {
+    state
+        .current_network()
+        .ok_or_else(|| NO_NETWORK_YET.to_string())
+}
+
+/// Logs why the right-now test could not run and gives the UI's text for it.
+fn couldnt_run(e: impl std::fmt::Display, what: &str) -> String {
+    tracing::warn!(error = %e, "{what}");
+    COULDNT_RUN.to_string()
+}
+
 pub async fn get_overview_impl(state: &AppState, range: Range) -> Result<Overview, String> {
-    let Some(id) = state.current_network() else {
-        return Err(NO_NETWORK_YET.to_string());
-    };
+    let id = require_network(state)?;
     let now_ms = system_clock()();
     match state.reads.overview(&id, range, now_ms).await {
         Ok(o) => Ok(o),
@@ -224,22 +235,14 @@ impl RightNow {
         let (verdict, new_trace) =
             tokio::task::spawn_blocking(move || runner.run(known, peak, &*progress))
                 .await
-                .map_err(|e| {
-                    tracing::warn!(error = %e, "right-now test task failed");
-                    COULDNT_RUN.to_string()
-                })?
-                .map_err(|e| {
-                    tracing::warn!(error = %e, "right-now test could not run");
-                    COULDNT_RUN.to_string()
-                })?;
+                .map_err(|e| couldnt_run(e, "right-now test task failed"))?
+                .map_err(|e| couldnt_run(e, "right-now test could not run"))?;
         // The interface may have changed under the test, so the trace may
         // describe another network: store it only if this one is still current.
-        let still_current =
-            || *self.current.lock().unwrap_or_else(|e| e.into_inner()) == self.network_id;
-        if let (true, Some(id), Some(t)) = (self.store_trace, &self.network_id, &new_trace) {
-            if still_current() {
-                self.writer.record_trace(id, t.clone());
-            }
+        let store = self.store_trace
+            && *self.current.lock().unwrap_or_else(|e| e.into_inner()) == self.network_id;
+        if let (true, Some(id), Some(t)) = (store, &self.network_id, &new_trace) {
+            self.writer.record_trace(id, t.clone());
         }
         let to_ms = system_clock()();
         let from_ms = to_ms - RIGHT_NOW_SPAN_MS;
@@ -291,10 +294,9 @@ where
                     let job = tokio::spawn(start());
                     let slot = Arc::clone(slot);
                     tokio::spawn(async move {
-                        let outcome = job.await.unwrap_or_else(|e| {
-                            tracing::warn!(error = %e, "right-now test task failed");
-                            Err(COULDNT_RUN.to_string())
-                        });
+                        let outcome = job
+                            .await
+                            .unwrap_or_else(|e| Err(couldnt_run(e, "right-now test task failed")));
                         // Clear before sending: a caller arriving after this
                         // starts afresh.
                         slot.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -342,9 +344,7 @@ pub async fn get_incident_diagnosis_impl(
     state: &AppState,
     incident_id: i64,
 ) -> Result<Diagnosis, String> {
-    let Some(id) = state.current_network() else {
-        return Err(NO_NETWORK_YET.to_string());
-    };
+    let id = require_network(state)?;
     state
         .reads
         .incident_diagnosis(&id, incident_id)
@@ -359,9 +359,7 @@ pub async fn get_incident_diagnosis_impl(
 }
 
 pub async fn list_incidents_impl(state: &AppState, limit: u32) -> Result<Vec<IncidentRow>, String> {
-    let Some(id) = state.current_network() else {
-        return Err(NO_NETWORK_YET.to_string());
-    };
+    let id = require_network(state)?;
     Ok(state
         .reads
         .recent_incidents(&id, limit.min(MAX_INCIDENTS))
@@ -1047,6 +1045,15 @@ mod tests {
             None,
             "no trace stored"
         );
+    }
+
+    #[tokio::test]
+    async fn helpers_give_the_ui_text() {
+        let fx = fixture();
+        assert_eq!(require_network(&fx.state).unwrap_err(), NO_NETWORK_YET);
+        fx.state.set_current_network(Some("a".into()));
+        assert_eq!(require_network(&fx.state).unwrap(), "a");
+        assert_eq!(couldnt_run("os error 10013", "probe failed"), COULDNT_RUN);
     }
 
     #[tokio::test]
