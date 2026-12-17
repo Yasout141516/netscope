@@ -120,7 +120,11 @@ export function useRunDiagnosis() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => commands.runDiagnosis(),
-    onSuccess: (d) => qc.setQueryData(KEYS.diagnosisNow, d),
+    // The backend keeps running across a network switch; its result then describes the old network.
+    onMutate: () => qc.getQueryData<Network>(KEYS.network)?.network_id ?? null,
+    onSuccess: (d, _, startedOn) => {
+      if ((qc.getQueryData<Network>(KEYS.network)?.network_id ?? null) === startedOn) qc.setQueryData(KEYS.diagnosisNow, d);
+    },
     onSettled: () => qc.setQueryData(KEYS.diagnoseProgress, null),
   });
 }

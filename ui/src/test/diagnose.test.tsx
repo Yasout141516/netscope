@@ -217,3 +217,18 @@ describe('LatencyChart edges', () => {
     expect(container.querySelector('polyline')!.getAttribute('points')!.split(' ')).toHaveLength(2);
   });
 });
+
+test('a run that finishes after a network switch is dropped', async () => {
+  let release: (v: unknown) => void = () => {};
+  mockInvoke('run_diagnosis', () => new Promise((r) => (release = r)));
+  render(<App initialPath="/diagnose" />);
+  await listening('network-changed');
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('get_status', undefined));
+  await screen.findByText('Run a test to check every layer now.');
+  await userEvent.click(runButton());
+  emitEvent('network-changed', { network_id: 'zz', label: 'Cafe', profile: 'Unknown', vpn: false, identity_fallback: false });
+  release(diagnosisFixture());
+  await vi.waitFor(() => expect(runButton()).toHaveTextContent('Run test now'));
+  expect(screen.getByText('Run a test to check every layer now.')).toBeInTheDocument();
+  expect(screen.queryByText('It was your provider. Your Wi-Fi and router were fine.')).not.toBeInTheDocument();
+});

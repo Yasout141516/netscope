@@ -33,7 +33,8 @@ export function startIpcSync(qc: QueryClient): () => void {
     events.networkChanged.listen((e) => {
       const next = e.payload.network_id ?? null;
       const prev = qc.getQueryData<Network>(KEYS.network);
-      if (prev && prev.network_id !== next) {
+      // With no network cached yet, only a leftover verdict can be stale.
+      if (prev ? prev.network_id !== next : qc.getQueryData(KEYS.diagnosisNow) !== undefined) {
         // Incidents and the live verdict belong to the old network.
         void qc.invalidateQueries({ queryKey: ['incidents'] });
         qc.removeQueries({ queryKey: ['diagnosis'] });
