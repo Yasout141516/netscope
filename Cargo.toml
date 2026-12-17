@@ -19,3 +19,4 @@ rusqlite_migration = "2.9"
 tracing = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
+oui-data = "0.2.4"
