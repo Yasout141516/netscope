@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, watch};
 
-use netscope_core::diagnose::live::{run_now, LiveDeps, Progress};
+use netscope_core::diagnose::live::{run_now, LiveConfig, LiveDeps, Progress};
 use netscope_core::diagnose::Verdict;
 use netscope_core::model::{MonitorHealth, Profile};
 use netscope_core::monitor::{SupervisorHandle, SystemIface};
@@ -46,8 +46,11 @@ impl LiveRunner for RealLiveRunner {
             iface: Arc::new(SystemIface),
             known_trace,
         };
+        // The monitor's anchors and thresholds. Live and stored verdicts share
+        // `Thresholds::default()` until Settings (M8) makes thresholds
+        // configurable; the monitor's real config must be passed here then.
         Ok(run_now(
-            &crate::monitor::live_config(),
+            &LiveConfig::default(),
             &deps,
             peak_throughput_7d,
             on_progress,

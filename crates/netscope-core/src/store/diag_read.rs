@@ -10,7 +10,7 @@ use crate::diagnose::{
 };
 use crate::model::{Sample, SampleKind};
 use crate::monitor::Thresholds;
-use crate::net::isp::RouteTrace;
+use crate::net::isp::{HopRole, RouteTrace};
 
 use super::read::{incident_row, IncidentRow, INCIDENT_COLS};
 use super::rollup::{DAY_MS, SAMPLE_RETENTION_MS};
@@ -346,6 +346,25 @@ pub(super) fn latest_trace_sync(
     Ok(row.and_then(|(ts, j)| trace_from_row(ts, &j)))
 }
 
+/// The newest trace that found a provider hop. Incident traces taken during an
+/// outage often see nothing past the router; they must not hide the hop.
+pub(super) fn latest_provider_trace_sync(
+    c: &Connection,
+    network_id: &str,
+) -> rusqlite::Result<Option<RouteTrace>> {
+    let mut st = c.prepare_cached(
+        "SELECT ts_ms, hops_json FROM traces WHERE network_id = ?1 ORDER BY ts_ms DESC",
+    )?;
+    let mut rows = st.query([network_id])?;
+    while let Some(r) = rows.next()? {
+        let trace = trace_from_row(r.get(0)?, &r.get::<_, String>(1)?);
+        if let Some(t) = trace.filter(|t| t.hops.iter().any(|h| h.role == HopRole::Provider)) {
+            return Ok(Some(t));
+        }
+    }
+    Ok(None)
+}
+
 /// The stored trace nearest after `start_ms`, else the latest before it.
 fn trace_for_incident(
     c: &Connection,
@@ -437,7 +456,7 @@ pub(super) fn recent_window_sync(
 mod tests {
     use super::*;
     use crate::monitor::detector::CloseReason;
-    use crate::net::isp::{HopRole, TraceHop};
+    use crate::net::isp::TraceHop;
     use crate::store::{open_store, IncidentOp, ReadPool, StoreWriter, WriteBatch};
 
     struct Fixture {
@@ -775,6 +794,43 @@ mod tests {
             .unwrap();
         assert_eq!(d.verdict.culprit, Culprit::Router);
         assert_eq!(d.incident.unwrap().culprit, Some(d.verdict.culprit));
+    }
+
+    #[tokio::test]
+    async fn latest_provider_trace_skips_traces_without_a_provider_hop() {
+        let f = fixture();
+        let t0 = now() - 600_000;
+        let mut provider = hop(2);
+        provider.addr = Some("203.0.113.9".into());
+        provider.role = HopRole::Provider;
+        f.w.record_trace(
+            "n",
+            RouteTrace {
+                ts_ms: t0,
+                hops: vec![hop(1), provider],
+            },
+        );
+        // A newer incident trace that saw nothing past the router.
+        let mut silent = hop(1);
+        silent.loss_pct = Some(0.0);
+        f.w.record_trace(
+            "n",
+            RouteTrace {
+                ts_ms: t0 + 1000,
+                hops: vec![silent],
+            },
+        );
+        f.w.record_trace(
+            "m",
+            RouteTrace {
+                ts_ms: t0,
+                hops: vec![hop(1)],
+            },
+        );
+        f.w.flush();
+        assert_eq!(f.pool.latest_trace("n").await.unwrap().ts_ms, t0 + 1000);
+        assert_eq!(f.pool.latest_provider_trace("n").await.unwrap().ts_ms, t0);
+        assert_eq!(f.pool.latest_provider_trace("m").await, None);
     }
 
     #[tokio::test]

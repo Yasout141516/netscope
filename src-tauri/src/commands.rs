@@ -207,7 +207,12 @@ struct RightNow {
 
 impl RightNow {
     async fn run(self) -> DiagnosisOutcome {
-        let known_trace = self.reads.latest_trace(&self.network_id).await;
+        // The newest trace with a provider hop; else the newest trace, so the
+        // test can tell an undiscoverable hop from an outage's blind trace.
+        let known_trace = match self.reads.latest_provider_trace(&self.network_id).await {
+            Some(t) => Some(t),
+            None => self.reads.latest_trace(&self.network_id).await,
+        };
         let peak = self
             .reads
             .peak_throughput_7d(&self.network_id, system_clock()())
@@ -821,6 +826,36 @@ mod tests {
         let d = run_diagnosis_impl(&fx.state, no_progress()).await.unwrap();
         assert_eq!(d.trace, Some(trace()));
         assert_eq!(*runner.seen_known.lock().unwrap(), vec![Some(trace())]);
+    }
+
+    #[tokio::test]
+    async fn the_newest_trace_with_a_provider_hop_is_passed_in() {
+        // I1: an incident trace that saw nothing past the router must not
+        // hide the provider hop a discovery trace found earlier.
+        let mut fx = fixture();
+        let runner = FakeRunner::new(None);
+        fx.state.runner = runner.clone();
+        seed_two_minutes(&fx.state, system_clock()());
+        let mut with_provider = trace();
+        with_provider.hops.push(TraceHop {
+            ttl: 2,
+            addr: Some("203.0.113.9".into()),
+            rtt_ms: Some(5.0),
+            loss_pct: None,
+            role: HopRole::Provider,
+        });
+        let mut incident = trace();
+        incident.ts_ms = with_provider.ts_ms + 1000;
+        incident.hops[0].loss_pct = Some(0.0);
+        fx.state.writer.record_trace("a", with_provider.clone());
+        fx.state.writer.record_trace("a", incident);
+        fx.state.writer.flush();
+        fx.state.set_current_network(Some("a".into()));
+        run_diagnosis_impl(&fx.state, no_progress()).await.unwrap();
+        assert_eq!(
+            *runner.seen_known.lock().unwrap(),
+            vec![Some(with_provider)]
+        );
     }
 
     const WAIT: std::time::Duration = std::time::Duration::from_secs(10);

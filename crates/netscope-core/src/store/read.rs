@@ -198,6 +198,18 @@ impl ReadPool {
         })
     }
 
+    /// The newest stored trace with a provider hop, if any.
+    pub async fn latest_provider_trace(&self, network_id: &str) -> Option<RouteTrace> {
+        let id = network_id.to_string();
+        let r = self
+            .run(move |c| Ok(diag_read::latest_provider_trace_sync(c, &id)?))
+            .await;
+        r.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "trace read failed");
+            None
+        })
+    }
+
     /// Highest throughput in the 7 days up to `to_ms`.
     pub async fn peak_throughput_7d(&self, network_id: &str, to_ms: i64) -> Option<f64> {
         let id = network_id.to_string();

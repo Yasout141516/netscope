@@ -196,7 +196,9 @@ where
     }
 }
 
-fn to_obs(r: &ProbeResult, what: &str) -> Obs {
+/// One probe's observation. Errors and TTL-expired replies are `Missing`: a
+/// local fault, not a quiet target. The live test uses the same mapping.
+pub(crate) fn to_obs(r: &ProbeResult, what: &str) -> Obs {
     match r {
         ProbeResult::Reply { rtt_ms, .. } => Obs::Rtt(*rtt_ms),
         ProbeResult::Timeout => Obs::Timeout,
@@ -212,7 +214,7 @@ fn to_obs(r: &ProbeResult, what: &str) -> Obs {
 }
 
 /// Best RTT wins; `Timeout` only if every probe timed out; otherwise `Missing`.
-fn best(obs: &[Obs]) -> Obs {
+pub(crate) fn best(obs: &[Obs]) -> Obs {
     let rtt = obs
         .iter()
         .filter_map(|o| match o {
@@ -258,7 +260,8 @@ async fn tcp_any(
     found
 }
 
-fn sample(id: &str, kind: SampleKind, ts_ms: i64, obs: Obs) -> Option<Sample> {
+/// The stored sample for an observation; `Missing` stores nothing.
+pub(crate) fn sample(id: &str, kind: SampleKind, ts_ms: i64, obs: Obs) -> Option<Sample> {
     let (value, ok) = match obs {
         Obs::Rtt(v) => (Some(v), true),
         Obs::Timeout => (None, false),

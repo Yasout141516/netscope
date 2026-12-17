@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use netscope_core::diagnose::live::LiveConfig;
 use netscope_core::monitor::{
     spawn_supervised, system_clock, MonitorConfig, MonitorDeps, MonitorEvent, SupervisorHandle,
     SystemIface,
@@ -83,17 +82,6 @@ mod panic_probe {
             self.check();
             self.inner.dns(server, name, timeout)
         }
-    }
-}
-
-/// The right-now test judges with the monitor's anchors and thresholds, so a
-/// live verdict and a stored one never disagree about what is healthy.
-pub fn live_config() -> LiveConfig {
-    let monitor = MonitorConfig::default();
-    LiveConfig {
-        anchors: monitor.anchors,
-        thresholds: monitor.thresholds,
-        ..LiveConfig::default()
     }
 }
 
