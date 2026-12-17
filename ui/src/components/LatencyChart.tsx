@@ -97,11 +97,13 @@ export function LatencyChart({ first, second, fromMs, bucketMs }: Props) {
           </>
         )}
       </div>
-      <div className={`${styles.times} mono`}>
-        <span>{timeAt(0)}</span>
-        <span>{timeAt(Math.floor((n - 1) / 2))}</span>
-        <span>{timeAt(Math.max(0, n - 1))}</span>
-      </div>
+      {n > 0 && (
+        <div className={`${styles.times} mono`}>
+          <span>{timeAt(0)}</span>
+          <span>{timeAt(Math.floor((n - 1) / 2))}</span>
+          <span>{timeAt(n - 1)}</span>
+        </div>
+      )}
     </div>
   );
 }

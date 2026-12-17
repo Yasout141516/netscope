@@ -12,6 +12,7 @@ export const RESULT: Record<Judgement, { label: string; tone: Tone }> = {
   NotUsed: { label: 'Not used', tone: 'dim' },
 };
 
+/** Client copies of core values (detector.rs thresholds, copy.rs badges); diagnoseFormat.test.ts pins them. */
 /** What the right-now test does for each layer, and what counts as healthy (the monitor's thresholds). */
 export const LAYER_META: Record<Layer, { test: string; healthy: string }> = {
   Pc: { test: 'adapter + gateway check', healthy: 'address set, gateway reachable' },
@@ -40,7 +41,7 @@ export const resultOf = (l: { judgement: Judgement; hop_normal: boolean }) => RE
 
 export const verdictTone = (v: Verdict): Tone => (v.confidence === 'Low' ? 'warn' : v.culprit === 'None' ? 'ok' : 'bad');
 
-const CULPRIT_TEXT: Record<Culprit, string> = {
+export const CULPRIT_TEXT: Record<Culprit, string> = {
   None: 'No culprit',
   Pc: 'Culprit: this PC',
   Wifi: 'Culprit: your Wi-Fi',
@@ -90,10 +91,12 @@ const HOP_ROLE: Record<TraceHop_Serialize['role'], string> = {
 
 export const hopHost = (h: TraceHop_Serialize): string => `${h.addr ?? 'no address'} · ${HOP_ROLE[h.role]}`;
 
-/** A hop's state in the same words as the layer table. A silent hop is not called failed: many routers ignore probes. */
+/**
+ * A hop's state. Loss or silence on a mid-path hop is normal (routers deprioritise probes), so only the
+ * anchor (the internet end) can read Failed, and only when it never replied. Everything else is neutral.
+ */
 export function hopState(h: TraceHop_Serialize): { label: string; tone: Tone } {
-  if (h.rtt_ms == null) return { label: 'No reply', tone: 'dim' };
-  if ((h.loss_pct ?? 0) >= 3) return { label: 'Failed', tone: 'bad' };
-  if (h.rtt_ms >= 150) return { label: 'Slow', tone: 'warn' };
-  return { label: 'Passed', tone: 'ok' };
+  if (h.rtt_ms == null) return h.role === 'Internet' ? { label: 'Failed', tone: 'bad' } : { label: 'No reply', tone: 'dim' };
+  if ((h.loss_pct ?? 0) > 0) return { label: 'Some replies (normal)', tone: 'dim' };
+  return { label: 'Replied', tone: 'dim' };
 }

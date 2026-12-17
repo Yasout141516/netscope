@@ -31,7 +31,15 @@ export function startIpcSync(qc: QueryClient): () => void {
     events.monitorHealth.listen((e) => qc.setQueryData(KEYS.monitor, e.payload)),
     events.storeHealth.listen((e) => qc.setQueryData(KEYS.store, e.payload)),
     events.networkChanged.listen((e) => {
-      qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: e.payload.network_id ?? null });
+      const next = e.payload.network_id ?? null;
+      const prev = qc.getQueryData<Network>(KEYS.network);
+      if (prev && prev.network_id !== next) {
+        // Incidents and the live verdict belong to the old network.
+        void qc.invalidateQueries({ queryKey: ['incidents'] });
+        qc.removeQueries({ queryKey: ['diagnosis'] });
+        qc.setQueryData(KEYS.diagnoseProgress, null);
+      }
+      qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: next });
       refreshOverview();
     }),
     events.incident.listen(() => {

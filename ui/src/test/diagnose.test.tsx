@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { vi } from 'vitest';
+import { describe, vi } from 'vitest';
 import { App } from '../App';
 import { LatencyChart } from '../components/LatencyChart';
 import { diagnosisFixture, incidentsFixture } from './fixtures';
@@ -151,4 +151,69 @@ test('overview inspector links a diagnosed incident to Diagnose', async () => {
   expect(within(inspector).getByText('Culprit: your provider')).toBeInTheDocument();
   expect(within(inspector).getByText('high')).toBeInTheDocument();
   expect(within(inspector).getByRole('link', { name: 'Open in Diagnose' })).toHaveAttribute('href', '/diagnose?incident=7');
+});
+
+function withHops(hops: NonNullable<ReturnType<typeof diagnosisFixture>['trace']>['hops']) {
+  const d = diagnosisFixture();
+  mockInvoke('get_incident_diagnosis', { ...d, trace: { ts_ms: d.from_ms, hops } });
+}
+
+test('a lossy transit hop reads as normal, never Failed', async () => {
+  withHops([
+    { ttl: 1, addr: '192.168.0.1', rtt_ms: 4, loss_pct: 0, role: 'Router' },
+    { ttl: 2, addr: '10.0.0.1', rtt_ms: 90, loss_pct: 12, role: 'Transit' },
+    { ttl: 3, addr: '1.1.1.1', rtt_ms: 20, loss_pct: 0, role: 'Internet' },
+  ]);
+  render(<App initialPath="/diagnose?incident=7" />);
+  const route = (await screen.findByText('hop 2')).closest('div')!.parentElement!;
+  expect(within(route).getByText('Some replies (normal)')).toBeInTheDocument();
+  expect(within(route).getAllByText('Replied')).toHaveLength(2);
+  expect(within(route).queryByText('Failed')).not.toBeInTheDocument();
+});
+
+test('a silent transit hop is No reply; a silent anchor is Failed', async () => {
+  withHops([
+    { ttl: 1, addr: '192.168.0.1', rtt_ms: 4, loss_pct: 0, role: 'Router' },
+    { ttl: 2, addr: null, rtt_ms: null, loss_pct: 100, role: 'Transit' },
+    { ttl: 3, addr: '1.1.1.1', rtt_ms: null, loss_pct: 100, role: 'Internet' },
+  ]);
+  render(<App initialPath="/diagnose?incident=7" />);
+  const route = (await screen.findByText('hop 2')).closest('div')!.parentElement!;
+  expect(within(route).getByText('No reply')).toBeInTheDocument();
+  expect(within(route).getAllByText('Failed')).toHaveLength(1);
+});
+
+test('a network switch clears incidents and the live verdict', async () => {
+  render(<App initialPath="/diagnose" />);
+  await listening('network-changed');
+  await userEvent.click(await screen.findByRole('button', { name: /^Run test now/ }));
+  expect(await screen.findByText('It was your provider. Your Wi-Fi and router were fine.')).toBeInTheDocument();
+  await screen.findByRole('button', { name: /^Run test now/ });
+  const calls = () => invoke.mock.calls.filter((c) => c[0] === 'list_incidents').length;
+  const before = calls();
+  const net = { network_id: 'zz', label: 'Cafe', profile: 'Unknown', vpn: false, identity_fallback: false };
+  emitEvent('network-changed', { ...net, network_id: 'a1b2', label: 'HomeNet', profile: 'Home' });
+  expect(screen.getByText('It was your provider. Your Wi-Fi and router were fine.')).toBeInTheDocument(); // same network: kept
+  emitEvent('network-changed', net);
+  await screen.findByText('Run a test to check every layer now.');
+  await vi.waitFor(() => expect(calls()).toBeGreaterThan(before));
+});
+
+describe('LatencyChart edges', () => {
+  const from = Date.UTC(2026, 11, 14, 9, 0);
+  test('no buckets does not crash and shows no time labels', () => {
+    const { container } = render(<LatencyChart first={{ label: 'A', values: [] }} second={{ label: 'B', values: [] }} fromMs={from} bucketMs={30_000} />);
+    expect(container.querySelectorAll('polyline')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-bucket]')).toHaveLength(0);
+  });
+  test('an all-null series draws nothing and max 0 rounds up to 20', () => {
+    const { container } = render(<LatencyChart first={{ label: 'A', values: [0, 0] }} second={{ label: 'B', values: [null, null] }} fromMs={from} bucketMs={30_000} />);
+    expect(container.querySelectorAll('polyline')).toHaveLength(1);
+    expect(screen.getByText('0–20 ms')).toBeInTheDocument();
+  });
+  test('a single bucket draws a dot', () => {
+    const { container } = render(<LatencyChart first={{ label: 'A', values: [5] }} second={{ label: 'B', values: [7] }} fromMs={from} bucketMs={30_000} />);
+    expect(container.querySelectorAll('polyline')).toHaveLength(2);
+    expect(container.querySelector('polyline')!.getAttribute('points')!.split(' ')).toHaveLength(2);
+  });
 });

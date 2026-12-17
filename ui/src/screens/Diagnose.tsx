@@ -113,8 +113,8 @@ export function Diagnose() {
               index={index}
               onPick={(i) => setLayer({ key: layerKey, index: i })}
             />
-            <section aria-label="Latency chart">
-              <h2 className={styles.h2}>Response time during the problem</h2>
+            <section aria-labelledby="chart-h">
+              <h2 id="chart-h" className={styles.h2}>Response time during the problem</h2>
               <LatencyChart
                 first={{ label: SERIES_NAMES[diagnosis.chart.first], values: diagnosis.chart.first_values }}
                 second={{ label: SERIES_NAMES[diagnosis.chart.second], values: diagnosis.chart.second_values }}
@@ -158,7 +158,8 @@ function Verdict({
         ? 'Loading…'
         : 'Run a test to check every layer now.';
     return (
-      <section aria-label="Verdict" className={styles.verdict}>
+      <section aria-labelledby="verdict-h" className={styles.verdict}>
+        <h2 id="verdict-h" className={styles.srOnly}>Verdict</h2>
         <p className={styles.detail}>{text}</p>
       </section>
     );
@@ -170,7 +171,8 @@ function Verdict({
     ? `${when(diagnosis.from_ms, Date.now())}–${clock(diagnosis.to_ms)}`
     : `Last ${Math.max(1, Math.round((diagnosis.to_ms - diagnosis.from_ms) / 60_000))} min`;
   return (
-    <section aria-label="Verdict" className={styles.verdict}>
+    <section aria-labelledby="verdict-h" className={styles.verdict}>
+      <h2 id="verdict-h" className={styles.srOnly}>Verdict</h2>
       <div className={styles.verdictTop}>
         <span className={`${styles.badge} ${styles[tone]}`}>{verdict.badge}</span>
         <span className={styles.sep}>·</span>
@@ -243,9 +245,9 @@ function LayerTable({ diagnosis, index, onPick }: { diagnosis: Diagnosis; index:
 function RouteLog({ diagnosis }: { diagnosis: Diagnosis }) {
   const hops = diagnosis.trace?.hops ?? [];
   return (
-    <section aria-label="Route log">
+    <section aria-labelledby="route-h">
       <div className={styles.routeHead}>
-        <h2 className={styles.h2}>Route to the internet at that time</h2>
+        <h2 id="route-h" className={styles.h2}>Route to the internet at that time</h2>
         <Link to="/monitor" className={styles.link}>
           See the full outage log
         </Link>
