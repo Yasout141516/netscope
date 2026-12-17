@@ -73,8 +73,30 @@ const V3: &str = "
 ALTER TABLE incidents ADD COLUMN verdict_json TEXT;
 ";
 
+/// LAN devices: one row per MAC per network, their open ports, one row per
+/// scan, and a short event feed.
+const V4: &str = "
+CREATE TABLE devices(
+    network_id TEXT NOT NULL, mac TEXT NOT NULL,
+    first_seen_ms INTEGER NOT NULL, last_seen_ms INTEGER NOT NULL,
+    ip TEXT NOT NULL, vendor TEXT, hostname TEXT, name_origin TEXT,
+    services_json TEXT NOT NULL DEFAULT '[]', user_name TEXT,
+    kind TEXT NOT NULL DEFAULT 'unknown', private_mac INTEGER NOT NULL,
+    known INTEGER NOT NULL DEFAULT 0, is_new INTEGER NOT NULL DEFAULT 0,
+    ports_checked_ms INTEGER,
+    PRIMARY KEY(network_id, mac)) WITHOUT ROWID;
+CREATE TABLE device_ports(network_id TEXT NOT NULL, mac TEXT NOT NULL, port INTEGER NOT NULL,
+    seen_ms INTEGER NOT NULL, PRIMARY KEY(network_id, mac, port)) WITHOUT ROWID;
+CREATE TABLE device_scans(network_id TEXT NOT NULL, ts_ms INTEGER NOT NULL, kind TEXT NOT NULL,
+    sweep_ms INTEGER NOT NULL, found INTEGER NOT NULL, addresses INTEGER NOT NULL,
+    capped_from INTEGER, PRIMARY KEY(network_id, ts_ms)) WITHOUT ROWID;
+CREATE TABLE device_events(id INTEGER PRIMARY KEY, network_id TEXT NOT NULL, ts_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL, ip TEXT, mac TEXT, detail TEXT NOT NULL);
+CREATE INDEX device_events_network_ts ON device_events(network_id, ts_ms);
+";
+
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(V1), M::up(V2), M::up(V3)])
+    Migrations::new(vec![M::up(V1), M::up(V2), M::up(V3), M::up(V4)])
 }
 
 #[cfg(test)]
@@ -114,7 +136,7 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let row: (i64, Option<i64>, String, i64, Option<String>) = c
             .query_row(
                 "SELECT start_ms, end_ms, culprit, vpn, verdict_json FROM incidents",
@@ -129,6 +151,41 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 1, "{table}");
         }
+    }
+
+    #[test]
+    fn migration_v4_adds_device_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v3.db");
+        {
+            let mut c = Connection::open(&path).unwrap();
+            Migrations::new(vec![M::up(super::V1), M::up(super::V2), M::up(super::V3)])
+                .to_latest(&mut c)
+                .unwrap();
+            c.execute(
+                "INSERT INTO incidents(network_id, start_ms, end_ms, worst_kind, culprit, confidence, vpn) \
+                 VALUES ('n', 5, 9, 'dns', 'dns', 1.0, 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let (w, _) = crate::store::open_store(&path, 0).unwrap();
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
+        for table in ["devices", "device_ports", "device_scans", "device_events"] {
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+        let start: i64 = c
+            .query_row("SELECT start_ms FROM incidents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(start, 5);
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! SQLite persistence: schema, a single writer thread, a bounded retry buffer
 //! and corruption recovery.
 
+mod device_read;
+mod device_write;
 mod diag_read;
 mod migrations;
 mod read;
@@ -17,6 +19,8 @@ use rusqlite::{Connection, ErrorCode};
 
 use crate::model::Profile;
 
+pub use device_read::{DeviceEventRow, DeviceList, DeviceRow, KnownDevice, PortInfo};
+pub use device_write::{DeviceEvent, DeviceJob, DeviceUpsert, Rotation, ScanRecord, SweepPlan};
 pub use diag_read::{chart_from_samples, Chart, Diagnosis};
 pub use read::{IncidentRow, LayerRow, Overview, ReadPool, Unit};
 pub(crate) use rollup::{nearest_rank, sorted};

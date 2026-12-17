@@ -27,6 +27,7 @@ pub struct EnrichTarget {
     pub prior_ports: Vec<u16>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceFacts {
     pub mac: [u8; 6],
     pub ip: Ipv4Addr,
