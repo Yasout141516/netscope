@@ -1,35 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Button } from '../components/Button';
 import { Inspector } from '../components/Inspector';
 import { Kbd } from '../components/Kbd';
+import { useHotkeys } from '../components/useHotkeys';
 import { errorText } from '../ipc/client';
 import { useIdentifyDevice, useMergeDevices, useRenameDevice, useSetDeviceKnown } from '../ipc/devices';
 import type { DeviceRow } from '../ipc/devices';
 import { clock } from './overviewFormat';
-import { brand, firstSeen, isTyping, KIND_LABEL, portsText } from './devicesFormat';
+import { brand, firstSeen, KIND_LABEL, portsText } from './devicesFormat';
 import styles from './Devices.module.css';
 
-export function DeviceInspector({ device: d, others, canIdentify }: { device: DeviceRow; others: DeviceRow[]; canIdentify: boolean }) {
+/** `devices` is every device on the network, `d` included. */
+export function DeviceInspector({ device: d, devices, canIdentify }: { device: DeviceRow; devices: DeviceRow[]; canIdentify: boolean }) {
   const known = useSetDeviceKnown();
   const identify = useIdentifyDevice();
   const markKnown = () => !d.known && known.mutate({ mac: d.mac, known: true });
   const copyIp = () => void navigator.clipboard?.writeText(d.ip)?.catch(() => {});
   const identifyAgain = () => canIdentify && !identify.isPending && identify.mutate(d.mac);
-
-  const actions = useRef({ markKnown, copyIp, identifyAgain });
-  actions.current = { markKnown, copyIp, identifyAgain };
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
-      const a = actions.current;
-      const k = e.key.toLowerCase();
-      if (k === 'k') a.markKnown();
-      else if (k === 'c') a.copyIp();
-      else if (k === 'i') a.identifyAgain();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useHotkeys({ k: markKnown, c: copyIp, i: identifyAgain });
 
   const now = Date.now();
   return (
@@ -73,7 +61,7 @@ export function DeviceInspector({ device: d, others, canIdentify }: { device: De
       </div>
       {known.isError && <p role="alert" className={styles.error}>{errorText(known.error)}</p>}
       {identify.isError && <p role="alert" className={styles.error}>{errorText(identify.error)}</p>}
-      {d.private_mac && <MergeField key={d.mac} device={d} others={others} />}
+      {d.private_mac && <MergeField key={d.mac} device={d} devices={devices} />}
       <p className={styles.help}>
         Select a row with the mouse or <Kbd>↑</Kbd> <Kbd>↓</Kbd>. Names you give a phone persist when it changes its
         private MAC.
@@ -121,23 +109,22 @@ function RenameField({ device: d }: { device: DeviceRow }) {
  * found again by the next sweep and come back as a new device. The router and
  * this PC are never another device's private MAC.
  */
-function MergeField({ device: d, others }: { device: DeviceRow; others: DeviceRow[] }) {
+function MergeField({ device: d, devices }: { device: DeviceRow; devices: DeviceRow[] }) {
   const merge = useMergeDevices();
   const [other, setOther] = useState('');
-  const candidates = others.filter((o) => !o.online && o.kind !== 'Router' && o.kind !== 'ThisPc');
+  const id = useId();
+  const candidates = devices.filter((o) => o.mac !== d.mac && !o.online && o.kind !== 'Router' && o.kind !== 'ThisPc');
   return (
     <div className={styles.field}>
-      <label className={styles.field}>
-        Same device as…
-        <select className={styles.input} value={other} onChange={(e) => setOther(e.target.value)}>
-          <option value="">Pick a device</option>
-          {candidates.map((o) => (
-            <option key={o.mac} value={o.mac}>
-              {o.display_name} · {o.ip}
-            </option>
-          ))}
-        </select>
-      </label>
+      <label htmlFor={id}>Same device as…</label>
+      <select id={id} className={styles.input} value={other} onChange={(e) => setOther(e.target.value)}>
+        <option value="">Pick a device</option>
+        {candidates.map((o) => (
+          <option key={o.mac} value={o.mac}>
+            {o.display_name} · {o.ip}
+          </option>
+        ))}
+      </select>
       <div>
         <Button disabled={!other || merge.isPending} onClick={() => merge.mutate({ macA: d.mac, macB: other })}>
           Merge

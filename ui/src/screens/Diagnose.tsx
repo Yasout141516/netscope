@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Button } from '../components/Button';
@@ -7,8 +7,10 @@ import { Kbd } from '../components/Kbd';
 import { LatencyChart } from '../components/LatencyChart';
 import { Segmented } from '../components/Segmented';
 import { StatusLabel } from '../components/StatusLabel';
+import { useHotkeys } from '../components/useHotkeys';
 import {
   errorText,
+  NO_NETWORK_TEXT,
   useDiagnoseProgress,
   useDiagnosisNow,
   useIncidentDiagnosis,
@@ -36,7 +38,7 @@ const COULDNT_RUN = 'Couldn’t run the test. Try again.';
 const COULDNT_READ = 'Couldn’t read history.';
 /** Exact error strings commands.rs sends (straight apostrophes) that this screen words its own way. */
 const REWORDED: Record<string, string> = {
-  'No network yet': 'No network yet. Connect and try again.',
+  'No network yet': NO_NETWORK_TEXT,
   "Couldn't run the test. Try again.": COULDNT_RUN,
   "Couldn't read history.": COULDNT_READ,
 };
@@ -48,9 +50,6 @@ function calm(e: unknown, fallback: string): string {
   const text = errorText(e);
   return REWORDED[text] ?? (AS_SENT.has(text) ? text : fallback);
 }
-
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
 
 export function Diagnose() {
   const [params] = useSearchParams();
@@ -73,16 +72,7 @@ export function Diagnose() {
     setPicked(NOW);
     run.mutate();
   };
-  const startRef = useRef(start);
-  startRef.current = start;
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 'r' || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
-      startRef.current();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useHotkeys({ r: start });
 
   // dayLabel reads only the day of "now", so the labels change at most at midnight.
   const today = new Date().setHours(0, 0, 0, 0);

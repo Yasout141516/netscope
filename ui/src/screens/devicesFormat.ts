@@ -30,10 +30,8 @@ export function subline(d: DeviceRow): { text: string; warn: boolean } {
 
 export const brand = (d: DeviceRow): string => d.vendor ?? (d.private_mac ? 'Private MAC' : '–');
 
-export const isNamed = (d: DeviceRow): boolean => !!d.user_name;
-
-export function matches(d: DeviceRow, query: string): boolean {
-  const q = query.trim().toLowerCase();
+/** Whether the device's name, IP, MAC or brand contains `q` (already trimmed and lower-cased). */
+export function matches(d: DeviceRow, q: string): boolean {
   return [d.display_name, d.ip, d.mac, brand(d)].some((f) => f.toLowerCase().includes(q));
 }
 
@@ -55,6 +53,3 @@ export function summary(online: number, fresh: number, scan: { sweep_ms: number;
   if (!scan) return 'Not scanned yet';
   return `${online} online · ${fresh} new · last scan ${(scan.sweep_ms / 1000).toFixed(1)} s at ${clock(scan.ts_ms)}`;
 }
-
-export const isTyping = (t: EventTarget | null): boolean =>
-  t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));

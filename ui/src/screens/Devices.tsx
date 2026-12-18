@@ -1,19 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
 import { Inspector } from '../components/Inspector';
 import { Kbd } from '../components/Kbd';
 import { Segmented } from '../components/Segmented';
-import { errorText, useNetwork, useSetProfile } from '../ipc/client';
+import { useHotkeys } from '../components/useHotkeys';
+import { errorText, NO_NETWORK_TEXT, useNetwork, useSetProfile } from '../ipc/client';
 import { useDevices, useScanDevices, useScanProgress } from '../ipc/devices';
 import type { DeviceList, DeviceRow } from '../ipc/devices';
 import { DeviceInspector } from './DeviceInspector';
 import {
   brand,
   eventTime,
-  isNamed,
-  isTyping,
   matches,
   NO_ROUTER_ID,
   SCANNING_OFF,
@@ -40,7 +39,7 @@ export function Devices() {
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<string | null>(null);
 
-  const data: DeviceList | null | undefined = list.data;
+  const data = list.data;
   const devices = data?.devices;
   const home = network?.profile === 'Home' && !network.identity_fallback;
   const canScan = home && !network.vpn;
@@ -49,24 +48,15 @@ export function Devices() {
     if (!canScan || scan.isPending) return;
     scan.mutate(scope);
   };
-  const startRef = useRef(start);
-  startRef.current = start;
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 's' || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
-      startRef.current('Capped');
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  useHotkeys({ s: () => start('Capped') });
 
   // Hidden devices stay out of the table unless the filter box finds them.
   const shown = useMemo(() => {
-    const q = query.trim();
+    const q = query.trim().toLowerCase();
     return (devices ?? []).filter((d) => {
       if (q) return matches(d, q);
       if (d.hidden) return false;
-      return filter === 'All' || (filter === 'New' ? d.is_new : isNamed(d));
+      return filter === 'All' || (filter === 'New' ? d.is_new : !!d.user_name);
     });
   }, [devices, filter, query]);
   const selected = shown.find((d) => d.mac === picked) ?? shown[0];
@@ -85,7 +75,7 @@ export function Devices() {
     return (
       <div className={styles.content}>
         <h1 className={styles.h1}>Devices</h1>
-        <p className={styles.note}>No network yet. Connect and try again.</p>
+        <p className={styles.note}>{NO_NETWORK_TEXT}</p>
       </div>
     );
   }
@@ -187,7 +177,7 @@ export function Devices() {
 
       <div className={styles.inspector}>
         {selected ? (
-          <DeviceInspector device={selected} others={(devices ?? []).filter((d) => d.mac !== selected.mac)} canIdentify={canScan} />
+          <DeviceInspector device={selected} devices={devices ?? []} canIdentify={canScan} />
         ) : (
           <Inspector title="Inspector">
             <p className={styles.detail}>Pick a device to see how it was identified.</p>

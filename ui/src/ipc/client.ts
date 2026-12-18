@@ -50,6 +50,8 @@ export const currentNetworkId = (qc: QueryClient): string | null =>
   qc.getQueryData<Network>(KEYS.network)?.network_id ?? null;
 
 const NO_NETWORK = 'No network yet';
+/** How the screens word `NO_NETWORK`. */
+export const NO_NETWORK_TEXT = 'No network yet. Connect and try again.';
 
 /** The message of whatever a command rejected with (Tauri rejects with a plain string). */
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));

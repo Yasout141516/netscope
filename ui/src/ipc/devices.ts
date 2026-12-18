@@ -32,10 +32,8 @@ export function useScanDevices() {
     mutationFn: (scope: SweepScope) => commands.scanDevices(scope),
     // Progress left over from a background sweep is not this scan's.
     onMutate: () => qc.setQueryData(DEVICE_KEYS.scanProgress, null),
-    onSuccess: (report) => {
-      qc.setQueryData(DEVICE_KEYS.scanResult, report);
-      void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
-    },
+    // The list itself is refreshed by the `devices-changed` events the scan sends.
+    onSuccess: (report) => qc.setQueryData(DEVICE_KEYS.scanResult, report),
     // A scan with nothing to identify sends no Identify progress, so the end of the command is the end of the scan.
     onSettled: () => qc.setQueryData(DEVICE_KEYS.scanProgress, null),
   });
