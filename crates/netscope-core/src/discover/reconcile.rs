@@ -23,18 +23,21 @@ pub struct SweepCtx {
     pub capped_from: Option<u32>,
 }
 
-fn event(
-    ctx: &SweepCtx,
-    kind: &str,
-    ip: Option<Ipv4Addr>,
-    mac: Option<[u8; 6]>,
-    detail: String,
-) -> DeviceEvent {
+/// `device.joined` for a device a sweep found for the first time. Logged with
+/// the scan's facts, once it is known not to be a rotation.
+pub fn joined_event(now_ms: i64, u: &DeviceUpsert) -> DeviceEvent {
+    let detail = if u.private_mac {
+        "private MAC".to_string()
+    } else {
+        u.vendor
+            .clone()
+            .unwrap_or_else(|| "unknown vendor".to_string())
+    };
     DeviceEvent {
-        ts_ms: ctx.now_ms,
-        kind: kind.to_string(),
-        ip: ip.map(|i| i.to_string()),
-        mac: mac.map(format_mac),
+        ts_ms: now_ms,
+        kind: "device.joined".to_string(),
+        ip: Some(u.ip.to_string()),
+        mac: Some(format_mac(u.mac)),
         detail,
     }
 }
@@ -52,7 +55,6 @@ pub fn plan_sweep(existing: &[KnownDevice], seen: &[Neighbor], ctx: &SweepCtx) -
     let stored: HashSet<[u8; 6]> = existing.iter().map(|d| d.mac).collect();
 
     let mut upserts = Vec::with_capacity(rows.len());
-    let mut events = Vec::new();
     for n in &rows {
         let is_pc = ctx.this_pc.is_some_and(|(_, m)| m == n.mac);
         let is_gateway = !is_pc && n.ip == ctx.gateway;
@@ -60,16 +62,6 @@ pub fn plan_sweep(existing: &[KnownDevice], seen: &[Neighbor], ctx: &SweepCtx) -
         let private_mac = is_private_mac(n.mac);
         let vendor = vendor(n.mac).map(str::to_string);
         let insert_new = !baseline && !infra && !stored.contains(&n.mac);
-        if insert_new {
-            let detail = if private_mac {
-                "private MAC".to_string()
-            } else {
-                vendor
-                    .clone()
-                    .unwrap_or_else(|| "unknown vendor".to_string())
-            };
-            events.push(event(ctx, "device.joined", Some(n.ip), Some(n.mac), detail));
-        }
         upserts.push(DeviceUpsert {
             mac: n.mac,
             ip: n.ip,
@@ -88,21 +80,21 @@ pub fn plan_sweep(existing: &[KnownDevice], seen: &[Neighbor], ctx: &SweepCtx) -
     }
 
     let found = rows.len() as u32;
-    events.push(event(
-        ctx,
-        "scan.complete",
-        None,
-        None,
-        format!(
+    let complete = DeviceEvent {
+        ts_ms: ctx.now_ms,
+        kind: "scan.complete".to_string(),
+        ip: None,
+        mac: None,
+        detail: format!(
             "{found} {} {:.1} s",
             if found == 1 { "device" } else { "devices" },
             f64::from(ctx.sweep_ms) / 1000.0
         ),
-    ));
+    };
     SweepPlan {
         upserts,
         baseline,
-        events,
+        events: vec![complete],
         scan: ScanRecord {
             ts_ms: ctx.now_ms,
             kind: ctx.kind,
@@ -209,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_mac_after_the_baseline_is_new_and_logged_as_joined() {
+    fn a_new_mac_after_the_baseline_is_new() {
         let existing = [known(mac(2), 2, None)];
         let rows = [seen(mac(2), 2), seen(mac(3), 3), seen(private(4), 4)];
         let plan = plan_sweep(&existing, &rows, &ctx());
@@ -222,12 +214,22 @@ mod tests {
             .map(|u| u.mac)
             .collect();
         assert_eq!(new, plan.new_macs());
+        // Joining is logged with the facts, once rotations are known.
+        assert!(plan.events.iter().all(|e| e.kind != "device.joined"));
+    }
+
+    #[test]
+    fn joined_event_names_the_vendor_or_a_private_mac() {
+        let existing = [known(mac(2), 2, None)];
+        let rows = [seen(mac(3), 3), seen(private(4), 4)];
+        let plan = plan_sweep(&existing, &rows, &ctx());
         let joined: Vec<_> = plan
-            .events
+            .upserts
             .iter()
-            .filter(|e| e.kind == "device.joined")
+            .map(|u| joined_event(1_700_000_000_000, u))
             .collect();
-        assert_eq!(joined.len(), 2);
+        assert!(joined.iter().all(|e| e.kind == "device.joined"));
+        assert_eq!(joined[0].ts_ms, 1_700_000_000_000);
         assert_eq!(joined[0].mac.as_deref(), Some(format_mac(mac(3)).as_str()));
         assert_eq!(joined[0].ip.as_deref(), Some("192.168.0.3"));
         assert_ne!(joined[0].detail, "private MAC");

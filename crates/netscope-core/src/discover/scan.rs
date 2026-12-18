@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::enrich::{enrich, DeviceFacts, EnrichConfig, EnrichTarget};
 use super::mac::{format_mac, is_private_mac};
 use super::ports::PortProbe;
-use super::reconcile::{match_rotations, plan_sweep, SweepCtx};
+use super::reconcile::{joined_event, match_rotations, plan_sweep, SweepCtx};
 use super::subnet::targets;
 use super::sweep::sweep;
 use super::{ArpResult, LanAccess, NameSource, ScanError, ScanKind, SweepScope};
@@ -62,6 +62,8 @@ pub enum ScanPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ScanProgress {
+    /// The scan this is the progress of: the UI shows only its own.
+    pub kind: ScanKind,
     pub phase: ScanPhase,
     pub done: u32,
     pub total: u32,
@@ -109,6 +111,7 @@ pub trait ScanSink: Sync {
 /// Forwards progress for one phase, never going backwards: worker threads can
 /// finish out of order. The closing `total/total` always gets through once.
 struct Monotonic<'a> {
+    kind: ScanKind,
     phase: ScanPhase,
     sink: &'a dyn ScanSink,
     /// The highest `done` sent so far, and whether `total/total` was sent.
@@ -116,8 +119,9 @@ struct Monotonic<'a> {
 }
 
 impl<'a> Monotonic<'a> {
-    fn new(phase: ScanPhase, sink: &'a dyn ScanSink) -> Self {
+    fn new(kind: ScanKind, phase: ScanPhase, sink: &'a dyn ScanSink) -> Self {
         Self {
+            kind,
             phase,
             sink,
             state: Mutex::new((None, false)),
@@ -139,6 +143,7 @@ impl<'a> Monotonic<'a> {
         }
         *last = Some(last.map_or(done, |l| l.max(done)));
         self.sink.progress(ScanProgress {
+            kind: self.kind,
             phase: self.phase,
             done,
             total,
@@ -225,7 +230,7 @@ pub fn run_scan(
     let (plan, mut mdns) = std::thread::scope(|s| -> Result<_, ScanError> {
         let mdns = browse_with_sweep
             .then(|| s.spawn(|| deps.names.mdns_browse(iface.ipv4, cfg.mdns_window)));
-        let progress = Monotonic::new(ScanPhase::Sweep, sink);
+        let progress = Monotonic::new(req.kind, ScanPhase::Sweep, sink);
         let seen = sweep(
             &*deps.lan,
             &iface,
@@ -263,7 +268,7 @@ pub fn run_scan(
         mdns = deps.names.mdns_browse(iface.ipv4, cfg.mdns_window);
     }
     let enrich_set = enrich_targets(&plan, existing, gateway, this_pc.map(|p| p.1), req);
-    let progress = Monotonic::new(ScanPhase::Identify, sink);
+    let progress = Monotonic::new(req.kind, ScanPhase::Identify, sink);
     ensure_current(sink)?;
     let facts = enrich(
         &*deps.names,
@@ -283,7 +288,14 @@ pub fn run_scan(
         .collect();
     let rotations = match_rotations(existing, &seen_macs, &new_facts);
 
-    let mut events = Vec::new();
+    // A rotation is an old device under a new address, not one that joined.
+    let rotated = |m: [u8; 6]| rotations.iter().any(|r| r.new_mac == m);
+    let mut events: Vec<DeviceEvent> = plan
+        .upserts
+        .iter()
+        .filter(|u| u.insert_new && !rotated(u.mac))
+        .map(|u| joined_event(req.now_ms, u))
+        .collect();
     for f in &new_facts {
         let e = |kind: &str, detail: &str| DeviceEvent {
             ts_ms: req.now_ms,
@@ -292,7 +304,7 @@ pub fn run_scan(
             mac: Some(format_mac(f.mac)),
             detail: detail.to_string(),
         };
-        if rotations.iter().any(|r| r.new_mac == f.mac) {
+        if rotated(f.mac) {
             events.push(e("device.seen", "matched by hostname"));
         } else if f.hostname.is_none() && f.open_ports.as_ref().is_none_or(|p| p.is_empty()) {
             events.push(e("name.unknown", "no hostname, no open ports"));
@@ -309,7 +321,7 @@ pub fn run_scan(
     let new_devices = plan
         .upserts
         .iter()
-        .filter(|u| u.insert_new && !rotations.iter().any(|r| r.new_mac == u.mac))
+        .filter(|u| u.insert_new && !rotated(u.mac))
         .map(|u| NewDevice {
             mac: format_mac(u.mac),
             ip: u.ip.to_string(),
@@ -366,12 +378,13 @@ pub fn run_identify(
     still_at_its_address(deps, &iface, target, is_this_pc)?;
     ensure_current(sink)?;
     let mdns = deps.names.mdns_browse(iface.ipv4, cfg.mdns_window);
+    ensure_current(sink)?;
     let one = [EnrichTarget {
         mac: target.mac,
         ip: target.ip,
         vendor: target.vendor.clone(),
         private_mac: is_private_mac(target.mac),
-        is_gateway: target.ip == gateway,
+        is_gateway: target.ip == gateway && !is_this_pc,
         is_this_pc,
         names: true,
         ports: true,
@@ -599,7 +612,16 @@ mod tests {
         assert_eq!(n.ip, "192.168.0.3");
         assert_eq!(n.hostname.as_deref(), Some("printer"));
         assert!(!n.private_mac);
-        assert!(sink.plan().events.iter().any(|e| e.kind == "device.joined"));
+        // logged once, with the facts, once rotations are known
+        assert!(sink.plan().events.iter().all(|e| e.kind != "device.joined"));
+        let (_, _, events) = sink.applied_facts();
+        let joined: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind == "device.joined")
+            .collect();
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].mac.as_deref(), Some(format_mac(mac(3)).as_str()));
+        assert_eq!(joined[0].ip.as_deref(), Some("192.168.0.3"));
     }
 
     #[test]
@@ -652,6 +674,9 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].detail, "matched by hostname");
         assert!(events.iter().all(|e| e.kind != "name.unknown"));
+        // a rotation is not a device that joined
+        assert!(events.iter().all(|e| e.kind != "device.joined"));
+        assert!(sink.plan().events.iter().all(|e| e.kind != "device.joined"));
     }
 
     #[test]
@@ -891,7 +916,7 @@ mod tests {
     #[test]
     fn progress_never_goes_backwards_but_the_final_one_always_gets_through() {
         let sink = RecordingSink::new();
-        let m = Monotonic::new(ScanPhase::Identify, &sink);
+        let m = Monotonic::new(ScanKind::Manual, ScanPhase::Identify, &sink);
         for (d, t) in [(2, 5), (1, 5), (2, 5), (3, 5), (5, 5), (4, 5)] {
             m.send(d, t);
         }
@@ -1098,5 +1123,68 @@ mod tests {
         assert_eq!(f.lan.resolve_calls(), 0);
         assert_eq!(f.names.mdns_calls(), 0);
         assert_eq!(f.ports.calls(), 0);
+    }
+
+    #[test]
+    fn identify_stops_when_the_network_changes_during_the_mdns_browse() {
+        let f = Fixture::new(
+            lan_with(&[(mac(9), 9)]),
+            FakeNames::default(),
+            FakePorts::default(),
+        );
+        let target = known(mac(9), 9, None, None);
+        // current before the ARP check and before the browse, not after it
+        let sink = RecordingSink::changing_after(2);
+        let e = run_identify(&f.deps(), &cfg(), &target, &sink).unwrap_err();
+        assert_eq!(e, ScanError::NetworkChanged);
+        assert_eq!(f.names.mdns_calls(), 1);
+        assert_eq!(f.names.rdns_calls(), 0);
+        assert_eq!(f.names.netbios_calls(), 0);
+        assert_eq!(f.ports.calls(), 0);
+        assert!(!sink.wrote());
+    }
+
+    #[test]
+    fn identify_this_pc_at_the_gateway_address_is_not_the_router() {
+        let pc = mac(200);
+        let f = Fixture::new(
+            FakeLan::default().own(pc),
+            FakeNames::default(),
+            FakePorts::default(),
+        );
+        // this PC holds the gateway's address
+        f.iface.set(IfaceInfo {
+            ipv4: ip(1),
+            ..home_iface()
+        });
+        assert_eq!(home_iface().gateway, Some(ip(1)));
+        let mut target = known(pc, 1, None, None);
+        target.ip = ip(1);
+        let got = run_identify(&f.deps(), &cfg(), &target, &RecordingSink::new()).unwrap();
+        assert_eq!(got.kind, crate::discover::kind::DeviceKind::ThisPc);
+    }
+
+    #[test]
+    fn progress_carries_the_scan_kind() {
+        let existing = [known(GW, 1, None, fresh())];
+        for kind in [ScanKind::Manual, ScanKind::Join, ScanKind::Light] {
+            let f = Fixture::new(
+                lan_with(&[(GW, 1), (mac(3), 3)]),
+                FakeNames::default(),
+                FakePorts::default(),
+            );
+            let sink = RecordingSink::new();
+            f.run(kind, &existing, &sink).unwrap();
+            let kinds: Vec<ScanKind> = sink
+                .calls()
+                .iter()
+                .filter_map(|c| match c {
+                    Call::Progress(p) => Some(p.kind),
+                    _ => None,
+                })
+                .collect();
+            assert!(!kinds.is_empty());
+            assert!(kinds.iter().all(|k| *k == kind), "{kind:?} {kinds:?}");
+        }
     }
 }
