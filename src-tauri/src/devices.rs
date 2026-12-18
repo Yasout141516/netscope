@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use netscope_core::discover::enrich::DeviceFacts;
+use netscope_core::discover::kind::DeviceKind;
 use netscope_core::discover::mac::{format_mac, parse_mac};
 use netscope_core::discover::names::NetNames;
 use netscope_core::discover::ports::TcpPortProbe;
@@ -42,6 +43,7 @@ const COULDNT_READ_DEVICES: &str = "Couldn't read devices.";
 const DEVICE_GONE: &str = "That device is no longer on this network.";
 const NAME_TOO_LONG: &str = "Names can be up to 64 characters.";
 const PICK_TWO: &str = "Pick two different devices on this network.";
+const MERGE_OFFLINE: &str = "Pick a device that's offline to merge into this one.";
 const MAX_NAME_CHARS: usize = 64;
 /// How often the background light sweep runs.
 const LIGHT_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -104,20 +106,27 @@ pub fn real_deps() -> DepsFactory {
 /// Who is asking for the gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Who {
-    /// The Scan button: joins a running Manual scan of the same network.
-    Manual,
+    /// The Scan button: joins a running Manual scan of the same network and
+    /// scope; waits out anything else.
+    Manual(SweepScope),
     /// One device's Identify again: waits for the gate, never joins.
     Identify,
-    /// Join and Light: skipped whenever anything runs.
-    Auto,
+    /// The background scan on a network change: skipped while a Join or
+    /// Manual scan of the same network runs, as that scan covers it (and
+    /// marks the network `full_done`); waits out anything else.
+    Join,
+    /// The background light sweep: skipped whenever anything runs.
+    Light,
 }
 
 impl Who {
     /// What this caller, for `network_id`, does about the run in flight.
     fn admit(self, network_id: &str, (who, id): &(Who, String)) -> Admit {
+        let same_network = id == network_id;
         match self {
-            Who::Auto => Admit::Skip,
-            Who::Manual if *who == Who::Manual && id == network_id => Admit::Join,
+            Who::Light => Admit::Skip,
+            Who::Join if same_network && matches!(who, Who::Join | Who::Manual(_)) => Admit::Skip,
+            Who::Manual(_) if *who == self && same_network => Admit::Join,
             _ => Admit::Wait,
         }
     }
@@ -251,7 +260,8 @@ impl DeviceService {
         .await
     }
 
-    /// A background scan (Join or Light), if the gate passes and nothing runs.
+    /// A background scan (Join or Light), if the gate passes. See `Who` for
+    /// what it does about a run in flight.
     pub async fn auto_scan(
         &self,
         state: &AppState,
@@ -267,9 +277,12 @@ impl DeviceService {
         if kind == ScanKind::Join && lock(&self.full_done).contains(&id) {
             return None;
         }
-        let r = self
-            .scan(state, Who::Auto, &id, kind, SweepScope::Capped)
-            .await;
+        let who = if kind == ScanKind::Join {
+            Who::Join
+        } else {
+            Who::Light
+        };
+        let r = self.scan(state, who, &id, kind, SweepScope::Capped).await;
         if r.is_none() {
             tracing::debug!(?kind, "background device scan skipped: a scan is running");
         }
@@ -520,7 +533,7 @@ pub async fn scan_devices_impl(state: &AppState, scope: SweepScope) -> Result<Sc
     let id = gate(state)?;
     state
         .devices
-        .scan(state, Who::Manual, &id, ScanKind::Manual, scope)
+        .scan(state, Who::Manual(scope), &id, ScanKind::Manual, scope)
         .await
         .unwrap_or_else(|| Err(COULDNT_SCAN.to_string()))
 }
@@ -592,15 +605,27 @@ pub async fn merge_devices_impl(state: &AppState, mac_a: &str, mac_b: &str) -> R
         return Err(PICK_TWO.to_string());
     }
     // The writer treats an unknown MAC as a no-op, so check both exist here.
+    let now_ms = system_clock()();
+    let mut rows = Vec::with_capacity(2);
     for mac in [a, b] {
-        if !state
-            .reads
-            .has_device(&id, mac)
-            .await
-            .map_err(read_failed)?
-        {
-            return Err(PICK_TWO.to_string());
+        match state.reads.device(&id, &format_mac(mac), now_ms).await {
+            Ok(row) => rows.push(row),
+            Err(StoreError::NotFound) => return Err(PICK_TWO.to_string()),
+            Err(e) => return Err(read_failed(e)),
         }
+    }
+    // What the UI offers, enforced here too: never the router or this PC, and
+    // the row the merge removes (the less recently seen; on a tie, `a`) must
+    // be offline, or the next sweep would bring it back as a new device.
+    let (ra, rb) = (&rows[0], &rows[1]);
+    let gone = if ra.last_seen_ms > rb.last_seen_ms {
+        rb
+    } else {
+        ra
+    };
+    let infra = |r: &DeviceRow| matches!(r.kind, DeviceKind::Router | DeviceKind::ThisPc);
+    if infra(ra) || infra(rb) || gone.online {
+        return Err(MERGE_OFFLINE.to_string());
     }
     write_through(state, |s| {
         s.writer.device_job(DeviceJob::Merge {
@@ -862,6 +887,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_full_scan_waits_out_a_running_capped_scan_then_runs() {
+        let fx = fx(lan_with(&[20]).delay(Duration::from_millis(15)));
+        let (capped, full) =
+            tokio::join!(scan_devices_impl(&fx.state, SweepScope::Capped), async {
+                sweeping(&fx.lan).await;
+                scan_devices_impl(&fx.state, SweepScope::Full).await
+            },);
+        let (capped, full) = (capped.unwrap(), full.unwrap());
+        // Two sweeps ran: the Full one did not take the Capped one's result.
+        assert_eq!(
+            fx.lan.resolve_calls(),
+            (capped.addresses + full.addresses) as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wake_while_another_networks_scan_runs_scans_the_new_network_after_it() {
+        let fx = fx(lan_with(&[20]).delay(Duration::from_millis(30)));
+        tokio::select! {
+            () = background_loop(&fx.state, LIGHT_EVERY) => unreachable!("the loop never ends"),
+            () = async {
+                let (manual, ()) = tokio::join!(
+                    scan_devices_impl(&fx.state, SweepScope::Capped),
+                    async {
+                        sweeping(&fx.lan).await;
+                        fx.state.set_current_network(Some("net-b".into()));
+                        fx.state.set_network_status(NetworkChanged {
+                            network_id: Some("net-b".into()),
+                            ..status(Profile::Home, false, false)
+                        });
+                        fx.state.devices.wake();
+                    },
+                );
+                assert_eq!(manual, Err(ScanError::NetworkChanged.to_string()));
+                wait_for("the join scan of net-b", || {
+                    fx.state.devices.full_done.lock().unwrap().contains("net-b")
+                })
+                .await;
+            } => {}
+        }
+        assert!(!fx
+            .state
+            .reads
+            .known_devices("net-b")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(fx.state.reads.known_devices(NET).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn background_sweep_is_skipped_while_a_scan_runs() {
         let fx = fx(lan_with(&[20]).delay(Duration::from_millis(15)));
         let (manual, light) = tokio::join!(
@@ -892,7 +968,7 @@ mod tests {
     async fn network_change_during_scan_discards_results() {
         let fx = fx(lan_with(&[20, 21]).delay(Duration::from_millis(30)));
         let (r, ()) = tokio::join!(scan_devices_impl(&fx.state, SweepScope::Capped), async {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            sweeping(&fx.lan).await;
             fx.state.set_current_network(Some("net-b".into()));
         });
         assert_eq!(r, Err(ScanError::NetworkChanged.to_string()));
@@ -916,7 +992,7 @@ mod tests {
         ] {
             let fx = fx(lan_with(&[20, 21]).delay(Duration::from_millis(30)));
             let (r, ()) = tokio::join!(scan_devices_impl(&fx.state, SweepScope::Capped), async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                sweeping(&fx.lan).await;
                 fx.state.set_network_status(leave.clone());
             });
             assert_eq!(r, Err(ScanError::NetworkChanged.to_string()), "{leave:?}");
@@ -1148,6 +1224,11 @@ mod tests {
         scan_devices_impl(&fx.state, SweepScope::Capped)
             .await
             .unwrap();
+        // 21 goes offline, so it can be merged into 20.
+        use_lan(&fx.state, &Arc::new(lan_with(&[20])));
+        scan_devices_impl(&fx.state, SweepScope::Capped)
+            .await
+            .unwrap();
         let msg = "Pick two different devices on this network.".to_string();
         let a = mac_text(20);
         assert_eq!(
@@ -1163,6 +1244,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(list_devices_impl(&fx.state).await.unwrap().devices.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn merge_is_refused_for_the_router_this_pc_or_a_device_still_online() {
+        let pc = mac(200);
+        let fx = fx(lan_with(&[20, 21, 22]).own(pc));
+        scan_devices_impl(&fx.state, SweepScope::Capped)
+            .await
+            .unwrap();
+        // 22 goes offline; 20 and 21 are still online.
+        use_lan(&fx.state, &Arc::new(lan_with(&[20, 21]).own(pc)));
+        scan_devices_impl(&fx.state, SweepScope::Capped)
+            .await
+            .unwrap();
+        let offline = "Pick a device that's offline to merge into this one.".to_string();
+        let (a, b, gone) = (mac_text(20), mac_text(21), mac_text(22));
+        for (x, y) in [
+            (a.clone(), format_mac(GW)),
+            (format_mac(GW), gone.clone()),
+            (a.clone(), format_mac(pc)),
+            (format_mac(pc), gone.clone()),
+            (a.clone(), b.clone()),
+            (b.clone(), a.clone()),
+        ] {
+            assert_eq!(
+                merge_devices_impl(&fx.state, &x, &y).await,
+                Err(offline.clone()),
+                "{x} {y}"
+            );
+        }
+        let count = || async { list_devices_impl(&fx.state).await.unwrap().devices.len() };
+        assert_eq!(count().await, 5);
+        // The offline one merges in, whichever side it is on.
+        merge_devices_impl(&fx.state, &gone, &a).await.unwrap();
+        assert_eq!(count().await, 4);
+        let list = list_devices_impl(&fx.state).await.unwrap();
+        assert!(list.devices.iter().any(|d| d.mac == a));
+        assert!(!list.devices.iter().any(|d| d.mac == gone));
     }
 
     #[tokio::test]
