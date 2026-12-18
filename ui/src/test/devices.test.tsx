@@ -38,15 +38,28 @@ test('scan shows progress then the result', async () => {
   await listening('device-scan');
   await userEvent.click(scanButton());
   expect(invoke).toHaveBeenCalledWith('scan_devices', { scope: 'Capped' });
-  emitEvent('device-scan', { phase: 'Sweep', done: 64, total: 253 });
+  emitEvent('device-scan', { kind: 'Manual', phase: 'Sweep', done: 64, total: 253 });
   const btn = await screen.findByRole('button', { name: /Scanning… 64 of 253/ });
   expect(btn).toBeDisabled();
-  emitEvent('device-scan', { phase: 'Identify', done: 2, total: 5 });
+  emitEvent('device-scan', { kind: 'Manual', phase: 'Identify', done: 2, total: 5 });
   expect(await screen.findByRole('button', { name: /Identifying… 2 of 5/ })).toBeDisabled();
   release({ found: 5, new_devices: [], baseline: false, sweep_ms: 1, total_ms: 2, addresses: 253, capped_from: null });
   await vi.waitFor(() => expect(scanButton()).toHaveTextContent(/^Scan/));
   expect(scanButton()).toBeEnabled();
   expect(scanButton()).not.toHaveTextContent('Identifying');
+});
+
+test('a background sweep’s progress does not change the Scan button while the scan waits', async () => {
+  mockInvoke('scan_devices', () => new Promise(() => {}));
+  await open();
+  await listening('device-scan');
+  await userEvent.click(scanButton());
+  expect(await screen.findByRole('button', { name: /^Scanning…/ })).toBeDisabled();
+  emitEvent('device-scan', { kind: 'Light', phase: 'Sweep', done: 64, total: 253 });
+  emitEvent('device-scan', { kind: 'Join', phase: 'Identify', done: 2, total: 5 });
+  // Give the events a chance to render before checking they changed nothing.
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getByRole('button', { name: /^Scanning…/ })).not.toHaveTextContent(/\d+ of \d+|Identifying/);
 });
 
 test('S starts a scan unless typing in an input', async () => {

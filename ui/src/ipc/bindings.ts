@@ -422,6 +422,8 @@ export type ScanKind = "Manual" | "Join" | "Light";
 export type ScanPhase = "Sweep" | "Identify";
 
 export type ScanProgress = {
+	/**  The scan this is the progress of: the UI shows only its own. */
+	kind: ScanKind,
 	phase: ScanPhase,
 	done: number,
 	total: number,

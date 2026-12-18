@@ -188,9 +188,13 @@ export function Devices() {
   );
 }
 
-/** Reads the scan's progress itself, so a progress event re-renders only this button. */
+/**
+ * Reads the scan's progress itself, so a progress event re-renders only this button. Only a Manual scan's progress
+ * counts: a background sweep may still be running while the user's scan waits for it.
+ */
 function ScanButton({ pending, disabled, onScan }: { pending: boolean; disabled: boolean; onScan: () => void }) {
-  const progress = useScanProgress();
+  const latest = useScanProgress();
+  const progress = latest?.kind === 'Manual' ? latest : null;
   const label = !pending
     ? 'Scan'
     : !progress
