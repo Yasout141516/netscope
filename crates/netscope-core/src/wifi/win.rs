@@ -654,4 +654,33 @@ mod tests {
             Err(e) => assert_eq!(e, WifiUnavailable::LocationOff),
         }
     }
+
+    /// The no-scan read the view uses to tell whether Location is on. The
+    /// result depends on this PC's Location setting, so any expected value
+    /// passes; the output records which one it was.
+    #[cfg(feature = "live")]
+    #[test]
+    fn live_wifi_cached_list_reports_location_off() {
+        let t = std::time::Instant::now();
+        let r = WinWifi.bss_list(false, Duration::ZERO);
+        let took = t.elapsed();
+        match &r {
+            Ok(list) => eprintln!(
+                "live cached list: Ok, {} networks in {} ms",
+                list.len(),
+                took.as_millis()
+            ),
+            Err(e) => eprintln!("live cached list: {e:?} in {} ms", took.as_millis()),
+        }
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        match r {
+            Ok(_)
+            | Err(
+                WifiUnavailable::LocationOff
+                | WifiUnavailable::NoAdapter
+                | WifiUnavailable::NotConnected,
+            ) => {}
+            Err(e) => panic!("unexpected {e:?}"),
+        }
+    }
 }

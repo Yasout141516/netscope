@@ -18,13 +18,15 @@ pub struct Yours {
 }
 
 impl Yours {
-    /// By SSID; when the SSID is unknown, only the exact BSSID.
+    /// By SSID, or by the exact BSSID (which also catches a hidden network).
     pub fn is_yours(&self, b: &Bss) -> bool {
-        match (&self.ssid, &self.bssid) {
-            (Some(s), _) => b.ssid.as_deref() == Some(s.as_str()),
-            (None, Some(id)) => b.bssid.eq_ignore_ascii_case(id),
-            (None, None) => false,
-        }
+        self.ssid
+            .as_deref()
+            .is_some_and(|s| b.ssid.as_deref() == Some(s))
+            || self
+                .bssid
+                .as_deref()
+                .is_some_and(|id| b.bssid.eq_ignore_ascii_case(id))
     }
 }
 
@@ -339,7 +341,7 @@ fn band_view(band: Band, bss: &[Bss], yours: &Yours, connected_band: Option<Band
 
     BandView {
         band,
-        bars: bars(band, &on_band, yours),
+        bars: bars(band, &on_band, yours, best_channel),
         your_channel: mine.map(|m| m.channel),
         overlaps,
         best_channel,
@@ -359,12 +361,14 @@ fn five_note(connected: Option<Band>, has_5: bool) -> Option<String> {
     }
 }
 
-fn bars(band: Band, on_band: &[&Bss], yours: &Yours) -> Vec<ChannelBar> {
-    const BLOCKS: [&[u16]; 4] = [
+/// 5 GHz shows only the blocks holding a BSS or the suggested channel.
+fn bars(band: Band, on_band: &[&Bss], yours: &Yours, best: Option<u16>) -> Vec<ChannelBar> {
+    const BLOCKS: [&[u16]; 5] = [
         &[36, 40, 44, 48],
         &[52, 56, 60, 64],
         &[100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144],
         &[149, 153, 157, 161, 165],
+        &[169, 173, 177],
     ];
     let channels: Vec<u16> = match band {
         Band::Ghz24 => {
@@ -376,7 +380,10 @@ fn bars(band: Band, on_band: &[&Bss], yours: &Yours) -> Vec<ChannelBar> {
         }
         Band::Ghz5 => BLOCKS
             .iter()
-            .filter(|blk| on_band.iter().any(|b| blk.contains(&b.channel)))
+            .filter(|blk| {
+                best.is_some_and(|c| blk.contains(&c))
+                    || on_band.iter().any(|b| blk.contains(&b.channel))
+            })
             .flat_map(|blk| blk.iter().copied())
             .collect(),
         Band::Ghz6 => Vec::new(),
@@ -594,6 +601,31 @@ mod tests {
             .map(|x| x.channel)
             .collect();
         assert_eq!(ch, [36, 40, 44, 48, 149, 153, 157, 161, 165]);
+    }
+
+    #[test]
+    fn five_ghz_bars_include_the_best_channel_block() {
+        let list = vec![
+            b("Me", "01", 36, -50).with_width(80, 5210),
+            b("A", "02", 40, -55).with_width(80, 5210),
+            b("B", "03", 44, -60).with_width(40, 5230),
+        ];
+        let a = analyze(&list, &me("Me"), None);
+        let v = view(&a, Band::Ghz5);
+        assert_eq!(v.best_channel, Some(149));
+        let ch: Vec<u16> = v.bars.iter().map(|x| x.channel).collect();
+        assert_eq!(ch, [36, 40, 44, 48, 149, 153, 157, 161, 165]);
+        assert_eq!(bar(v, 149), (0, 0));
+    }
+
+    #[test]
+    fn five_ghz_bars_cover_channels_169_to_177() {
+        let list = vec![b("A", "01", 173, -60)];
+        let a = analyze(&list, &Yours::default(), None);
+        let v = view(&a, Band::Ghz5);
+        let ch: Vec<u16> = v.bars.iter().map(|x| x.channel).collect();
+        assert_eq!(ch, [169, 173, 177]);
+        assert_eq!(bar(v, 173), (0, 1));
     }
 
     #[test]
@@ -838,5 +870,22 @@ mod tests {
         };
         let a = analyze(&list, &by_id, None);
         assert_eq!(a.networks.iter().filter(|g| g.yours).count(), 1);
+    }
+
+    #[test]
+    fn a_hidden_network_is_yours_by_its_bssid_when_the_ssid_is_known() {
+        let list = vec![
+            test_bss(None, "AA:00:00:00:00:01", 6, -50),
+            b("Other", "02", 11, -60),
+        ];
+        let yours = Yours {
+            ssid: Some("Home".into()),
+            bssid: Some("aa:00:00:00:00:01".into()),
+        };
+        let a = analyze(&list, &yours, Some(Band::Ghz24));
+        let hidden = a.networks.iter().find(|g| g.name.is_none()).unwrap();
+        assert!(hidden.yours);
+        assert_eq!(a.networks.iter().filter(|g| g.yours).count(), 1);
+        assert_eq!(view(&a, Band::Ghz24).your_channel, Some(6));
     }
 }
