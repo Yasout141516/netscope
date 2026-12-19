@@ -178,6 +178,7 @@ pub fn channel_of_mhz(mhz: u32) -> Option<u16> {
         Band::Ghz24 if mhz == 2484 => 14,
         Band::Ghz24 => mhz.checked_sub(2407)? / 5,
         Band::Ghz5 => (mhz - 5000) / 5,
+        Band::Ghz6 if mhz == 5935 => 2,
         Band::Ghz6 => mhz.checked_sub(5950)? / 5,
     };
     u16::try_from(ch).ok()
@@ -190,7 +191,20 @@ pub fn center_mhz(band: Band, ch: u16) -> u32 {
         Band::Ghz24 if ch == 14 => 2484,
         Band::Ghz24 => 2407 + 5 * ch32,
         Band::Ghz5 => 5000 + 5 * ch32,
+        Band::Ghz6 if ch == 2 => 5935,
         Band::Ghz6 => 5950 + 5 * ch32,
+    }
+}
+
+/// The band of a channel number, only when the number alone settles it.
+/// 6 GHz numbers (1, 5, 9, ... 233) collide with 2.4 GHz 1/5/9/13 and 5 GHz
+/// 149-177, so those give `None`. 6 GHz channel 2 is told apart by frequency.
+pub fn band_of_channel(ch: u16) -> Option<Band> {
+    match ch {
+        2 | 3 | 4 | 6 | 7 | 8 | 10 | 11 | 12 | 14 => Some(Band::Ghz24),
+        36..=64 | 100..=144 if ch.is_multiple_of(4) => Some(Band::Ghz5),
+        1..=233 if ch % 4 == 1 && !matches!(ch, 1 | 5 | 9 | 13 | 149..=177) => Some(Band::Ghz6),
+        _ => None,
     }
 }
 
@@ -226,6 +240,34 @@ mod tests {
         assert_eq!(f(5745).1, Some(149));
         assert_eq!(f(5955), (Some(Band::Ghz6), Some(1)));
         assert_eq!(f(3000), (None, None));
+    }
+
+    #[test]
+    fn six_ghz_channel_two_maps_both_ways() {
+        assert_eq!(band_of_mhz(5935), Some(Band::Ghz6));
+        assert_eq!(channel_of_mhz(5935), Some(2));
+        assert_eq!(band_of_channel(2), Some(Band::Ghz24));
+        assert_eq!(center_mhz(Band::Ghz6, 2), 5935);
+        assert_eq!(center_mhz(Band::Ghz6, 1), 5955);
+    }
+
+    #[test]
+    fn band_of_channel_only_when_unambiguous() {
+        for c in [2, 3, 4, 6, 7, 8, 10, 11, 12, 14] {
+            assert_eq!(band_of_channel(c), Some(Band::Ghz24), "{c}");
+        }
+        for c in (36..=64).step_by(4).chain((100..=144).step_by(4)) {
+            assert_eq!(band_of_channel(c), Some(Band::Ghz5), "{c}");
+        }
+        for c in [17, 21, 37, 101, 181, 233] {
+            assert_eq!(band_of_channel(c), Some(Band::Ghz6), "{c}");
+        }
+        for c in [1, 5, 9, 13, 149, 153, 157, 161, 165, 169, 173, 177] {
+            assert_eq!(band_of_channel(c), None, "{c}");
+        }
+        for c in [0, 15, 20, 35, 66, 99, 146, 237, 1000] {
+            assert_eq!(band_of_channel(c), None, "{c}");
+        }
     }
 
     #[test]

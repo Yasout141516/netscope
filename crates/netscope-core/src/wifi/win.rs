@@ -25,7 +25,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::ie::{parse_ies, ssid_from_bytes};
-use super::{band_of_mhz, channel_of_mhz, Band, Bss, CurrentLink, WifiApi};
+use super::{band_of_channel, band_of_mhz, channel_of_mhz, Bss, CurrentLink, WifiApi};
 use crate::discover::mac::format_mac;
 use crate::net::link::{default_route_row, WifiUnavailable};
 use crate::probe::WinApiError;
@@ -478,8 +478,9 @@ impl WifiApi for WinWifi {
             let list = s.read_bss_list().ok()?;
             list.into_iter().find(|x| &x.bssid == b).map(|x| x.band)
         });
-        let band =
-            listed_band.or_else(|| channel.map(|c| if c <= 14 { Band::Ghz24 } else { Band::Ghz5 }));
+        // A channel number alone is ambiguous (6 GHz reuses 1/5/9.. and 149+),
+        // so a guess it cannot settle stays unknown.
+        let band = listed_band.or_else(|| channel.and_then(band_of_channel));
         Ok(CurrentLink {
             ssid: conn.as_ref().and_then(|c| ssid_from_bytes(&c.ssid)),
             bssid,
@@ -537,9 +538,9 @@ pub fn open_location_settings() -> Result<(), WinApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wifi::Security;
     #[cfg(feature = "live")]
     use crate::wifi::SCAN_WAIT;
+    use crate::wifi::{Band, Security};
 
     #[test]
     fn wlan_buffers_must_hold_the_whole_type() {

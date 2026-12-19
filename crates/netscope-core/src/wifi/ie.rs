@@ -144,7 +144,7 @@ fn rsn_security(d: &[u8]) -> Security {
     let has = |set: &[u8]| akms.iter().any(|a| set.contains(a));
     if has(&[1, 3, 5, 11, 12, 13]) {
         Security::Enterprise
-    } else if has(&[8, 9]) {
+    } else if has(&[8, 9, 24, 25]) {
         if has(&[2, 4, 6]) {
             Security::Wpa2Wpa3
         } else {
@@ -229,6 +229,9 @@ mod tests {
         assert_eq!(sec(&rsn(&[2]), 0), Security::Wpa2);
         assert_eq!(sec(&rsn(&[8]), 0), Security::Wpa3);
         assert_eq!(sec(&rsn(&[2, 8]), 0), Security::Wpa2Wpa3);
+        assert_eq!(sec(&rsn(&[24]), 0), Security::Wpa3);
+        assert_eq!(sec(&rsn(&[25]), 0), Security::Wpa3);
+        assert_eq!(sec(&rsn(&[2, 24]), 0), Security::Wpa2Wpa3);
         assert_eq!(sec(&rsn(&[1]), 0), Security::Enterprise);
         assert_eq!(sec(&rsn(&[18]), 0), Security::Owe);
     }

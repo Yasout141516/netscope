@@ -239,15 +239,16 @@ fn group(
     loud.sort_by_key(|a| std::cmp::Reverse(a.rssi_dbm));
     let overlapped = loud.iter().find_map(|b| {
         let m = mine[b.band as usize]?;
-        (overlap_mhz(range_mhz(m), range_mhz(b)) > 0).then_some(m.channel)
+        (overlap_mhz(range_mhz(m), range_mhz(b)) > 0).then_some((m.channel, b.rssi_dbm))
     });
 
     let rssi = strongest.rssi_dbm;
+    // Strong or weak is judged on the member that overlaps, not the loudest.
     let word = if is_yours {
         NeighbourWord::Connected
-    } else if overlapped.is_some() && rssi >= STRONG_DBM {
+    } else if overlapped.is_some_and(|(_, r)| r >= STRONG_DBM) {
         NeighbourWord::StrongNeighbour
-    } else if rssi < super::WEAK_BELOW_DBM {
+    } else if overlapped.map_or(rssi, |(_, r)| r) < super::WEAK_BELOW_DBM {
         NeighbourWord::WeakNeighbour
     } else {
         NeighbourWord::Neighbour
@@ -274,7 +275,7 @@ fn group(
             dbm(rssi),
             strongest.channel
         ));
-    } else if let Some(ch) = overlapped {
+    } else if let Some((ch, _)) = overlapped {
         if word == NeighbourWord::WeakNeighbour {
             note.push_str(&format!(
                 "Overlaps your channel {ch}, but its signal is weak here."
@@ -480,7 +481,9 @@ fn blocks_5(width: u16) -> Vec<(u16, (u32, u32))> {
     let size = match width {
         0..=20 => 1,
         21..=40 => 2,
-        _ => 4,
+        41..=80 => 4,
+        // No non-DFS block this wide: no candidates, the channel stays.
+        _ => return Vec::new(),
     };
     let mhz = |ch: u16| center_mhz(Band::Ghz5, ch);
     let (unii3, lone) = UNII3.split_at(UNII3.len() - 1);
@@ -689,6 +692,43 @@ mod tests {
         assert_eq!(
             v.advice.note.as_deref(),
             Some("This PC is already on 5 GHz, the faster band.")
+        );
+    }
+
+    #[test]
+    fn five_ghz_160_mhz_gets_no_channel_advice() {
+        let list = vec![
+            b("Me", "01", 36, -50).with_width(160, 5250),
+            b("A", "02", 40, -55).with_width(80, 5210),
+            b("B", "03", 44, -60).with_width(40, 5230),
+        ];
+        let a = analyze(&list, &me("Me"), None);
+        let v = view(&a, Band::Ghz5);
+        assert_eq!(v.advice.status, AdviceStatus::NoChange);
+        assert_eq!(v.best_channel, None);
+        assert!(!v.advice.text.contains("set the 5 GHz channel"));
+        assert!(v.advice.how.is_none());
+        assert_eq!(bar(v, 36), (1, 0));
+        assert_eq!(bar(v, 40), (0, 1));
+    }
+
+    #[test]
+    fn neighbour_word_uses_the_member_that_overlaps() {
+        let list = vec![
+            b("Me", "01", 6, -50),
+            b("Split", "02", 1, -50),
+            b("Split", "03", 6, -85),
+        ];
+        let a = analyze(&list, &me("Me"), Some(Band::Ghz24));
+        let g = a
+            .networks
+            .iter()
+            .find(|g| g.name.as_deref() == Some("Split"))
+            .unwrap();
+        assert_eq!(g.word, NeighbourWord::WeakNeighbour);
+        assert_eq!(
+            g.note,
+            "Overlaps your channel 6, but its signal is weak here."
         );
     }
 
