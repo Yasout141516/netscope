@@ -79,8 +79,9 @@ pub struct WifiView {
     pub unavailable: Option<WifiUnavailable>,
     pub quality: Option<SignalQuality>,
     pub location: LocationState,
-    /// The current interface exists and is not Wi-Fi.
+    /// The current interface exists and is neither Wi-Fi nor a VPN.
     pub wired: bool,
+    /// The current interface's address; `None` when it is a VPN.
     pub address: Option<String>,
     pub scan: Option<ScanSummary>,
     pub networks: Vec<NetworkGroup>,
@@ -160,8 +161,10 @@ async fn build_view(state: &AppState) -> Result<WifiView, String> {
         link,
         unavailable,
         location,
-        wired: iface.as_ref().is_some_and(|i| !i.is_wifi),
-        address: iface.as_ref().map(address_text),
+        // A full-tunnel VPN is the default route, not a cable: neither wired
+        // nor the Wi-Fi address.
+        wired: iface.as_ref().is_some_and(|i| !i.is_wifi && !i.is_vpn),
+        address: iface.as_ref().filter(|i| !i.is_vpn).map(address_text),
         scan,
         networks,
         bands,
@@ -445,11 +448,19 @@ mod tests {
         let fx = fixture(home());
         scan_wifi_impl(&fx.state).await.unwrap();
         fx.wifi.set_location_on(false);
+        // Windows hides the SSID and BSSID with Location off, so "yours" can
+        // only come from the stored run.
+        fx.wifi.set_current(Ok(CurrentLink {
+            ssid: None,
+            bssid: None,
+            ..link(-60)
+        }));
         let v = get_wifi_impl(&fx.state).await.unwrap();
         assert_eq!(v.location, LocationState::Off);
         assert!(v.scan.is_some());
         assert_eq!(v.networks.len(), 3);
-        assert!(v.networks.iter().find(|n| n.yours).is_some());
+        let mine = v.networks.iter().find(|n| n.yours).unwrap();
+        assert_eq!(mine.name.as_deref(), Some("Home"));
     }
 
     #[tokio::test]
@@ -531,6 +542,21 @@ mod tests {
         assert_eq!(v.unavailable, Some(WifiUnavailable::NotConnected));
         assert!(v.link.is_none());
         assert!(v.quality.is_none());
+    }
+
+    #[tokio::test]
+    async fn wifi_behind_a_full_tunnel_vpn_is_not_wired() {
+        let fx = fixture(home());
+        let tunnel = IfaceInfo {
+            adapter: "WireGuard Tunnel".into(),
+            is_vpn: true,
+            ..iface(false, false)
+        };
+        fx.state.wifi.set_deps(deps(&fx.wifi, Some(tunnel)));
+        let v = get_wifi_impl(&fx.state).await.unwrap();
+        assert!(!v.wired);
+        assert!(v.address.is_none());
+        assert_eq!(v.link.unwrap().rssi_dbm, -60);
     }
 
     #[tokio::test]

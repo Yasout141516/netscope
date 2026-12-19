@@ -732,8 +732,9 @@ export type WifiView_Deserialize = {
 	unavailable?: WifiUnavailable | null,
 	quality?: SignalQuality | null,
 	location: LocationState,
-	/**  The current interface exists and is not Wi-Fi. */
+	/**  The current interface exists and is neither Wi-Fi nor a VPN. */
 	wired: boolean,
+	/**  The current interface's address; `None` when it is a VPN. */
 	address?: string | null,
 	scan?: ScanSummary | null,
 	networks: NetworkGroup_Deserialize[],
@@ -746,8 +747,9 @@ export type WifiView_Serialize = {
 	unavailable: WifiUnavailable | null,
 	quality: SignalQuality | null,
 	location: LocationState,
-	/**  The current interface exists and is not Wi-Fi. */
+	/**  The current interface exists and is neither Wi-Fi nor a VPN. */
 	wired: boolean,
+	/**  The current interface's address; `None` when it is a VPN. */
 	address: string | null,
 	scan: ScanSummary | null,
 	networks: NetworkGroup_Serialize[],
