@@ -7,6 +7,7 @@ import {
   overviewFixture,
   settingsFixture,
   statusFixture,
+  wifiFixture,
 } from '../src/test/fixtures';
 
 const THEME_CHOICE: Record<string, ThemeChoice> = {
@@ -36,6 +37,9 @@ export async function installMockIpc(page: Page, theme = 'graphite', overrides: 
     get_incident_diagnosis: diagnosisFixture(),
     list_devices: devicesFixture(),
     scan_devices: null,
+    get_wifi: wifiFixture(),
+    scan_wifi: wifiFixture(),
+    open_location_settings: null,
     identify_device: null,
     rename_device: null,
     set_device_known: null,
