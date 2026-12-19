@@ -1,5 +1,6 @@
 //! Wi-Fi: the radio's view of this PC's link and its neighbours.
 
+pub mod analyze;
 pub mod fake;
 pub mod ie;
 #[cfg(windows)]
@@ -11,6 +12,10 @@ use serde::Serialize;
 
 use crate::net::link::WifiUnavailable;
 
+pub use analyze::{
+    analyze, Advice, AdviceStatus, Analysis, BandView, ChannelBar, NeighbourWord, NetworkGroup,
+    Yours,
+};
 pub use fake::{test_bss, FakeWifi};
 #[cfg(windows)]
 pub(crate) use win::WlanSession;
