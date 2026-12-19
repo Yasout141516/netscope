@@ -2,6 +2,8 @@
 
 pub mod fake;
 pub mod ie;
+#[cfg(windows)]
+mod win;
 
 use std::time::Duration;
 
@@ -10,6 +12,10 @@ use serde::Serialize;
 use crate::net::link::WifiUnavailable;
 
 pub use fake::{test_bss, FakeWifi};
+#[cfg(windows)]
+pub(crate) use win::WlanSession;
+#[cfg(windows)]
+pub use win::{open_location_settings, WinWifi};
 
 /// How long a scan may take before the cached list is read.
 pub const SCAN_WAIT: Duration = Duration::from_secs(4);
