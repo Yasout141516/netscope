@@ -5,3 +5,4 @@ pub mod monitor;
 pub mod net;
 pub mod probe;
 pub mod store;
+pub mod wifi;

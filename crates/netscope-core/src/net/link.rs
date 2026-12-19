@@ -10,7 +10,8 @@ pub struct WifiLink {
     pub link_mbps: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum WifiUnavailable {
     LocationOff,
     ServiceStopped,

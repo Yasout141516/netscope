@@ -10,7 +10,7 @@ use crate::monitor::{Thresholds, TICK_MS};
 use crate::store::{nearest_rank, sorted};
 
 const MIN_SAMPLES: u32 = 6;
-const WIFI_SLOW_BELOW: f64 = -75.0;
+const WIFI_SLOW_BELOW: f64 = crate::wifi::WEAK_BELOW_DBM as f64;
 const HEAVY_FRACTION: f64 = 0.8;
 
 #[derive(Clone, Debug, PartialEq)]
