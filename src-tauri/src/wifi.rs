@@ -124,6 +124,8 @@ async fn build_view(state: &AppState) -> Result<WifiView, String> {
     let network_id = state.current_network();
     let (stored, events) = match &network_id {
         Some(id) => {
+            // A scan taken with no network belongs to that spell only.
+            *lock(&state.wifi.unstored) = None;
             let stored = state
                 .reads
                 .latest_wifi_scan(id)
@@ -513,6 +515,20 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unstored_scan_is_dropped_once_a_network_is_seen() {
+        let fx = fixture(home());
+        fx.state.set_current_network(None);
+        let v = scan_wifi_impl(&fx.state).await.unwrap();
+        assert!(v.scan.is_some());
+        fx.state.set_current_network(Some(NET.into()));
+        get_wifi_impl(&fx.state).await.unwrap();
+        fx.state.set_current_network(None);
+        let again = get_wifi_impl(&fx.state).await.unwrap();
+        assert!(again.scan.is_none());
+        assert!(again.networks.is_empty());
     }
 
     #[tokio::test]
