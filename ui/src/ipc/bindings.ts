@@ -21,6 +21,9 @@ export const commands = {
 	renameDevice: (mac: string, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_device", { mac, name }, options),
 	setDeviceKnown: (mac: string, known: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_device_known", { mac, known }, options),
 	mergeDevices: (macA: string, macB: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_devices", { macA, macB }, options),
+	getWifi: (options?: InvokeOptions) => __TAURI_INVOKE<WifiView_Serialize>("get_wifi", undefined, options),
+	scanWifi: (options?: InvokeOptions) => __TAURI_INVOKE<WifiView_Serialize>("scan_wifi", undefined, options),
+	openLocationSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_location_settings", undefined, options),
 	/** Debug builds only: the next probe call panics, to exercise the supervisor. */
 	debugPanicMonitor: (options?: InvokeOptions) => __TAURI_INVOKE<null>("debug_panic_monitor", undefined, options),
 };
@@ -74,6 +77,87 @@ export const tauriEvents = {
 };
 
 /* Types */
+export type Advice = Advice_Serialize | Advice_Deserialize;
+
+export type AdviceStatus = "NoChange" | "ChangeSuggested" | "NoData";
+
+export type Advice_Deserialize = {
+	status: AdviceStatus,
+	text: string,
+	how?: string | null,
+	note?: string | null,
+};
+
+export type Advice_Serialize = {
+	status: AdviceStatus,
+	text: string,
+	how: string | null,
+	note: string | null,
+};
+
+export type Band = "Ghz24" | "Ghz5" | "Ghz6";
+
+export type BandView = BandView_Serialize | BandView_Deserialize;
+
+export type BandView_Deserialize = {
+	band: Band,
+	bars: ChannelBar[],
+	your_channel?: number | null,
+	/**  Neighbour BSSs overlapping your strongest BSS on this band. */
+	overlaps: number,
+	best_channel?: number | null,
+	advice: Advice_Deserialize,
+};
+
+export type BandView_Serialize = {
+	band: Band,
+	bars: ChannelBar[],
+	your_channel: number | null,
+	/**  Neighbour BSSs overlapping your strongest BSS on this band. */
+	overlaps: number,
+	best_channel: number | null,
+	advice: Advice_Serialize,
+};
+
+/**  One access point (BSS) seen in a scan. */
+export type Bss = Bss_Serialize | Bss_Deserialize;
+
+/**  One access point (BSS) seen in a scan. */
+export type Bss_Deserialize = {
+	/**  `None` for a hidden network. */
+	ssid?: string | null,
+	/**  Uppercase with colons. */
+	bssid: string,
+	channel: number,
+	band: Band,
+	center_mhz: number,
+	width_mhz: number,
+	rssi_dbm: number,
+	security: Security,
+	wps: boolean,
+};
+
+/**  One access point (BSS) seen in a scan. */
+export type Bss_Serialize = {
+	/**  `None` for a hidden network. */
+	ssid: string | null,
+	/**  Uppercase with colons. */
+	bssid: string,
+	channel: number,
+	band: Band,
+	center_mhz: number,
+	width_mhz: number,
+	rssi_dbm: number,
+	security: Security,
+	wps: boolean,
+};
+
+export type ChannelBar = {
+	channel: number,
+	yours: number,
+	others: number,
+};
+
 export type Chart = {
 	first: SampleKind,
 	second: SampleKind,
@@ -91,6 +175,29 @@ export type CloseReason = "Recovered" | "Asleep" | "NetworkChanged" | "Shutdown"
 export type Confidence = "High" | "Low";
 
 export type Culprit = "None" | "Pc" | "Wifi" | "Router" | "Dns" | "Provider" | "BeyondProvider" | "BeyondRouter";
+
+/**  The connection this PC has right now. */
+export type CurrentLink = CurrentLink_Serialize | CurrentLink_Deserialize;
+
+/**  The connection this PC has right now. */
+export type CurrentLink_Deserialize = {
+	ssid?: string | null,
+	bssid?: string | null,
+	rssi_dbm: number,
+	link_mbps?: number | null,
+	channel?: number | null,
+	band?: Band | null,
+};
+
+/**  The connection this PC has right now. */
+export type CurrentLink_Serialize = {
+	ssid: string | null,
+	bssid: string | null,
+	rssi_dbm: number,
+	link_mbps: number | null,
+	channel: number | null,
+	band: Band | null,
+};
 
 export type Density = "Compact" | "Comfortable";
 
@@ -310,6 +417,8 @@ export type LayerRow_Serialize = {
 
 export type LayerState = "Ok" | "Slow" | "Down" | "Asleep" | "NotUsed";
 
+export type LocationState = "On" | "Off" | "Unknown";
+
 export type MonitorHealth = "Running" | { Paused: {
 	reason: string,
 } } | "Stalled";
@@ -320,6 +429,8 @@ export type MonitorTick = TickSummary;
 
 /**  Where a device's hostname came from. */
 export type NameOrigin = "Mdns" | "Netbios" | "ReverseDns";
+
+export type NeighbourWord = "Connected" | "StrongNeighbour" | "Neighbour" | "WeakNeighbour";
 
 export type NetworkChanged = NetworkChanged_Serialize | NetworkChanged_Deserialize;
 
@@ -345,6 +456,34 @@ export type NetworkChanged_Serialize = {
 	 *  is identified by its gateway IP and adapter. It cannot be marked Home.
 	 */
 	identity_fallback: boolean,
+};
+
+export type NetworkGroup = NetworkGroup_Serialize | NetworkGroup_Deserialize;
+
+export type NetworkGroup_Deserialize = {
+	/**  `None` for a hidden network. */
+	name?: string | null,
+	yours: boolean,
+	strongest: Bss_Deserialize,
+	channels: number[],
+	bands: Band[],
+	widths: number[],
+	bss_count: number,
+	word: NeighbourWord,
+	note: string,
+};
+
+export type NetworkGroup_Serialize = {
+	/**  `None` for a hidden network. */
+	name: string | null,
+	yours: boolean,
+	strongest: Bss_Serialize,
+	channels: number[],
+	bands: Band[],
+	widths: number[],
+	bss_count: number,
+	word: NeighbourWord,
+	note: string,
 };
 
 export type NewDevice = NewDevice_Serialize | NewDevice_Deserialize;
@@ -471,10 +610,20 @@ export type ScanReport_Serialize = {
 	capped_from: number | null,
 };
 
+export type ScanSummary = {
+	ts_ms: number,
+	duration_ms: number,
+	networks: number,
+};
+
+export type Security = "Open" | "Owe" | "Wep" | "Wpa" | "Wpa2" | "Wpa3" | "Wpa2Wpa3" | "Enterprise";
+
 export type Settings = {
 	theme: ThemeChoice,
 	density: Density,
 };
+
+export type SignalQuality = "Excellent" | "Good" | "Fair" | "Weak";
 
 /**
  *  Everything the UI would otherwise learn from events it may have missed
@@ -561,6 +710,49 @@ export type Verdict = {
 	detail: string,
 	/**  Always 6 entries, in `LAYER_ORDER`. */
 	layers: LayerResult[],
+};
+
+export type WifiEvent = 
+/**  `networks` counts distinct SSIDs, each hidden BSS separately. */
+{ kind: "ScanComplete"; ts_ms: number; networks: number; duration_ms: number } | { kind: "WeakSignal"; start_ms: number; minutes: number; worst_dbm: number };
+
+export type WifiUnavailable = "LocationOff" | "ServiceStopped" | 
+/**  No WLAN adapter, or the WLAN API could not be opened. */
+"NoAdapter" | 
+/**
+ *  A WLAN adapter exists but is not connected to a network (Wi-Fi off,
+ *  or not joined).
+ */
+"NotConnected";
+
+export type WifiView = WifiView_Serialize | WifiView_Deserialize;
+
+export type WifiView_Deserialize = {
+	link?: CurrentLink_Deserialize | null,
+	unavailable?: WifiUnavailable | null,
+	quality?: SignalQuality | null,
+	location: LocationState,
+	/**  The current interface exists and is not Wi-Fi. */
+	wired: boolean,
+	address?: string | null,
+	scan?: ScanSummary | null,
+	networks: NetworkGroup_Deserialize[],
+	bands: BandView_Deserialize[],
+	events: WifiEvent[],
+};
+
+export type WifiView_Serialize = {
+	link: CurrentLink_Serialize | null,
+	unavailable: WifiUnavailable | null,
+	quality: SignalQuality | null,
+	location: LocationState,
+	/**  The current interface exists and is not Wi-Fi. */
+	wired: boolean,
+	address: string | null,
+	scan: ScanSummary | null,
+	networks: NetworkGroup_Serialize[],
+	bands: BandView_Serialize[],
+	events: WifiEvent[],
 };
 
 /* Tauri Specta runtime */

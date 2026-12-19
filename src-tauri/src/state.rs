@@ -20,6 +20,7 @@ use crate::commands::COULDNT_RUN;
 use crate::devices::{real_deps, DeviceService};
 use crate::events::NetworkChanged;
 use crate::single_flight::SingleFlight;
+use crate::wifi::{real_wifi_deps, WifiService};
 
 /// Locks `m`, carrying on with its data if a panic poisoned it.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -89,6 +90,8 @@ pub struct AppState {
     pub diagnosis_run: DiagnosisSlot,
     /// Device scans: the gate, the background sweep and the Join wake-up.
     pub devices: DeviceService,
+    /// The Wi-Fi view and its single-flight scans.
+    pub wifi: WifiService,
     /// Taken on quit so the monitor can shut down cleanly.
     pub supervisor: tokio::sync::Mutex<Option<SupervisorHandle>>,
     /// Set by the first Quit; later Quits are ignored.
@@ -110,6 +113,7 @@ impl AppState {
             runner: Arc::new(RealLiveRunner),
             diagnosis_run: SingleFlight::new(COULDNT_RUN, "right-now test task failed"),
             devices: DeviceService::new(real_deps()),
+            wifi: WifiService::new(real_wifi_deps()),
             supervisor: tokio::sync::Mutex::new(None),
             quitting: AtomicBool::new(false),
             #[cfg(debug_assertions)]

@@ -8,6 +8,7 @@ pub mod state;
 #[cfg(test)]
 mod test_support;
 pub mod tray;
+pub mod wifi;
 
 use std::sync::Arc;
 
@@ -55,6 +56,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         devices::rename_device,
         devices::set_device_known,
         devices::merge_devices,
+        wifi::get_wifi,
+        wifi::scan_wifi,
+        wifi::open_location_settings,
         commands::debug_panic_monitor,
     ]);
     #[cfg(not(debug_assertions))]
@@ -74,6 +78,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         devices::rename_device,
         devices::set_device_known,
         devices::merge_devices,
+        wifi::get_wifi,
+        wifi::scan_wifi,
+        wifi::open_location_settings,
     ]);
     builder
 }
