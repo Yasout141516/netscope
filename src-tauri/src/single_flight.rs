@@ -67,12 +67,26 @@ impl<K: Send + 'static> SingleFlight<K> {
         T: Clone + Send + Sync + 'static,
         F: Future<Output = Result<T, String>> + Send + 'static,
     {
+        self.run_with(key, |running, _| admit(running), start).await
+    }
+
+    /// `run` where `admit` also sees this caller's own key.
+    async fn run_with<T, F>(
+        &self,
+        key: K,
+        admit: impl Fn(&K, &K) -> Admit,
+        start: impl FnOnce() -> F,
+    ) -> Option<Result<T, String>>
+    where
+        T: Clone + Send + Sync + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
         let mut first = Some((key, start));
         loop {
             let (mut rx, joined) = {
                 let mut guard = lock(&self.slot);
                 match guard.as_ref() {
-                    Some(r) => match admit(&r.key) {
+                    Some(r) => match admit(&r.key, first.as_ref().map_or(&r.key, |f| &f.0)) {
                         Admit::Skip => return None,
                         a => (r.tx.subscribe(), a == Admit::Join),
                     },
@@ -117,5 +131,26 @@ impl<K: Send + 'static> SingleFlight<K> {
             }
             // Something else was running; it is over, so try again.
         }
+    }
+}
+
+impl<K: Send + PartialEq + 'static> SingleFlight<K> {
+    /// A caller with the running job's key joins it; one with another key
+    /// waits it out and then starts afresh. Never skipped.
+    pub async fn run_keyed<T, F>(&self, key: K, start: impl FnOnce() -> F) -> Result<T, String>
+    where
+        T: Clone + Send + Sync + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let admit = |running: &K, mine: &K| {
+            if running == mine {
+                Admit::Join
+            } else {
+                Admit::Wait
+            }
+        };
+        self.run_with(key, admit, start)
+            .await
+            .unwrap_or_else(|| Err(self.failed.to_string()))
     }
 }

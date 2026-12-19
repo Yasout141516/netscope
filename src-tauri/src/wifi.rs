@@ -18,7 +18,7 @@ use netscope_core::wifi::{
 use serde::Serialize;
 use specta::Type;
 
-use crate::single_flight::{Admit, SingleFlight};
+use crate::single_flight::SingleFlight;
 use crate::state::{lock, AppState};
 
 const COULDNT_READ_WIFI: &str = "Couldn't read Wi-Fi.";
@@ -258,23 +258,7 @@ pub async fn scan_wifi_impl(state: &AppState) -> Result<WifiView, String> {
         started_on: started_on.clone(),
     };
     let key = started_on.unwrap_or_default();
-    let same = key.clone();
-    state
-        .wifi
-        .scan
-        .run(
-            key,
-            |running: &String| {
-                if *running == same {
-                    Admit::Join
-                } else {
-                    Admit::Wait
-                }
-            },
-            || job.run(),
-        )
-        .await
-        .unwrap_or_else(|| Err(COULDNT_SCAN.to_string()))?;
+    state.wifi.scan.run_keyed(key, || job.run()).await?;
     build_view(state).await
 }
 

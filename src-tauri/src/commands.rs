@@ -15,7 +15,7 @@ use specta::Type;
 use tauri::{AppHandle, State};
 
 use crate::events::{emit, DiagnoseProgress, NetworkChanged};
-use crate::single_flight::Admit;
+
 use crate::state::{lock, AppState, DiagnosisSlot, LiveRunner};
 
 /// The right-now chart shows this much of the monitor's recent history.
@@ -275,16 +275,7 @@ async fn single_flight<F>(
 where
     F: std::future::Future<Output = Result<Diagnosis, String>> + Send + 'static,
 {
-    let admit = |running: &String| {
-        if running == network_id {
-            Admit::Join
-        } else {
-            Admit::Wait
-        }
-    };
-    slot.run(network_id.to_string(), admit, start)
-        .await
-        .unwrap_or_else(|| Err(COULDNT_RUN.to_string()))
+    slot.run_keyed(network_id.to_string(), start).await
 }
 
 /// One test at a time: a call made while a test runs for the same network
