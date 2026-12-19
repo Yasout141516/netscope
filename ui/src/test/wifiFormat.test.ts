@@ -17,6 +17,11 @@ test('eventLine has both shapes', () => {
   expect(eventLine({ kind: 'WeakSignal', start_ms: weak, minutes: 15, worst_dbm: -79 })).toBe('08:10:44 wifi.weak \u221279 dBm 15 min');
 });
 
+test('eventLine says "1 network" for one', () => {
+  const at = new Date(2026, 11, 14, 14, 32, 0).getTime();
+  expect(eventLine({ kind: 'ScanComplete', ts_ms: at, networks: 1, duration_ms: 900 })).toBe('14:32:00 scan.complete 1 network 0.9 s');
+});
+
 test('label maps', () => {
   expect(BAND_LABEL.Ghz24).toBe('2.4 GHz');
   expect(SECURITY_LABEL.Wpa2Wpa3).toBe('WPA2/WPA3');

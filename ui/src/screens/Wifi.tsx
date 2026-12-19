@@ -263,9 +263,13 @@ function StatusLine({ view }: { view: WifiView }) {
 
 function Strip({ view, bandView, band }: { view: WifiView; bandView: BandView | undefined; band: Band }) {
   const { link } = view;
-  const missing = view.location === 'Off' ? 'Needs Location' : 'Not available';
+  const missing =
+    view.unavailable === 'NotConnected' ? 'Not connected' : view.unavailable === 'LocationOff' || view.location === 'Off' ? 'Needs Location' : 'Not available';
   // The channel this PC is on; on a mesh that can differ from your strongest access point.
-  const channel = (link?.band === band ? link.channel : null) ?? bandView?.your_channel ?? null;
+  const scanned = (link?.band === band ? link.channel : null) ?? bandView?.your_channel ?? null;
+  // The band is unknown for a channel number that several bands share: show the number alone.
+  const bandless = scanned == null && link?.band == null ? (link?.channel ?? null) : null;
+  const channel = scanned ?? bandless;
   return (
     <section className={styles.strip} aria-label="Your connection">
       <div className={styles.cells}>
@@ -285,14 +289,14 @@ function Strip({ view, bandView, band }: { view: WifiView; bandView: BandView | 
           <div className={`${styles.cellValue} mono`}>
             {channel != null ? (
               <>
-                {channel} <span className={styles.unit}>{BAND_LABEL[band]}</span>
+                {channel} {bandless == null && <span className={styles.unit}>{BAND_LABEL[band]}</span>}
               </>
             ) : (
               '–'
             )}
           </div>
           <div className={styles.cellNote}>
-            {channel == null ? missing : bandView ? overlapNote(bandView.overlaps) : 'Not scanned yet'}
+            {channel == null ? missing : bandless != null ? 'Band not known' : bandView ? overlapNote(bandView.overlaps) : 'Not scanned yet'}
           </div>
         </div>
         <div className={styles.cell}>

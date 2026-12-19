@@ -274,3 +274,42 @@ test('network-changed refetches the Wi-Fi view', async () => {
   emitEvent('network-changed', { network_id: 'zz', label: 'Cafe', profile: 'Unknown', vpn: false, identity_fallback: false });
   await vi.waitFor(() => expect(calls('get_wifi')).toBeGreaterThan(before));
 });
+
+const strip = () => screen.getByRole('region', { name: 'Your connection' });
+
+test('strip says "Not connected", not "Needs Location", when Wi-Fi is not connected', async () => {
+  mockInvoke('get_wifi', () => wifiFixture({ link: null, quality: null, unavailable: 'NotConnected', location: 'Off' }));
+  freshClock();
+  render(<App initialPath="/wifi" />);
+  await screen.findByText('Wi-Fi is off or not connected to a network.');
+  expect(strip()).toHaveTextContent('Not connected');
+  expect(strip()).not.toHaveTextContent('Needs Location');
+});
+
+test('strip says "Needs Location" when Location hides the values', async () => {
+  const link = { ssid: null, bssid: null, rssi_dbm: -60, link_mbps: null, channel: 149, band: 'Ghz5' as const };
+  mockInvoke('get_wifi', () => wifiFixture({ link, location: 'Off' }));
+  freshClock();
+  render(<App initialPath="/wifi" />);
+  await heading('5 GHz');
+  expect(strip()).toHaveTextContent('Needs Location');
+});
+
+test('strip says "Not available" when Location is on and the speed is unknown', async () => {
+  const link = { ssid: 'HomeNet', bssid: null, rssi_dbm: -60, link_mbps: null, channel: 149, band: 'Ghz5' as const };
+  mockInvoke('get_wifi', () => wifiFixture({ link }));
+  await open();
+  expect(strip()).toHaveTextContent('Not available');
+  expect(strip()).not.toHaveTextContent('Needs Location');
+});
+
+test('an unknown band still shows the channel, with no band guessed', async () => {
+  const link = { ssid: null, bssid: null, rssi_dbm: -67, link_mbps: null, channel: 161, band: null };
+  mockInvoke('get_wifi', () => wifiFixture({ link, bands: [], networks: [], scan: null, location: 'Off' }));
+  freshClock();
+  render(<App initialPath="/wifi" />);
+  await screen.findByText(/Not scanned yet/);
+  expect(strip()).toHaveTextContent(/161\s*Band not known/);
+  expect(strip()).not.toHaveTextContent('161 2.4 GHz');
+  expect(strip()).not.toHaveTextContent('161 5 GHz');
+});

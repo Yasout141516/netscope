@@ -55,7 +55,7 @@ export const widthText = (widths: number[]): string => `${widths.join(' / ')} MH
 
 export function eventLine(e: WifiEvent): string {
   if (e.kind === 'ScanComplete') {
-    return `${eventTime(e.ts_ms)} scan.complete ${e.networks} networks ${(e.duration_ms / 1000).toFixed(1)} s`;
+    return `${eventTime(e.ts_ms)} scan.complete ${e.networks} ${e.networks === 1 ? 'network' : 'networks'} ${(e.duration_ms / 1000).toFixed(1)} s`;
   }
   return `${eventTime(e.start_ms)} wifi.weak ${dbm(e.worst_dbm)} ${e.minutes} min`;
 }
