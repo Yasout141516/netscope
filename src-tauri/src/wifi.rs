@@ -255,10 +255,21 @@ pub async fn scan_wifi_impl(state: &AppState) -> Result<WifiView, String> {
         started_on: started_on.clone(),
     };
     let key = started_on.unwrap_or_default();
+    let same = key.clone();
     state
         .wifi
         .scan
-        .run(key, |_| Admit::Join, || job.run())
+        .run(
+            key,
+            |running: &String| {
+                if *running == same {
+                    Admit::Join
+                } else {
+                    Admit::Wait
+                }
+            },
+            || job.run(),
+        )
         .await
         .unwrap_or_else(|| Err(COULDNT_SCAN.to_string()))?;
     build_view(state).await
@@ -462,6 +473,33 @@ mod tests {
         for id in [NET, "net-b"] {
             assert!(fx.state.reads.latest_wifi_scan(id).await.unwrap().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn a_scan_on_another_network_waits_instead_of_joining() {
+        let fx = fixture(home().scan_delay(Duration::from_millis(200)));
+        let (first, second) = tokio::join!(scan_wifi_impl(&fx.state), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            fx.state.set_current_network(Some("net-b".into()));
+            scan_wifi_impl(&fx.state).await
+        });
+        assert_eq!(first, Err(CHANGED.to_string()));
+        assert!(second.is_ok());
+        assert_eq!(fx.wifi.scan_calls(), 2);
+        assert!(fx
+            .state
+            .reads
+            .latest_wifi_scan("net-b")
+            .await
+            .unwrap()
+            .is_some());
+        assert!(fx
+            .state
+            .reads
+            .latest_wifi_scan(NET)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
