@@ -12,7 +12,8 @@ you to run. Each has exact steps.
   (same count as M3; Wi-Fi was already one of the 8 routes). The mock now answers
   `get_wifi` and `scan_wifi` with `wifiFixture()` (18 networks) and
   `open_location_settings` with null, and the `/wifi` check waits for the row
-  button "Flat-3B", so the chart, advice card and table are in the axe pass. No
+  button "Flat-3B", the "Networks per channel" heading and the "Channel advisor"
+  heading, so the chart, advice card and table are in the axe pass. No
   axe violation was found on the Wi-Fi screen in any theme, so no fix was needed.
   (The SSID is a row header holding a button, not a cell, so the wait uses
   `getByRole('button')`.)
@@ -47,7 +48,7 @@ Copy-Item D:\cargo-target\netscope\release\bundle\nsis\NetScope_0.1.0_x64-setup.
 
 - [ ] PENDING - USER: database migration. The first launch of a build from this
   branch migrates `%APPDATA%\NetScope\netscope.db` to user_version 5. After that an
-  M3 build refuses to start (DatabaseTooFarAhead); no data is lost. Copy the file
+  M3 build cannot start (`open_store` fails with `StoreError::Migration`, from rusqlite_migration's `MigrationDefinitionError::DatabaseTooFarAhead`, and the app's setup returns that error); no data is lost. Copy the file
   first if you want to go back. Nothing in this branch's checks opened the real
   database.
 - [ ] PENDING - USER: Location ON.

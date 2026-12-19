@@ -32,6 +32,8 @@ for (const theme of themes) {
         await page.getByRole('cell', { name: '192.168.0.1', exact: true }).waitFor();
       } else if (route === '/wifi') {
         await page.getByRole('button', { name: 'Flat-3B', exact: true }).waitFor();
+        await page.getByRole('heading', { name: /^Networks per channel/ }).waitFor();
+        await page.getByRole('heading', { name: 'Channel advisor', exact: true }).waitFor();
       } else if (route === '/diagnose') {
         await page.getByText('It was your provider. Your Wi-Fi and router were fine.').waitFor();
       } else {

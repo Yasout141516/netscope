@@ -45,7 +45,7 @@ Copy-Item D:\cargo-target\netscope\release\bundle\nsis\NetScope_0.1.0_x64-setup.
 ```
 
 The first launch of an M3 build migrates `%APPDATA%\NetScope\netscope.db` to
-user_version 4. After that an M2 build refuses to start (DatabaseTooFarAhead); no
+user_version 4. After that an M2 build cannot start (`open_store` fails with `StoreError::Migration`, from rusqlite_migration's `MigrationDefinitionError::DatabaseTooFarAhead`, and the app's setup returns that error); no
 data is lost. Keep a copy of the file first if you want to go back.
 Start `D:\NetScope-test\NetScope.exe`. Logs are in `%LOCALAPPDATA%\NetScope\logs`.
 
