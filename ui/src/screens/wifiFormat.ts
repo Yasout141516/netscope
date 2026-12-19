@@ -1,3 +1,4 @@
+import { eventTime } from './devicesFormat';
 import type { AdviceStatus, Band, NeighbourWord, Security, SignalQuality, WifiEvent } from '../ipc/bindings';
 
 export type Tone = '--ok' | '--warn' | '--bad' | '--muted' | '--dim';
@@ -52,18 +53,11 @@ export function bandsText(bands: Band[]): string {
 /** "20 / 80 MHz". */
 export const widthText = (widths: number[]): string => `${widths.join(' / ')} MHz`;
 
-export const clockSeconds = (ms: number): string =>
-  new Date(ms).toLocaleTimeString('en-GB', { hour12: false });
-
-/** The weak-signal event's time, "08:10". */
-export const clockMinutes = (ms: number): string =>
-  new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-
 export function eventLine(e: WifiEvent): string {
   if (e.kind === 'ScanComplete') {
-    return `${clockSeconds(e.ts_ms)} scan.complete ${e.networks} networks ${(e.duration_ms / 1000).toFixed(1)} s`;
+    return `${eventTime(e.ts_ms)} scan.complete ${e.networks} networks ${(e.duration_ms / 1000).toFixed(1)} s`;
   }
-  return `${clockSeconds(e.start_ms)} wifi.weak ${dbm(e.worst_dbm)} ${e.minutes} min`;
+  return `${eventTime(e.start_ms)} wifi.weak ${dbm(e.worst_dbm)} ${e.minutes} min`;
 }
 
 /** Y-axis maximum for the channel chart. */

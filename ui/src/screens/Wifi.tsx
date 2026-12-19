@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
@@ -16,7 +16,6 @@ import {
   ADVICE_WORD,
   BAND_LABEL,
   bandsText,
-  clockMinutes,
   dbm,
   eventLine,
   overlapNote,
@@ -74,16 +73,17 @@ export function Wifi() {
     if (before === undefined ? stale : before === 'Off' && view.location === 'On') scanLatest.current();
   }, [view]);
 
-  useLocationRecheck(!!gate);
+  useLocationRecheck(gate);
 
   const bandChoice: Band = picked ?? (view?.link?.band === 'Ghz5' ? 'Ghz5' : 'Ghz24');
   const bandView = view?.bands.find((b) => b.band === bandChoice);
   const advice = bandView?.advice;
+  const adviceWord = ADVICE_WORD[advice?.status ?? 'NoData'];
   const copySteps = () => advice?.how && copy(advice.how);
   useHotkeys({ r: rescan, c: copySteps });
 
   const networks = view?.networks ?? [];
-  const shown = useMemo(() => (all ? networks : networks.slice(0, SHOWN)), [networks, all]);
+  const shown = all ? networks : networks.slice(0, SHOWN);
   const selected = shown.find((g) => g.strongest.bssid === row) ?? shown[0];
 
   if (!view) {
@@ -153,8 +153,8 @@ export function Wifi() {
             <div className={styles.advisorBody}>
               <div className={styles.advisorHead}>
                 <h2 className={styles.h2}>Channel advisor</h2>
-                <span className={`${styles.note} ${tone(ADVICE_WORD[advice?.status ?? 'NoData'].tone)}`}>
-                  ● {ADVICE_WORD[advice?.status ?? 'NoData'].text}
+                <span className={`${styles.note} ${tone(adviceWord.tone)}`}>
+                  ● {adviceWord.text}
                 </span>
               </div>
               <div className={styles.advice}>
@@ -395,7 +395,7 @@ function NetworkInspector({ group: g, view }: { group: NetworkGroup | undefined;
       <p className={styles.detail}>{g.note}</p>
       {spell && (
         <div className={styles.spell}>
-          <span className={styles.warn}>● Weak signal</span> at <span className="mono">{clockMinutes(spell.start_ms)}</span>:{' '}
+          <span className={styles.warn}>● Weak signal</span> at <span className="mono">{clock(spell.start_ms)}</span>:{' '}
           <span className="mono">{dbm(spell.worst_dbm)}</span> for <span className="mono">{spell.minutes} min</span>.
         </div>
       )}

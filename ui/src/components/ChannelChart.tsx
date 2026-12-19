@@ -12,6 +12,11 @@ export function ChannelChart({ view, bandLabel }: { view: BandView; bandLabel: s
   const max = chartMax(Math.max(0, ...view.bars.map((b) => b.yours + b.others)));
   const at = (n: number) => `${(n / max) * FILL}%`;
   const tipped = hot === null ? undefined : view.bars[hot];
+  const ticks = [
+    { value: max, bottom: FILL },
+    { value: max / 2, bottom: FILL / 2 },
+    { value: 0, bottom: 0 },
+  ];
   const tipLeft = hot === null ? 0 : Math.min(88, Math.max(12, ((hot + 0.5) / view.bars.length) * 100));
 
   return (
@@ -31,14 +36,17 @@ export function ChannelChart({ view, bandLabel }: { view: BandView; bandLabel: s
       </div>
       <div className={styles.body}>
         <div className={`${styles.axis} mono`} aria-hidden="true">
-          <span style={{ bottom: `${FILL}%` }}>{max}</span>
-          <span style={{ bottom: `${FILL / 2}%` }}>{max / 2}</span>
-          <span style={{ bottom: 0 }}>0</span>
+          {ticks.map((t) => (
+            <span key={t.bottom} style={{ bottom: t.bottom === 0 ? 0 : `${t.bottom}%` }}>
+              {t.value}
+            </span>
+          ))}
         </div>
         <div className={styles.main}>
           <div className={styles.plot} onMouseLeave={() => setHot(null)}>
-            <div className={styles.grid} style={{ bottom: `${FILL}%` }} />
-            <div className={styles.grid} style={{ bottom: `${FILL / 2}%` }} />
+            {ticks.slice(0, 2).map((t) => (
+              <div key={t.bottom} className={styles.grid} style={{ bottom: `${t.bottom}%` }} />
+            ))}
             <div className={styles.cols}>
               {view.bars.map((b, i) => (
                 <div
@@ -67,14 +75,15 @@ export function ChannelChart({ view, bandLabel }: { view: BandView; bandLabel: s
             )}
           </div>
           <div className={styles.labels} aria-hidden="true">
-            {view.bars.map((b) => (
-              <div key={b.channel} className={styles.label}>
-                <div className={`${styles.ch} mono`}>{b.channel}</div>
-                <div className={`${styles.tag} ${b.channel === view.your_channel ? styles.you : styles.best}`}>
-                  {b.channel === view.your_channel ? 'You' : b.channel === view.best_channel ? 'Best' : ''}
+            {view.bars.map((b) => {
+              const tag = b.channel === view.your_channel ? 'You' : b.channel === view.best_channel ? 'Best' : '';
+              return (
+                <div key={b.channel} className={styles.label}>
+                  <div className={`${styles.ch} mono`}>{b.channel}</div>
+                  <div className={`${styles.tag} ${tag === 'You' ? styles.you : styles.best}`}>{tag}</div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>
