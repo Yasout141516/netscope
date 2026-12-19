@@ -3,6 +3,7 @@ import { Devices } from './screens/Devices';
 import { Diagnose } from './screens/Diagnose';
 import { Overview } from './screens/Overview';
 import { Placeholder } from './screens/Placeholder';
+import { Wifi } from './screens/Wifi';
 
 export type NavItem = { path: string; label: string; milestone: number | null };
 
@@ -24,7 +25,8 @@ export function AppRoutes() {
       <Route path="/" element={<Overview />} />
       <Route path="/devices" element={<Devices />} />
       <Route path="/diagnose" element={<Diagnose />} />
-      {NAV.filter((n) => n.milestone !== null && n.path !== '/diagnose' && n.path !== '/devices').map((n) => (
+      <Route path="/wifi" element={<Wifi />} />
+      {NAV.filter((n) => n.milestone !== null && n.path !== '/diagnose' && n.path !== '/devices' && n.path !== '/wifi').map((n) => (
         <Route key={n.path} path={n.path} element={<Placeholder item={n} />} />
       ))}
     </Routes>

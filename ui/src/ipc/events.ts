@@ -3,6 +3,7 @@ import { events } from './bindings';
 import { getStatus, KEYS } from './client';
 import type { Network } from './client';
 import { DEVICE_KEYS } from './devices';
+import { WIFI_KEYS } from './wifi';
 
 /** Keeps the TanStack cache current from backend events. Returns the unsubscribe. */
 export function startIpcSync(qc: QueryClient): () => void {
@@ -43,6 +44,7 @@ export function startIpcSync(qc: QueryClient): () => void {
       }
       qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: next });
       void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
+      void qc.invalidateQueries({ queryKey: WIFI_KEYS.view });
       refreshOverview();
     }),
     events.incident.listen(() => {

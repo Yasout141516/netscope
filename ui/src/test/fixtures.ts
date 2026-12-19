@@ -1,4 +1,4 @@
-import type { DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, IncidentRow_Serialize, LayerRow_Serialize, Overview_Serialize, Settings } from '../ipc/bindings';
+import type { Band, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, Overview_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
 import type { Status } from '../ipc/client';
 
 /** Fixed clock for fixtures: 2026-12-14 15:00:00 UTC. */
@@ -238,6 +238,98 @@ export function devicesFixture(overrides: Partial<DeviceList_Serialize> = {}): D
     ],
     online: 5,
     new_count: 1,
+    ...overrides,
+  };
+}
+
+/** 14:32 local on the fixture day; the Wi-Fi scan in `wifiFixture`. */
+export const WIFI_SCAN_MS = new Date(2026, 11, 14, 14, 32, 0).getTime();
+
+const bss = (ssid: string | null, bssid: string, channel: number, rssi: number, security: Bss_Serialize['security'] = 'Wpa2', width = 20): Bss_Serialize => {
+  const band: Band = channel > 14 ? 'Ghz5' : 'Ghz24';
+  return { ssid, bssid, channel, band, center_mhz: band === 'Ghz5' ? 5000 + 5 * channel : 2407 + 5 * channel, width_mhz: width, rssi_dbm: rssi, security, wps: false };
+};
+
+const group = (
+  name: string | null,
+  strongest: Bss_Serialize,
+  word: NetworkGroup_Serialize['word'],
+  note: string,
+  extra: Partial<NetworkGroup_Serialize> = {},
+): NetworkGroup_Serialize => ({
+  name,
+  yours: false,
+  strongest,
+  channels: [strongest.channel],
+  bands: [strongest.band],
+  widths: [strongest.width_mhz],
+  bss_count: 1,
+  word,
+  note,
+  ...extra,
+});
+
+const bars = (counts: [number, number][], mine: number): ChannelBar[] =>
+  counts.map(([channel, total]) => {
+    const yours = channel === mine ? 1 : 0;
+    return { channel, yours, others: total - yours };
+  });
+
+/** The mockup's five named networks plus 13 weaker neighbours (18 in all), connected to HomeNet on 5 GHz channel 149. */
+export function wifiFixture(overrides: Partial<WifiView_Serialize> = {}): WifiView_Serialize {
+  const spread = [1, 6, 11, 36, 40, 44, 149, 157, 161, 3, 8, 13, 48];
+  const generated = spread.map((ch, i) =>
+    group(`Neighbour-${String(i + 1).padStart(2, '0')}`, bss(`Neighbour-${String(i + 1).padStart(2, '0')}`, `AA:BB:CC:00:00:${(i + 1).toString(16).padStart(2, '0').toUpperCase()}`, ch, -80 - (i % 10)), 'WeakNeighbour', 'Too far away to matter much.'),
+  );
+  return {
+    link: { ssid: 'HomeNet', bssid: '50:C7:BF:2A:91:4D', rssi_dbm: -48, link_mbps: 866, channel: 149, band: 'Ghz5' },
+    unavailable: null,
+    quality: 'Excellent',
+    location: 'On',
+    wired: false,
+    address: '192.168.0.245/24 via 192.168.0.1',
+    scan: { ts_ms: WIFI_SCAN_MS, duration_ms: 2100, networks: 18 },
+    networks: [
+      group('HomeNet', bss('HomeNet', '50:C7:BF:2A:91:4D', 149, -48, 'Wpa2', 80), 'Connected', 'Your network on a TP-Link router at 192.168.0.1. The 5 GHz band is on a quiet channel.', {
+        yours: true,
+        channels: [6, 149],
+        bands: ['Ghz24', 'Ghz5'],
+        widths: [20, 80],
+        bss_count: 2,
+      }),
+      group('Flat-3B', bss('Flat-3B', '9C:A2:F4:11:6B:20', 6, -61), 'StrongNeighbour', 'Shares channel 6 with your 2.4 GHz network and adds interference.'),
+      group('Rahman_WiFi', bss('Rahman_WiFi', 'C4:6E:1F:7D:03:A8', 1, -66), 'Neighbour', 'Channel 1 overlaps little with channel 6.'),
+      group('Office-5G', bss('Office-5G', 'F0:9F:C2:5B:E4:17', 36, -70, 'Wpa3', 80), 'Neighbour', 'On the lower 5 GHz channels, away from your channel 149.'),
+      group(null, bss(null, 'B8:27:EB:5C:0A:73', 6, -78), 'WeakNeighbour', 'The name is not broadcast. It still uses channel 6.'),
+      ...generated,
+    ],
+    bands: [
+      {
+        band: 'Ghz24',
+        bars: bars([[1, 4], [2, 0], [3, 1], [4, 0], [5, 0], [6, 9], [7, 0], [8, 1], [9, 0], [10, 0], [11, 2], [12, 0], [13, 1]], 6),
+        your_channel: 6,
+        overlaps: 8,
+        best_channel: 11,
+        advice: {
+          status: 'ChangeSuggested',
+          text: 'Move your 2.4 GHz network from channel 6 (9 networks) to channel 11 (2 networks).',
+          how: 'On your router: Wireless, Wireless Settings, Channel, 11, Save. Devices reconnect in a few seconds.',
+          note: null,
+        },
+      },
+      {
+        band: 'Ghz5',
+        bars: bars([[36, 3], [40, 1], [44, 2], [48, 0], [149, 1], [153, 0], [157, 1], [161, 2]], 149),
+        your_channel: 149,
+        overlaps: 0,
+        best_channel: 153,
+        advice: { status: 'NoChange', text: 'Your 5 GHz network is on a quiet channel.', how: null, note: 'This PC is already on 5 GHz, the faster band.' },
+      },
+    ],
+    events: [
+      { kind: 'ScanComplete', ts_ms: WIFI_SCAN_MS, networks: 18, duration_ms: 2100 },
+      { kind: 'WeakSignal', start_ms: new Date(2026, 11, 14, 8, 10, 44).getTime(), minutes: 15, worst_dbm: -79 },
+    ],
     ...overrides,
   };
 }

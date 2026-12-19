@@ -1,0 +1,133 @@
+.chart {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 6px;
+}
+.mine {
+  background: var(--s1);
+}
+.others {
+  background: var(--muted);
+}
+.body {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.axis {
+  flex: 0 0 22px;
+  position: relative;
+  height: 170px;
+  font-size: 11px;
+  color: var(--dim);
+}
+.axis span {
+  position: absolute;
+  right: 0;
+  transform: translateY(50%);
+}
+.main {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.plot {
+  position: relative;
+  height: 170px;
+  border-bottom: 1px solid var(--line2);
+}
+.grid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--line);
+}
+.cols {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+.col {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
+  border-radius: 4px;
+}
+.col:hover,
+.col.hot {
+  background: var(--hover);
+}
+.seg {
+  width: 16px;
+  max-width: 70%;
+  border-radius: 2px;
+}
+.tip {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  background: var(--panel);
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+.tipMine {
+  color: var(--s1);
+}
+.tipOthers {
+  color: var(--muted);
+}
+.labels {
+  display: flex;
+  margin-top: 6px;
+}
+.label {
+  flex: 1 1 0;
+  text-align: center;
+}
+.ch {
+  font-size: 11px;
+  color: var(--muted);
+}
+.tag {
+  font-size: 11px;
+  min-height: 16px;
+}
+.you {
+  color: var(--s1);
+}
+.best {
+  color: var(--ok);
+}
