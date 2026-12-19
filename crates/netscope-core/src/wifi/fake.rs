@@ -47,6 +47,19 @@ impl FakeWifi {
         self
     }
 
+    /// Flip Location on a shared fake.
+    pub fn set_location_on(&self, on: bool) {
+        self.location_off.store(!on, Ordering::SeqCst);
+    }
+
+    pub fn set_networks(&self, bss: Vec<Bss>) {
+        *self.networks.lock().unwrap() = bss;
+    }
+
+    pub fn set_current(&self, c: Result<CurrentLink, WifiUnavailable>) {
+        *self.current.lock().unwrap() = c;
+    }
+
     /// How long a scan (`scan_first = true`) takes.
     pub fn scan_delay(self, d: Duration) -> Self {
         *self.delay.lock().unwrap() = d;
@@ -139,5 +152,23 @@ mod tests {
         let list = w.bss_list(true, SCAN_WAIT).unwrap();
         assert_eq!(list[0].band, Band::Ghz5);
         assert_eq!(list[0].center_mhz, 5180);
+    }
+
+    #[test]
+    fn shared_fake_changes_location_networks_and_link_at_runtime() {
+        let fake = std::sync::Arc::new(FakeWifi::new());
+        let api: &dyn WifiApi = fake.as_ref();
+        assert_eq!(api.bss_list(false, SCAN_WAIT), Ok(vec![]));
+        fake.set_location_on(false);
+        assert_eq!(
+            api.bss_list(false, SCAN_WAIT),
+            Err(WifiUnavailable::LocationOff)
+        );
+        fake.set_location_on(true);
+        fake.set_networks(vec![test_bss(None, "AA:00:00:00:00:01", 6, -55)]);
+        assert_eq!(api.bss_list(false, SCAN_WAIT).unwrap().len(), 1);
+        assert_eq!(api.current(), Err(WifiUnavailable::NoAdapter));
+        fake.set_current(Err(WifiUnavailable::NotConnected));
+        assert_eq!(api.current(), Err(WifiUnavailable::NotConnected));
     }
 }
