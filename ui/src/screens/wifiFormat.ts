@@ -1,5 +1,5 @@
 import { eventTime } from './devicesFormat';
-import type { AdviceStatus, Band, NeighbourWord, Security, SignalQuality, WifiEvent } from '../ipc/bindings';
+import type { AdviceStatus, Band, BandView, NeighbourWord, Security, SignalQuality, WifiEvent } from '../ipc/bindings';
 
 export type Tone = '--ok' | '--warn' | '--bad' | '--muted' | '--dim';
 
@@ -62,3 +62,12 @@ export function eventLine(e: WifiEvent): string {
 
 /** Y-axis maximum for the channel chart. */
 export const chartMax = (largest: number): number => Math.max(10, Math.ceil(largest / 10) * 10);
+
+/** The band tab to open on: the link's band, else the band holding your network, else one with networks, else 2.4 GHz. */
+export function defaultBand(link: { band?: Band | null; channel?: number | null } | null, bands: BandView[]): Band {
+  if (link?.band && bands.some((b) => b.band === link.band)) return link.band;
+  const yours = bands.filter((b) => b.your_channel != null);
+  const match = link?.channel != null ? yours.find((b) => b.your_channel === link.channel) : undefined;
+  const found = match ?? yours[0] ?? bands.find((b) => b.bars.some((x) => x.yours + x.others > 0));
+  return found?.band ?? 'Ghz24';
+}

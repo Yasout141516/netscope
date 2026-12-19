@@ -17,6 +17,7 @@ import {
   BAND_LABEL,
   bandsText,
   dbm,
+  defaultBand,
   eventLine,
   overlapNote,
   QUALITY,
@@ -75,7 +76,7 @@ export function Wifi() {
 
   useLocationRecheck(gate);
 
-  const bandChoice: Band = picked ?? (view?.link?.band === 'Ghz5' ? 'Ghz5' : 'Ghz24');
+  const bandChoice: Band = picked ?? defaultBand(view?.link ?? null, view?.bands ?? []);
   const bandView = view?.bands.find((b) => b.band === bandChoice);
   const advice = bandView?.advice;
   const adviceWord = ADVICE_WORD[advice?.status ?? 'NoData'];

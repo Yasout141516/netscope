@@ -1,4 +1,5 @@
-import { ADVICE_WORD, BAND_LABEL, bandsText, chartMax, dbm, eventLine, overlapNote, QUALITY, SECURITY_LABEL, WORD } from '../screens/wifiFormat';
+import type { Band, BandView } from '../ipc/bindings';
+import { ADVICE_WORD, BAND_LABEL, bandsText, chartMax, dbm, defaultBand, eventLine, overlapNote, QUALITY, SECURITY_LABEL, WORD } from '../screens/wifiFormat';
 
 test('dbm uses a real minus sign', () => {
   expect(dbm(-48)).toBe('\u221248 dBm');
@@ -40,4 +41,16 @@ test('bands join with a plus and the chart axis rounds up to 10', () => {
   expect(chartMax(20)).toBe(20);
   expect(chartMax(21)).toBe(30);
   for (const n of [0, 7, 11, 15, 23, 25, 99]) expect(Number.isInteger(chartMax(n) / 2)).toBe(true);
+});
+
+test('defaultBand follows the link, then your network, then 2.4 GHz', () => {
+  const view = (band: Band, your: number | null, n = 0) => ({ band, bars: n ? [{ channel: 1, yours: 0, others: n }] : [], your_channel: your, overlaps: 0, best_channel: null }) as unknown as BandView;
+  const all = [view('Ghz24', null), view('Ghz5', null), view('Ghz6', null)];
+  expect(defaultBand({ band: 'Ghz5', channel: 36 }, all)).toBe('Ghz5');
+  expect(defaultBand({ band: 'Ghz6', channel: 37 }, all)).toBe('Ghz6');
+  expect(defaultBand({ band: null, channel: 161 }, [view('Ghz24', 6), view('Ghz5', 161)])).toBe('Ghz5');
+  expect(defaultBand({ band: null, channel: 161 }, [view('Ghz24', null, 3), view('Ghz5', null, 2)])).toBe('Ghz24');
+  expect(defaultBand({ band: null, channel: 161 }, [view('Ghz24', null), view('Ghz5', null, 2)])).toBe('Ghz5');
+  expect(defaultBand({ band: null, channel: 161 }, [])).toBe('Ghz24');
+  expect(defaultBand(null, [])).toBe('Ghz24');
 });
