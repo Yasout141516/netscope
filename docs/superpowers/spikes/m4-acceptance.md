@@ -17,19 +17,26 @@ you to run. Each has exact steps.
   axe violation was found on the Wi-Fi screen in any theme, so no fix was needed.
   (The SSID is a row header holding a button, not a cell, so the wait uses
   `getByRole('button')`.)
-- [x] DONE - UI unit tests and typecheck. `pnpm -C ui test`: 129 passed.
+- [x] DONE - UI unit tests and typecheck. `pnpm -C ui test`: 132 passed (after the
+  final-review fixes; 129 before).
   `pnpm -C ui typecheck` and `pnpm -C ui build`: clean.
 - [x] DONE - Rust gates. `cargo fmt --all --check` clean, `cargo clippy --workspace
   --all-targets -- -D warnings` clean, `cargo clippy -p netscope-core --all-targets
-  --features live,specta -- -D warnings` clean, `cargo test --workspace`: 468
-  passed, 0 failed (core unit 392, app 62, other integration 14).
+  --features live,specta -- -D warnings` clean, `cargo test --workspace`: 472
+  passed, 0 failed, 1 ignored (core unit 395, app 63, other integration 14), after
+  the final-review fixes (468 before).
 - [x] DONE - Live WLAN reads, Location OFF on the dev PC. Command:
-  `cargo test -p netscope-core --features live -- live_wifi`: 2 passed.
+  `cargo test -p netscope-core --features live -- live_wifi --nocapture`: 3 passed.
   - `live_wifi_reads_the_current_link`: Ok, RSSI -65 dBm, channel 161, 5 GHz; SSID,
     BSSID and link rate unknown (Windows hides them while Location is off). An
     earlier run (Task 2) read -67 dBm on the same channel.
   - `live_wifi_scan_returns_networks_or_location_off`: `LocationOff` in 216 ms
-    (322 ms in Task 2). This is the Location gate path working as designed.
+    (322 ms in Task 2; 335 ms in the final-review run). This is the Location gate
+    path working as designed.
+  - `live_wifi_cached_list_reports_location_off`: the no-scan BSS list the view
+    uses to detect Location (`bss_list(false, 0)`, WlanGetNetworkBssList without a
+    scan) returned `LocationOff` in 284 ms. So the Location chip and gate detect
+    Location off from the cached read too, not only from a scan.
   - So the populated-scan path (BSS list, IE parsing, channel map) has NOT yet run
     against real hardware. See the first pending item.
 - [ ] PENDING - USER: release build. Not rebuilt for this document.
