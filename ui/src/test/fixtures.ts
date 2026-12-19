@@ -312,8 +312,8 @@ export function wifiFixture(overrides: Partial<WifiView_Serialize> = {}): WifiVi
         best_channel: 11,
         advice: {
           status: 'ChangeSuggested',
-          text: 'Move your 2.4 GHz network from channel 6 (9 networks) to channel 11 (2 networks).',
-          how: 'On your router: Wireless, Wireless Settings, Channel, 11, Save. Devices reconnect in a few seconds.',
+          text: 'Move your 2.4 GHz network from channel 6 (9 nearby networks) to channel 11 (2 nearby networks).',
+          how: "In your router's settings, open the wireless settings, set the 2.4 GHz channel to 11 and save. Devices reconnect in a few seconds.",
           note: null,
         },
       },

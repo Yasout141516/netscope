@@ -38,6 +38,7 @@ const SHOWN = 5;
 const GATE_STILL_OFF =
   'Location still looks off. Turn on "Let desktop apps access your location" in Windows settings, then come back.';
 const WIRED = "This PC is on a wired connection, so Wi-Fi isn't in use. Nearby networks still show when the Wi-Fi adapter is on.";
+const WIFI_OFF = 'Wi-Fi is off or not connected to a network.';
 
 const tone = (t: Tone) => styles[t.slice(2)];
 const copy = (text: string) => void navigator.clipboard?.writeText(text)?.catch(() => {});
@@ -119,6 +120,7 @@ export function Wifi() {
         <>
           <StatusLine view={view} />
           {view.wired && <p className={styles.note}>{WIRED}</p>}
+          {!view.wired && view.unavailable === 'NotConnected' && <p className={styles.note}>{WIFI_OFF}</p>}
           {gate && (
             <Banner tone="warn">
               <div className={styles.gate}>
@@ -131,6 +133,7 @@ export function Wifi() {
                     {view.scan ? ` Showing results from the last scan at ${clock(view.scan.ts_ms)}.` : ''}
                   </span>
                   {stillOff && <span>{GATE_STILL_OFF}</span>}
+                  {openSettings.isError && <p role="alert" className={styles.error}>{errorText(openSettings.error)}</p>}
                 </div>
                 <Button onClick={() => openSettings.mutate()}>Open Windows settings</Button>
                 <Button onClick={() => void checkAgain()}>I turned it on</Button>
@@ -261,7 +264,8 @@ function StatusLine({ view }: { view: WifiView }) {
 function Strip({ view, bandView, band }: { view: WifiView; bandView: BandView | undefined; band: Band }) {
   const { link } = view;
   const missing = view.location === 'Off' ? 'Needs Location' : 'Not available';
-  const channel = bandView?.your_channel ?? (link?.band === band ? link.channel : null);
+  // The channel this PC is on; on a mesh that can differ from your strongest access point.
+  const channel = (link?.band === band ? link.channel : null) ?? bandView?.your_channel ?? null;
   return (
     <section className={styles.strip} aria-label="Your connection">
       <div className={styles.cells}>

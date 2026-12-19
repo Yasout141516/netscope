@@ -26,9 +26,13 @@ test('label maps', () => {
   expect(ADVICE_WORD.NoData).toEqual({ text: 'No data', tone: '--dim' });
 });
 
-test('bands join with a plus and the chart axis rounds up to 5', () => {
+test('bands join with a plus and the chart axis rounds up to 10', () => {
   expect(bandsText(['Ghz24', 'Ghz5'])).toBe('2.4 + 5 GHz');
   expect(bandsText(['Ghz5'])).toBe('5 GHz');
+  expect(chartMax(0)).toBe(10);
   expect(chartMax(9)).toBe(10);
-  expect(chartMax(11)).toBe(15);
+  expect(chartMax(11)).toBe(20);
+  expect(chartMax(20)).toBe(20);
+  expect(chartMax(21)).toBe(30);
+  for (const n of [0, 7, 11, 15, 23, 25, 99]) expect(Number.isInteger(chartMax(n) / 2)).toBe(true);
 });

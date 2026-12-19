@@ -38,12 +38,22 @@ test('shows signal, channel and speed for the connected band', async () => {
   expect(calls('scan_wifi')).toBe(0);
 });
 
+test('your channel is the one this PC is on, not the strongest of your access points', async () => {
+  const link = { ssid: 'HomeNet', bssid: '50:C7:BF:2A:91:4E', rssi_dbm: -60, link_mbps: 866, channel: 157, band: 'Ghz5' as const };
+  mockInvoke('get_wifi', () => wifiFixture({ link }));
+  await open();
+  const strip = screen.getByRole('region', { name: 'Your connection' });
+  expect(strip).toHaveTextContent('157 5 GHz');
+  await useBand('2.4 GHz');
+  expect(strip).toHaveTextContent('6 2.4 GHz');
+});
+
 test('band switch changes the chart and the advice', async () => {
   await open();
   expect(screen.getByText('Your 5 GHz network is on a quiet channel.')).toBeInTheDocument();
   await useBand('2.4 GHz');
   await heading('2.4 GHz');
-  expect(screen.getByText('Move your 2.4 GHz network from channel 6 (9 networks) to channel 11 (2 networks).')).toBeInTheDocument();
+  expect(screen.getByText('Move your 2.4 GHz network from channel 6 (9 nearby networks) to channel 11 (2 nearby networks).')).toBeInTheDocument();
   expect(screen.getByText('● Change suggested')).toBeInTheDocument();
 });
 
@@ -112,6 +122,18 @@ test('location off shows the gate with last-scan time and opens settings', async
   await vi.waitFor(() => expect(calls('open_location_settings')).toBe(1));
 });
 
+test('a failed Open Windows settings says where to go instead', async () => {
+  const fallback = "Couldn't open Windows settings. Open Settings \u203A Privacy & security \u203A Location yourself.";
+  mockInvoke('get_wifi', () => wifiFixture({ location: 'Off' }));
+  mockInvoke('open_location_settings', () => Promise.reject(fallback));
+  freshClock();
+  render(<App initialPath="/wifi" />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Open Windows settings' }));
+  const message = await screen.findByText(fallback);
+  expect(message).toHaveAttribute('role', 'alert');
+  expect(message.closest('[class~="gate"]')).not.toBeNull();
+});
+
 test('location off with no scan asks for Location instead of a scan', async () => {
   mockInvoke('get_wifi', () => wifiFixture({ ...none, location: 'Off' }));
   freshClock();
@@ -168,6 +190,15 @@ test('wired PC explains that Wi-Fi is not in use', async () => {
   expect(await screen.findByText("This PC is on a wired connection, so Wi-Fi isn't in use. Nearby networks still show when the Wi-Fi adapter is on.")).toBeInTheDocument();
   expect(screen.getByText(/^● Not connected to Wi-Fi/)).toBeInTheDocument();
   expect(screen.getByRole('table', { name: 'Nearby Wi-Fi networks' })).toBeInTheDocument();
+  expect(screen.queryByText('Wi-Fi is off or not connected to a network.')).not.toBeInTheDocument();
+});
+
+test('not connected and not wired says Wi-Fi is off or not connected', async () => {
+  mockInvoke('get_wifi', () => wifiFixture({ link: null, quality: null, unavailable: 'NotConnected', wired: false }));
+  freshClock();
+  render(<App initialPath="/wifi" />);
+  expect(await screen.findByText('Wi-Fi is off or not connected to a network.')).toBeInTheDocument();
+  expect(screen.queryByText(/wired connection/)).not.toBeInTheDocument();
 });
 
 test('table shows 5 strongest and can show all', async () => {
@@ -230,7 +261,7 @@ test('copy router steps is disabled without steps and copies them with C', async
   await open();
   expect(screen.getByRole('button', { name: /^Copy router steps/ })).toBeDisabled();
   await useBand('2.4 GHz');
-  const how = 'On your router: Wireless, Wireless Settings, Channel, 11, Save. Devices reconnect in a few seconds.';
+  const how = "In your router's settings, open the wireless settings, set the 2.4 GHz channel to 11 and save. Devices reconnect in a few seconds.";
   expect(screen.getByRole('button', { name: /^Copy router steps/ })).toBeEnabled();
   await userEvent.keyboard('c');
   expect(writeText).toHaveBeenCalledWith(how);

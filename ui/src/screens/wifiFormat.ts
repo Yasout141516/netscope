@@ -67,4 +67,4 @@ export function eventLine(e: WifiEvent): string {
 }
 
 /** Y-axis maximum for the channel chart. */
-export const chartMax = (largest: number): number => Math.max(10, Math.ceil(largest / 5) * 5);
+export const chartMax = (largest: number): number => Math.max(10, Math.ceil(largest / 10) * 10);
