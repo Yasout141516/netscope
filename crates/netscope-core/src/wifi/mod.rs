@@ -29,7 +29,7 @@ pub const SCAN_WAIT: Duration = Duration::from_secs(4);
 pub const WEAK_BELOW_DBM: i32 = -75;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Band {
     Ghz24,
     Ghz5,
@@ -37,6 +37,9 @@ pub enum Band {
 }
 
 impl Band {
+    /// Every band, lowest first (the order `Ord` uses).
+    pub const ALL: [Band; 3] = [Band::Ghz24, Band::Ghz5, Band::Ghz6];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Band::Ghz24 => "2.4",
@@ -180,6 +183,17 @@ pub fn channel_of_mhz(mhz: u32) -> Option<u16> {
     u16::try_from(ch).ok()
 }
 
+/// Center frequency of a channel (the inverse of `channel_of_mhz`).
+pub fn center_mhz(band: Band, ch: u16) -> u32 {
+    let ch32 = u32::from(ch);
+    match band {
+        Band::Ghz24 if ch == 14 => 2484,
+        Band::Ghz24 => 2407 + 5 * ch32,
+        Band::Ghz5 => 5000 + 5 * ch32,
+        Band::Ghz6 => 5950 + 5 * ch32,
+    }
+}
+
 /// The spectrum a BSS occupies, in MHz: `center +- width / 2`.
 pub fn range_mhz(b: &Bss) -> (u32, u32) {
     let half = u32::from(b.width_mhz) / 2;
@@ -237,7 +251,7 @@ mod tests {
 
     #[test]
     fn storage_names_round_trip() {
-        for b in [Band::Ghz24, Band::Ghz5, Band::Ghz6] {
+        for b in Band::ALL {
             assert_eq!(Band::parse(b.as_str()), Some(b));
         }
         for s in [

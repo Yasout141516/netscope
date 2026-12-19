@@ -2,8 +2,12 @@
 
 use serde::Serialize;
 
-use super::{overlap_mhz, range_mhz, Band, Bss};
+use super::{center_mhz, overlap_mhz, range_mhz, Band, Bss};
 
+/// The non-DFS 5 GHz channels. UNII-3 ends with channel 165, a lone 20 MHz
+/// channel that cannot join a wider block.
+const UNII1: [u16; 4] = [36, 40, 44, 48];
+const UNII3: [u16; 5] = [149, 153, 157, 161, 165];
 /// A neighbour at or above this (dBm) is "strong".
 const STRONG_DBM: i32 = -70;
 /// Differences in score below this are not worth a change.
@@ -79,6 +83,18 @@ pub struct Advice {
     pub note: Option<String>,
 }
 
+impl Advice {
+    /// Advice with nothing to do and nothing to add.
+    fn none(status: AdviceStatus, text: impl Into<String>) -> Self {
+        Self {
+            status,
+            text: text.into(),
+            how: None,
+            note: None,
+        }
+    }
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BandView {
@@ -106,14 +122,6 @@ pub fn analyze(bss: &[Bss], yours: &Yours, connected_band: Option<Band>) -> Anal
             .into_iter()
             .map(|band| band_view(band, bss, yours, connected_band))
             .collect(),
-    }
-}
-
-fn rank(b: Band) -> usize {
-    match b {
-        Band::Ghz24 => 0,
-        Band::Ghz5 => 1,
-        Band::Ghz6 => 2,
     }
 }
 
@@ -186,7 +194,7 @@ fn groups(bss: &[Bss], yours: &Yours, connected_band: Option<Band>) -> Vec<Netwo
             None => sets.push((None, vec![b])),
         }
     }
-    let mine = [Band::Ghz24, Band::Ghz5, Band::Ghz6].map(|band| your_best(bss, yours, band));
+    let mine = Band::ALL.map(|band| your_best(bss, yours, band));
 
     let mut out: Vec<NetworkGroup> = sets
         .into_iter()
@@ -220,7 +228,7 @@ fn group(
     channels.sort_unstable();
     channels.dedup();
     let mut bands: Vec<Band> = members.iter().map(|b| b.band).collect();
-    bands.sort_by_key(|b| rank(*b));
+    bands.sort();
     bands.dedup();
     let mut widths: Vec<u16> = members.iter().map(|b| b.width_mhz).collect();
     widths.sort_unstable();
@@ -230,7 +238,7 @@ fn group(
     let mut loud: Vec<&&Bss> = members.iter().collect();
     loud.sort_by_key(|a| std::cmp::Reverse(a.rssi_dbm));
     let overlapped = loud.iter().find_map(|b| {
-        let m = mine[rank(b.band)]?;
+        let m = mine[b.band as usize]?;
         (overlap_mhz(range_mhz(m), range_mhz(b)) > 0).then_some(m.channel)
     });
 
@@ -252,7 +260,7 @@ fn group(
     if is_yours {
         note.push_str("Your network.");
         if let Some(band) = connected_band {
-            if let Some(m) = mine[rank(band)] {
+            if let Some(m) = mine[band as usize] {
                 note.push_str(&format!(
                     " This PC is connected on channel {}, {}.",
                     m.channel,
@@ -276,7 +284,7 @@ fn group(
                 "Overlaps your channel {ch} and adds interference."
             ));
         }
-    } else if let Some(m) = mine[rank(strongest.band)] {
+    } else if let Some(m) = mine[strongest.band as usize] {
         note.push_str(&format!("Doesn't overlap your channel {}.", m.channel));
     } else {
         note.push_str(&format!(
@@ -312,24 +320,20 @@ fn band_view(band: Band, bss: &[Bss], yours: &Yours, connected_band: Option<Band
 
     let (mut advice, best_channel) = match (on_band.is_empty(), mine) {
         (true, _) => (
-            Advice {
-                status: AdviceStatus::NoData,
-                text: "Scan for nearby networks to get a channel suggestion.".into(),
-                how: None,
-                note: None,
-            },
+            Advice::none(
+                AdviceStatus::NoData,
+                "Scan for nearby networks to get a channel suggestion.",
+            ),
             None,
         ),
         (false, None) => (
-            Advice {
-                status: AdviceStatus::NoChange,
-                text: format!(
+            Advice::none(
+                AdviceStatus::NoChange,
+                format!(
                     "Your network doesn't use {} here, so there's nothing to change.",
                     label(band)
                 ),
-                how: None,
-                note: None,
-            },
+            ),
             None,
         ),
         (false, Some(m)) if band == Band::Ghz24 => advice_24(m, &neighbours),
@@ -364,10 +368,10 @@ fn five_note(connected: Option<Band>, has_5: bool) -> Option<String> {
 /// 5 GHz shows only the blocks holding a BSS or the suggested channel.
 fn bars(band: Band, on_band: &[&Bss], yours: &Yours, best: Option<u16>) -> Vec<ChannelBar> {
     const BLOCKS: [&[u16]; 5] = [
-        &[36, 40, 44, 48],
+        &UNII1,
         &[52, 56, 60, 64],
         &[100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144],
-        &[149, 153, 157, 161, 165],
+        &UNII3,
         &[169, 173, 177],
     ];
     let channels: Vec<u16> = match band {
@@ -438,11 +442,7 @@ fn nearby(n: usize) -> String {
 
 fn advice_24(mine: &Bss, neighbours: &[&Bss]) -> (Advice, Option<u16>) {
     let range_of = |ch: u16| {
-        let center = if ch == 14 {
-            2484
-        } else {
-            2407 + 5 * u32::from(ch)
-        };
+        let center = center_mhz(Band::Ghz24, ch);
         (center - 10, center + 10)
     };
     let cur = mine.channel;
@@ -470,12 +470,7 @@ fn advice_24(mine: &Bss, neighbours: &[&Bss]) -> (Advice, Option<u16>) {
         } else {
             "Your 2.4 GHz channel is fine. No other channel is clearly quieter."
         };
-        Advice {
-            status: AdviceStatus::NoChange,
-            text: text.into(),
-            how: None,
-            note: None,
-        }
+        Advice::none(AdviceStatus::NoChange, text)
     };
     (advice, best_channel)
 }
@@ -487,15 +482,16 @@ fn blocks_5(width: u16) -> Vec<(u16, (u32, u32))> {
         21..=40 => 2,
         _ => 4,
     };
-    let mhz = |ch: u16| 5000 + 5 * u32::from(ch);
+    let mhz = |ch: u16| center_mhz(Band::Ghz5, ch);
+    let (unii3, lone) = UNII3.split_at(UNII3.len() - 1);
     let mut out: Vec<(u16, (u32, u32))> = Vec::new();
-    for run in [&[36u16, 40, 44, 48][..], &[149, 153, 157, 161][..]] {
+    for run in [&UNII1[..], unii3] {
         for c in run.chunks(size) {
             out.push((c[0], (mhz(c[0]) - 10, mhz(c[c.len() - 1]) + 10)));
         }
     }
     if size == 1 {
-        out.push((165, (mhz(165) - 10, mhz(165) + 10)));
+        out.push((lone[0], (mhz(lone[0]) - 10, mhz(lone[0]) + 10)));
     }
     out
 }
@@ -514,12 +510,10 @@ fn advice_5(mine: &Bss, neighbours: &[&Bss]) -> (Advice, Option<u16>) {
     let best_channel = (best != mine.channel).then_some(best);
 
     let advice = if strong == 0 {
-        Advice {
-            status: AdviceStatus::NoChange,
-            text: "Your 5 GHz network is on a quiet channel.".into(),
-            how: None,
-            note: None,
-        }
+        Advice::none(
+            AdviceStatus::NoChange,
+            "Your 5 GHz network is on a quiet channel.",
+        )
     } else if best != mine.channel && cur_score - best_score >= CHANGE_AT - EPS {
         Advice {
             status: AdviceStatus::ChangeSuggested,
@@ -536,12 +530,10 @@ fn advice_5(mine: &Bss, neighbours: &[&Bss]) -> (Advice, Option<u16>) {
             note: None,
         }
     } else {
-        Advice {
-            status: AdviceStatus::NoChange,
-            text: "Your 5 GHz network shares its channel, but no quieter channel is nearby.".into(),
-            how: None,
-            note: None,
-        }
+        Advice::none(
+            AdviceStatus::NoChange,
+            "Your 5 GHz network shares its channel, but no quieter channel is nearby.",
+        )
     };
     (advice, best_channel)
 }

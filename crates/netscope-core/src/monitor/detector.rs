@@ -11,7 +11,7 @@ const GAP_MS: i64 = 30_000;
 /// Clean ticks in a row that close an incident.
 pub(crate) const RECOVERY_STREAK: u32 = 24;
 const CALM_RUN_FOR_SLOW: u32 = 12;
-const WIFI_SLOW_BELOW: f64 = -75.0;
+const WIFI_SLOW_BELOW: f64 = crate::wifi::WEAK_BELOW_DBM as f64;
 const WIFI_OK_FROM: f64 = -70.0;
 
 /// Latency kinds in event order. The index doubles as the index into `Detector::tracks`.

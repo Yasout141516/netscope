@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::{Band, Bss, CurrentLink, Security, WifiApi};
+use super::{center_mhz, Band, Bss, CurrentLink, Security, WifiApi};
 use crate::net::link::WifiUnavailable;
 
 pub struct FakeWifi {
@@ -102,19 +102,17 @@ impl WifiApi for FakeWifi {
 /// A WPA2 access point with a 20 MHz range. The band and center follow from
 /// the channel (14 or lower is 2.4 GHz).
 pub fn test_bss(ssid: Option<&str>, bssid: &str, channel: u16, rssi_dbm: i32) -> Bss {
-    let (band, center_mhz) = if channel == 14 {
-        (Band::Ghz24, 2484)
-    } else if channel < 14 {
-        (Band::Ghz24, 2407 + 5 * u32::from(channel))
+    let band = if channel <= 14 {
+        Band::Ghz24
     } else {
-        (Band::Ghz5, 5000 + 5 * u32::from(channel))
+        Band::Ghz5
     };
     Bss {
         ssid: ssid.map(str::to_string),
         bssid: bssid.to_string(),
         channel,
         band,
-        center_mhz,
+        center_mhz: center_mhz(band, channel),
         width_mhz: 20,
         rssi_dbm,
         security: Security::Wpa2,

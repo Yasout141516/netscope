@@ -121,9 +121,10 @@ fn events_sync(
         "SELECT r.ts_ms, r.duration_ms, \
                 (SELECT COUNT(DISTINCT s.ssid) + COALESCE(SUM(s.ssid IS NULL), 0) \
                  FROM wifi_scans s WHERE s.network_id = r.network_id AND s.ts_ms = r.ts_ms) \
-         FROM wifi_scan_runs r WHERE r.network_id = ?1 AND r.ts_ms >= ?2",
+         FROM wifi_scan_runs r WHERE r.network_id = ?1 AND r.ts_ms >= ?2 \
+         ORDER BY r.ts_ms DESC LIMIT ?3",
     )?;
-    let rows = runs.query_map(params![network_id, since], |r| {
+    let rows = runs.query_map(params![network_id, since, MAX_EVENTS as i64], |r| {
         Ok(WifiEvent::ScanComplete {
             ts_ms: r.get(0)?,
             duration_ms: r.get(1)?,
@@ -147,11 +148,18 @@ fn events_sync(
         ],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
     )?;
-    let mut series = Vec::new();
-    for r in rows {
-        series.push(r?);
+    let mut failed = None;
+    let series = rows.map_while(|r| match r {
+        Ok(v) => Some(v),
+        Err(e) => {
+            failed = Some(e);
+            None
+        }
+    });
+    events.extend(weak_spells(series));
+    if let Some(e) = failed {
+        return Err(e.into());
     }
-    events.extend(weak_spells(&series));
 
     events.sort_by_key(|e| std::cmp::Reverse(e.ts_ms()));
     events.truncate(MAX_EVENTS);
@@ -159,7 +167,7 @@ fn events_sync(
 }
 
 /// Runs of readings below the weak line, at most 15 s apart, lasting 3 min.
-fn weak_spells(series: &[(i64, f64)]) -> Vec<WifiEvent> {
+fn weak_spells(series: impl IntoIterator<Item = (i64, f64)>) -> Vec<WifiEvent> {
     let weak = f64::from(WEAK_BELOW_DBM);
     let mut out = Vec::new();
     // (start, last, worst)
@@ -175,7 +183,7 @@ fn weak_spells(series: &[(i64, f64)]) -> Vec<WifiEvent> {
             }
         }
     };
-    for &(ts, v) in series {
+    for (ts, v) in series {
         if v >= weak {
             close(spell.take());
             continue;

@@ -359,6 +359,10 @@ impl WlanSession {
             tracing::debug!(code = rc, "WLAN notification registration failed");
             return None;
         }
+        debug_assert!(
+            self.notify.is_none(),
+            "watch_scans runs once per session; a second call would leak the first context"
+        );
         self.notify = Some(NotifyCtx(ctx));
         Some(rx)
     }
@@ -421,7 +425,9 @@ impl WlanSession {
         let base = mem.as_ptr() as *const u8;
         // SAFETY: on success `list` points to a WLAN_BSS_LIST header.
         let (total, n) = unsafe { ((*list).dwTotalSize, (*list).dwNumberOfItems as usize) };
-        let mut out = Vec::with_capacity(n);
+        // `dwNumberOfItems` is not trusted for the allocation: the entries
+        // cannot outnumber what `dwTotalSize` bytes can hold.
+        let mut out = Vec::with_capacity(n.min(total as usize / size_of::<WLAN_BSS_ENTRY>()));
         for i in 0..n {
             let Some(at) = entry_offset(total, i) else {
                 break;
