@@ -7,6 +7,8 @@ mod diag_read;
 mod migrations;
 mod read;
 mod rollup;
+mod wifi_read;
+mod wifi_write;
 mod writer;
 
 use std::fmt;
@@ -25,6 +27,8 @@ pub use diag_read::{chart_from_samples, Chart, Diagnosis};
 pub use read::{IncidentRow, LayerRow, Overview, ReadPool, Unit};
 pub(crate) use rollup::{nearest_rank, sorted};
 pub use rollup::{prune, rollup_minute};
+pub use wifi_read::{StoredScan, WifiEvent};
+pub use wifi_write::{ScanRun, WifiJob};
 pub use writer::{IncidentOp, RetryBuffer, StoreHealth, StoreWriter, WriteBatch};
 
 const NOTE_STOPPED: &str = "monitor stopped";

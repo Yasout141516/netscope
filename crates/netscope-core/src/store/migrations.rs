@@ -95,8 +95,17 @@ CREATE TABLE device_events(id INTEGER PRIMARY KEY, network_id TEXT NOT NULL, ts_
 CREATE INDEX device_events_network_ts ON device_events(network_id, ts_ms);
 ";
 
+const V5: &str = "
+CREATE TABLE wifi_scan_runs(network_id TEXT NOT NULL, ts_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+    your_ssid TEXT, your_bssid TEXT, PRIMARY KEY(network_id, ts_ms)) WITHOUT ROWID;
+CREATE TABLE wifi_scans(network_id TEXT NOT NULL, ts_ms INTEGER NOT NULL, bssid TEXT NOT NULL, ssid TEXT,
+    channel INTEGER NOT NULL, band TEXT NOT NULL, center_mhz INTEGER NOT NULL, width_mhz INTEGER NOT NULL,
+    rssi INTEGER NOT NULL, security TEXT NOT NULL, wps INTEGER NOT NULL,
+    PRIMARY KEY(network_id, ts_ms, bssid)) WITHOUT ROWID;
+";
+
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(V1), M::up(V2), M::up(V3), M::up(V4)])
+    Migrations::new(vec![M::up(V1), M::up(V2), M::up(V3), M::up(V4), M::up(V5)])
 }
 
 #[cfg(test)]
@@ -136,7 +145,7 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let row: (i64, Option<i64>, String, i64, Option<String>) = c
             .query_row(
                 "SELECT start_ms, end_ms, culprit, vpn, verdict_json FROM incidents",
@@ -175,7 +184,7 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         for table in ["devices", "device_ports", "device_scans", "device_events"] {
             let n: i64 = c
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -186,6 +195,45 @@ mod tests {
             .query_row("SELECT start_ms FROM incidents", [], |r| r.get(0))
             .unwrap();
         assert_eq!(start, 5);
+    }
+
+    #[test]
+    fn migration_v5_adds_wifi_tables_and_keeps_v4_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v4.db");
+        {
+            let mut c = Connection::open(&path).unwrap();
+            Migrations::new(vec![
+                M::up(super::V1),
+                M::up(super::V2),
+                M::up(super::V3),
+                M::up(super::V4),
+            ])
+            .to_latest(&mut c)
+            .unwrap();
+            c.execute(
+                "INSERT INTO device_scans VALUES ('n', 7, 'sweep', 1, 2, 3, NULL)",
+                [],
+            )
+            .unwrap();
+        }
+        let (w, _) = crate::store::open_store(&path, 0).unwrap();
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        for table in ["wifi_scan_runs", "wifi_scans"] {
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+        let kept: i64 = c
+            .query_row("SELECT COUNT(*) FROM device_scans", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
     }
 
     #[test]

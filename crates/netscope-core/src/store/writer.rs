@@ -18,6 +18,7 @@ use crate::net::isp::RouteTrace;
 
 use super::device_write::{self, DeviceJob};
 use super::rollup::{floor_minute, prune, rollup_range, MINUTE_MS};
+use super::wifi_write::{self, WifiJob};
 use super::{profile_str, NOTE_STOPPED};
 
 const CHANNEL_CAPACITY: usize = 256;
@@ -158,6 +159,8 @@ pub(crate) enum WriterJob {
     },
     /// Device tables; one transaction per job.
     Device(DeviceJob),
+    /// Wi-Fi scan tables; one transaction per job.
+    Wifi(WifiJob),
 }
 
 enum Msg {
@@ -297,6 +300,12 @@ impl StoreWriter {
     /// variant name only.
     pub fn device_job(&self, job: DeviceJob) {
         self.try_send(Msg::Job(WriterJob::Device(job)), "device_job");
+    }
+
+    /// Non-blocking; applied in order with the batches. A failure is logged by
+    /// variant name only.
+    pub fn wifi_job(&self, job: WifiJob) {
+        self.try_send(Msg::Job(WriterJob::Wifi(job)), "wifi_job");
     }
 
     /// Blocks until every batch sent before this call has been processed.
@@ -454,6 +463,7 @@ impl Worker {
                 Ok(())
             }
             WriterJob::Device(j) => device_write::apply(&mut self.conn, j),
+            WriterJob::Wifi(j) => wifi_write::apply(&mut self.conn, j),
         };
         if let Err(e) = result {
             tracing::warn!(error = %e, ?job, "writer job failed");

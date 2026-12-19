@@ -162,6 +162,12 @@ pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<(usize, usize)>
         "DELETE FROM traces WHERE ts_ms < ?1",
         params![now_ms - SAMPLE_RETENTION_MS],
     )?;
+    for table in ["wifi_scans", "wifi_scan_runs"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE ts_ms < ?1"),
+            params![now_ms - SAMPLE_RETENTION_MS],
+        )?;
+    }
     Ok((samples, rollups))
 }
 
@@ -248,6 +254,31 @@ mod tests {
         // Idempotent.
         assert_eq!(rollup_minute(&c, m).unwrap(), 1);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM rollup_1m"), 1);
+    }
+
+    #[test]
+    fn wifi_rows_older_than_7_days_are_pruned() {
+        let (_d, c) = setup();
+        let now = 200 * DAY_MS;
+        for (ts, bssid) in [(now - 8 * DAY_MS, "old"), (now - 6 * DAY_MS, "new")] {
+            c.execute(
+                "INSERT INTO wifi_scan_runs VALUES ('n', ?1, 1, NULL, NULL)",
+                params![ts],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO wifi_scans VALUES ('n', ?1, ?2, NULL, 1, '2.4', 2412, 20, -50, 'open', 0)",
+                params![ts, bssid],
+            )
+            .unwrap();
+        }
+        prune(&c, now).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM wifi_scan_runs"), 1);
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM wifi_scans WHERE bssid = 'new'"),
+            1
+        );
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM wifi_scans"), 1);
     }
 
     #[test]
