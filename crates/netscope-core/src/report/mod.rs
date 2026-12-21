@@ -82,8 +82,10 @@ pub struct IncidentEvidence {
     pub router: LayerFigures,
     pub internet: LayerFigures,
     pub dns: LayerFigures,
-    /// Worst one-minute loss fraction (0..=1) over router, internet and DNS.
-    pub worst_minute_loss: Option<f64>,
+    /// Worst one-minute loss fraction (0..=1) on the internet target only,
+    /// never router, DNS or the ISP hop: the report's Outage is judged on it
+    /// alone. (The Monitor's grid keeps its own cross-kind rule.)
+    pub internet_worst_minute_loss: Option<f64>,
 }
 
 /// Why an incident is left out of the ISP report. `IspReport::left_out`
@@ -112,8 +114,9 @@ const EXCLUSIONS: [Exclusion; 6] = [
 
 /// The inclusion rule; first match wins. `None` means the incident goes in.
 /// Order: Ongoing, NoVerdict, RouterUnmeasured, YourSide (home layer judged
-/// slow or bad, a home culprit, or bad router roll-ups), DnsOnly,
-/// NothingMeasured.
+/// slow or bad, a home culprit, or any router loss or a router p95 over its
+/// threshold), DnsOnly, NothingMeasured. The router is held to a stricter
+/// standard than [`LayerFigures::bad`] because the report asserts it was fine.
 pub fn exclusion(e: &IncidentEvidence, t: &Thresholds) -> Option<Exclusion> {
     if e.incident.end_ms.is_none() {
         return Some(Exclusion::Ongoing);
@@ -121,17 +124,19 @@ pub fn exclusion(e: &IncidentEvidence, t: &Thresholds) -> Option<Exclusion> {
     let Some(v) = e.verdict.as_ref().filter(|v| has_record(v)) else {
         return Some(Exclusion::NoVerdict);
     };
-    // The report says the router answered normally: that needs readings.
-    if e.router.minutes == 0 {
+    // The report says this PC reached its router quickly and without loss
+    // throughout: that needs readings, and clean ones.
+    let Some((router_loss, router_p95)) = router_reading(&e.router) else {
         return Some(Exclusion::RouterUnmeasured);
-    }
+    };
+    let router_clean = router_loss <= 0.0 && router_p95 <= t.router_ms;
     let home_layer_bad = v.layers.iter().any(|l| {
         matches!(l.layer, Layer::Pc | Layer::Wifi | Layer::Router)
             && matches!(l.judgement, Judgement::Slow | Judgement::Bad)
     });
     if home_layer_bad
         || matches!(v.culprit, Culprit::Pc | Culprit::Wifi | Culprit::Router)
-        || e.router.bad(t.router_ms)
+        || !router_clean
     {
         return Some(Exclusion::YourSide);
     }
@@ -143,6 +148,15 @@ pub fn exclusion(e: &IncidentEvidence, t: &Thresholds) -> Option<Exclusion> {
         return Some(Exclusion::NothingMeasured);
     }
     None
+}
+
+/// The router's `(loss_pct, peak_p95_ms)`, or `None` when there is nothing to
+/// trust: no minutes, no p95, or a figure that is not a finite, non-negative
+/// number.
+fn router_reading(f: &LayerFigures) -> Option<(f64, f64)> {
+    let p95 = f.peak_p95_ms.filter(|p| p.is_finite() && *p >= 0.0)?;
+    let loss = f.loss_pct;
+    (f.minutes > 0 && loss.is_finite() && loss >= 0.0).then_some((loss, p95))
 }
 
 /// A verdict with every layer `NoData` or `NotUsed` judged nothing.
@@ -230,7 +244,7 @@ pub fn build_isp_report(
         let (Some(end_ms), Some(v)) = (e.incident.end_ms, e.verdict.as_ref()) else {
             continue;
         };
-        let outage = is_outage(e.worst_minute_loss);
+        let outage = is_outage(e.internet_worst_minute_loss);
         let tally = if outage { &mut outages } else { &mut slow };
         tally.count += 1;
         tally.minutes = tally
@@ -345,7 +359,7 @@ pub(crate) mod test_support {
             router: figs(0.0, Some(4.0)),
             internet: figs(12.0, Some(142.0)),
             dns: figs(0.0, Some(20.0)),
-            worst_minute_loss: Some(0.5),
+            internet_worst_minute_loss: Some(0.5),
         }
     }
 
@@ -356,7 +370,7 @@ pub(crate) mod test_support {
 
     /// Slow, not an outage: no minute lost more than a fifth of its samples.
     pub fn slow(mut e: IncidentEvidence) -> IncidentEvidence {
-        e.worst_minute_loss = Some(0.05);
+        e.internet_worst_minute_loss = Some(0.05);
         e.internet = figs(4.0, Some(320.0));
         e
     }
@@ -466,6 +480,16 @@ mod tests {
                 count: 1
             }]
         );
+
+        // Minutes recorded but no p95: nothing answered to time.
+        let mut e = base();
+        e.router = figs(0.0, None);
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::RouterUnmeasured));
+        // A figure that is not a number proves nothing.
+        e.router = figs(f64::NAN, Some(4.0));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::RouterUnmeasured));
+        e.router = figs(0.0, Some(f64::NAN));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::RouterUnmeasured));
     }
 
     #[test]
@@ -477,13 +501,44 @@ mod tests {
         // Or a peak over the router threshold (30 ms).
         e.router = figs(0.0, Some(31.0));
         assert_eq!(exclusion(&e, &t()), Some(Exclusion::YourSide));
-        // At the threshold and under 3% loss it is fine.
-        e.router = figs(2.9, Some(30.0));
+        // Any router loss at all is the home side, even under 3%.
+        e.router = figs(2.9, Some(4.0));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::YourSide));
+        e.router = figs(0.01, Some(4.0));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::YourSide));
+        // No loss and a peak at the threshold is proof; just over it is not.
+        e.router = figs(0.0, Some(30.0));
         assert_eq!(exclusion(&e, &t()), None);
+        e.router = figs(0.0, Some(30.5));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::YourSide));
         // Bad router figures win over DNS-only.
         let mut e = with_verdict(base(), verdict(Culprit::Dns, Confidence::High));
         e.router = figs(5.0, Some(4.0));
         assert_eq!(exclusion(&e, &t()), Some(Exclusion::YourSide));
+    }
+
+    #[test]
+    fn outage_is_judged_on_the_internet_target_only() {
+        // DNS lost most of a minute, the internet never crossed the down level.
+        let mut e = base();
+        e.internet_worst_minute_loss = Some(0.10);
+        e.dns = figs(60.0, Some(400.0));
+        let r = build_isp_report(meta(None), vec![e], &t());
+        assert!(!r.incidents[0].outage);
+        assert_eq!(r.outages, Tally::default());
+        assert_eq!(r.slow.count, 1);
+
+        let mut e = base();
+        e.internet_worst_minute_loss = Some(0.21);
+        let r = build_isp_report(meta(None), vec![e], &t());
+        assert!(r.incidents[0].outage);
+    }
+
+    #[test]
+    fn exclusions_index_in_declaration_order() {
+        for (i, x) in EXCLUSIONS.iter().enumerate() {
+            assert_eq!(*x as usize, i, "{x:?}");
+        }
     }
 
     #[test]

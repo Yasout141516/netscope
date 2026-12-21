@@ -355,6 +355,8 @@ mod tests {
         assert_eq!(when(ms, 0), "12 Dec 21:31");
         assert_eq!(when(ms, 150), "13 Dec 00:01");
         assert_eq!(when(at(1, 5, 9, 4), -300), "5 Jan 04:04");
+        assert_eq!(when(ms, -210), "12 Dec 18:01");
+        assert_eq!(when(at(12, 12, 2, 0), -210), "11 Dec 22:30");
     }
 
     #[test]
