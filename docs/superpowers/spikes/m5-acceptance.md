@@ -12,8 +12,9 @@ Can a hidden Tauri window be saved as an A4 PDF through WebView2's
 The example opens no visible window, registers no plugins, opens no database and
 never touches `%APPDATA%\NetScope`. It loads the current UI's
 `index.html?print=1` (there is no print page yet, so this is the normal app
-shell) in a hidden 794 x 1123 window, waits 3 s, prints it to
-`%TEMP%\netscope-print-spike.pdf`, prints the byte count and timings, and exits.
+shell) in a hidden, unfocused 794 x 1123 window with no taskbar button (the
+setup the real print window will use), waits 3 s, prints it with 16 mm margins
+to `%TEMP%\netscope-print-spike.pdf`, prints the byte count and timings, and exits.
 Console errors about unregistered app commands are expected.
 
 - [ ] PENDING - USER - Run the spike. From PowerShell in `D:\netscope`:
@@ -38,6 +39,7 @@ Console errors about unregistered app commands are expected.
   - PDF opens:
   - Page size is A4 (Edge: Document properties, or 210 x 297 mm):
   - Shows the page (the app shell, not blank or an error page):
+  - Margins look about 16 mm on every side:
   - Byte count:
   - PrintToPdf time (ms):
   - Total since launch (ms):

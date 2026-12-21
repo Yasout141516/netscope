@@ -17,11 +17,13 @@ pub struct PageSetup {
     pub margin_in: f64,
 }
 
-/// A4 portrait. No margins here: the page sets its own with `@page` CSS.
+/// A4 portrait with 16 mm margins on every side. The margins are set here,
+/// in the print settings, because Chromium may ignore CSS `@page` margins
+/// when the print settings carry their own.
 pub const A4: PageSetup = PageSetup {
     width_in: 8.27,
     height_in: 11.69,
-    margin_in: 0.0,
+    margin_in: 0.63,
 };
 
 #[derive(Debug)]
@@ -55,6 +57,7 @@ pub async fn print_to_pdf(
     path: &Path,
     page: PageSetup,
 ) -> Result<(), PdfError> {
+    check_path(path)?;
     let (tx, rx) = oneshot::channel();
     let path = path.to_path_buf();
     window
@@ -66,6 +69,15 @@ pub async fn print_to_pdf(
             "PrintToPdf ended without an answer".to_string(),
         )),
         Err(_) => Err(PdfError::TimedOut),
+    }
+}
+
+/// `PrintToPdf` only takes absolute paths; say so before asking it.
+fn check_path(path: &Path) -> Result<(), PdfError> {
+    if path.is_absolute() {
+        Ok(())
+    } else {
+        Err(PdfError::Failed("path must be absolute".to_string()))
     }
 }
 
@@ -174,12 +186,28 @@ mod tests {
     fn a4_is_210_by_297_mm() {
         assert!((A4.width_in * MM_PER_INCH - 210.0).abs() < 0.5);
         assert!((A4.height_in * MM_PER_INCH - 297.0).abs() < 0.5);
-        assert_eq!(A4.margin_in, 0.0);
+    }
+
+    #[test]
+    fn a4_margins_are_16_mm() {
+        assert!((A4.margin_in * MM_PER_INCH - 16.0).abs() < 0.5);
     }
 
     #[test]
     fn pdf_error_messages_name_the_step() {
         assert_eq!(PdfError::TimedOut.to_string(), "PDF printing timed out");
+        assert_eq!(
+            PdfError::NotWebView2.to_string(),
+            "PDF printing needs a WebView2 that can print to PDF"
+        );
+    }
+
+    #[test]
+    fn a_relative_path_is_refused() {
+        let e = check_path(Path::new("report.pdf")).unwrap_err();
+        assert_eq!(e.to_string(), "PDF printing failed: path must be absolute");
+        let temp = std::env::temp_dir().join("report.pdf");
+        assert!(check_path(&temp).is_ok());
     }
 
     #[test]

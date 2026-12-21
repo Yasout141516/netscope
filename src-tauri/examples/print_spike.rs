@@ -36,6 +36,8 @@ fn main() {
                 WebviewUrl::App("index.html?print=1".into()),
             )
             .visible(false)
+            .focused(false)
+            .skip_taskbar(true)
             .inner_size(794.0, 1123.0)
             .build()?;
 
