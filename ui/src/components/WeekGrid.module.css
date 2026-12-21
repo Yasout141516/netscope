@@ -1,0 +1,56 @@
+.grid {
+  display: grid;
+  grid-template-columns: 44px repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  align-items: center;
+}
+.corner {
+  height: 14px;
+}
+.hour {
+  font-size: 10px;
+  color: var(--dim);
+  text-align: center;
+  overflow: visible;
+  white-space: nowrap;
+}
+.day {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cell,
+.future {
+  height: 22px;
+  border-radius: 3px;
+  padding: 0;
+  border: 1px solid transparent;
+}
+.cell {
+  cursor: pointer;
+}
+.cell:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 1px;
+}
+.future {
+  border: 1px dashed var(--line);
+  opacity: 0.5;
+}
+.Normal {
+  background: var(--ok);
+  opacity: 0.55;
+}
+.Slow {
+  background: var(--warn);
+}
+.Outage {
+  background: var(--bad);
+}
+.NotRecorded {
+  background: repeating-linear-gradient(135deg, var(--line) 0 2px, transparent 2px 5px);
+  border-color: var(--line);
+}
+.selected {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}

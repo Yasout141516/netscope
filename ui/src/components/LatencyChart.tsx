@@ -4,14 +4,14 @@ import styles from './LatencyChart.module.css';
 
 type Series = { label: string; values: (number | null)[] };
 type Props = { first: Series; second: Series; fromMs: number; bucketMs: number };
-type Pt = { x: number; y: number };
+export type Pt = { x: number; y: number };
 
 const W = 600;
 const TOP = 8;
 const BASE = 136;
 
 /** Runs of consecutive readings; a timeout breaks the line. */
-function runs(values: (number | null)[], x: (i: number) => number, y: (v: number) => number): Pt[][] {
+export function runs(values: (number | null)[], x: (i: number) => number, y: (v: number) => number): Pt[][] {
   const out: Pt[][] = [];
   let cur: Pt[] = [];
   values.forEach((v, i) => {

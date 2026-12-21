@@ -66,6 +66,12 @@ export function when(ms: number, now: number, { long = false } = {}): string {
   return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} ${t}`;
 }
 
+/** "6 Dec". */
+export function dayMonth(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })}`;
+}
+
 export function duration(startMs: number, endMs: number | null): string {
   if (endMs == null) return 'ongoing';
   const min = Math.round((endMs - startMs) / 60_000);

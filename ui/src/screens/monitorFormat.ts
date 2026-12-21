@@ -1,0 +1,61 @@
+import { dayMonth } from './overviewFormat';
+
+type EventLike = { incident: { end_ms?: number | null; notes?: string | null }; outage: boolean };
+type WeekLike = { recording_since_ms: number | null; events: EventLike[] };
+
+export function cellWord(state: string): string {
+  switch (state) {
+    case 'Outage':
+      return 'Outage';
+    case 'Slow':
+      return 'Slow';
+    case 'Normal':
+      return 'Normal';
+    case 'NotRecorded':
+      return 'Not recorded';
+    default:
+      return 'Future';
+  }
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+export function statusLine(week: WeekLike, _now: number): string {
+  const outages = week.events.filter((e) => e.outage).length;
+  const slow = week.events.length - outages;
+  const head =
+    outages + slow === 0
+      ? 'No outages or slow periods this week.'
+      : `${[
+          outages ? `${plural(outages, 'outage', 'outages')} this week` : null,
+          slow ? `${plural(slow, 'slow period', 'slow periods')}${outages ? '' : ' this week'}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')}.`;
+  return week.recording_since_ms == null ? head : `${head} Recording since ${dayMonth(week.recording_since_ms)}.`;
+}
+
+/** Shown only when evenings are clearly worse: 1.5× and at least 20 ms more. */
+export function eveningTakeaway(evening: number | null, daytime: number | null): string | null {
+  if (evening == null || daytime == null || daytime <= 0) return null;
+  if (evening < 1.5 * daytime || evening < daytime + 20) return null;
+  return `Evenings (19:00\u201323:00) run about ${(evening / daytime).toFixed(1)}\u00d7 slower than daytime.`;
+}
+
+export function eventStatus(e: EventLike): 'Ongoing' | 'Outage' | 'Slow' {
+  if (e.incident.end_ms == null) return 'Ongoing';
+  return e.outage ? 'Outage' : 'Slow';
+}
+
+export function cutShortText(notes: string | null | undefined): string | null {
+  switch (notes) {
+    case 'asleep':
+      return 'Ended when the PC went to sleep.';
+    case 'network changed':
+      return 'Ended when the PC changed networks.';
+    case 'monitor stopped':
+      return 'Ended when NetScope stopped.';
+    default:
+      return null;
+  }
+}
