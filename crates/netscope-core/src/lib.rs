@@ -5,5 +5,6 @@ pub mod model;
 pub mod monitor;
 pub mod net;
 pub mod probe;
+pub mod report;
 pub mod store;
 pub mod wifi;
