@@ -1,4 +1,4 @@
-﻿//! The Monitor screen's read: a week of hour cells, the week's incidents and
+//! The Monitor screen's read: a week of hour cells, the week's incidents and
 //! latency by time of day. Read-only.
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -25,6 +25,10 @@ const RECORDED_MINUTES_SQL: &str = "SELECT (minute_ms - ?2) / 3600000, COUNT(DIS
 const WORST_LOSS_SQL: &str = "SELECT MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
      WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
      AND minute_ms >= ?2 AND minute_ms <= ?3";
+/// Worst `lost / n` per minute; the same rule as [`WORST_LOSS_SQL`].
+const MINUTE_LOSS_SQL: &str = "SELECT minute_ms, MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
+     WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
+     AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY minute_ms ORDER BY minute_ms";
 const INTERNET_P95_SQL: &str = "SELECT minute_ms, p95 FROM rollup_1m \
      WHERE network_id = ?1 AND kind = 'internet' AND p95 IS NOT NULL \
      AND minute_ms >= ?2 AND minute_ms < ?3 ORDER BY minute_ms";
@@ -121,17 +125,47 @@ fn monitor_week_sync(
         .query_map(params![network_id, from_ms, to_ms], incident_row)?
         .collect::<rusqlite::Result<_>>()?;
 
-    // Newest first, like `incidents`.
-    let mut spans = Vec::with_capacity(incidents.len());
-    for i in &incidents {
-        let end_ms = i.end_ms.unwrap_or(now_ms).max(i.start_ms);
-        let outage = is_outage(worst_minute_loss(&tx, network_id, i.start_ms, end_ms)?);
-        spans.push(Span {
-            start_ms: i.start_ms,
-            end_ms,
-            outage,
-        });
+    // Newest first, like `incidents`. The newest MAX_EVENTS (the events) are
+    // judged with one seek each; any older ones the grid still needs share a
+    // single pass over the window's minutes.
+    let ends: Vec<i64> = incidents
+        .iter()
+        .map(|i| i.end_ms.unwrap_or(now_ms).max(i.start_ms))
+        .collect();
+    let mut worst: Vec<Option<f64>> = Vec::with_capacity(incidents.len());
+    for (i, &end) in incidents.iter().zip(&ends).take(MAX_EVENTS) {
+        worst.push(worst_minute_loss(&tx, network_id, i.start_ms, end)?);
     }
+    if incidents.len() > MAX_EVENTS {
+        let tail = incidents.iter().zip(&ends).skip(MAX_EVENTS);
+        let lo = tail.clone().map(|(i, _)| i.start_ms).min().unwrap_or(0);
+        let hi = tail.clone().map(|(_, &e)| e).max().unwrap_or(0);
+        let minutes_loss: Vec<(i64, f64)> = tx
+            .prepare_cached(MINUTE_LOSS_SQL)?
+            .query_map(params![network_id, lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (i, &end) in tail {
+            let from = minutes_loss.partition_point(|&(m, _)| m < i.start_ms);
+            worst.push(
+                minutes_loss[from..]
+                    .iter()
+                    .take_while(|&&(m, _)| m <= end)
+                    .map(|&(_, l)| l)
+                    .reduce(f64::max),
+            );
+        }
+    }
+    let spans: Vec<Span> = incidents
+        .iter()
+        .zip(&ends)
+        .zip(&worst)
+        .map(|((i, &end), &w)| Span {
+            start_ms: i.start_ms,
+            // A zero-length incident still marks the hour it happened in.
+            end_ms: end.max(i.start_ms + 1),
+            outage: is_outage(w),
+        })
+        .collect();
 
     let states = grid_states(from_ms, WEEK_HOURS, now_ms, &spans, &minutes);
     let cells = states
@@ -163,7 +197,14 @@ fn monitor_week_sync(
         .zip(&spans)
         .take(MAX_EVENTS)
         .map(|(i, s)| {
-            let record = incident_verdict_sync(&tx, network_id, i.id, now_ms).ok();
+            let record = match incident_verdict_sync(&tx, network_id, i.id, now_ms) {
+                Ok(r) => Some(r),
+                Err(StoreError::NotFound) => None,
+                Err(e) => {
+                    tracing::warn!(error = %e, incident_id = i.id, "verdict read failed");
+                    None
+                }
+            };
             WeekEvent {
                 incident: i.clone(),
                 outage: s.outage,
@@ -384,6 +425,58 @@ mod tests {
         assert!(w.events.is_empty());
         assert!(w.cells.iter().all(|c| c.incident_id.is_none()));
         assert_eq!(w.cells[5].state, CellState::NotRecorded);
+    }
+
+    #[tokio::test]
+    async fn an_older_outage_wins_the_cell_over_a_newer_non_outage() {
+        let f = fixture();
+        let t = FROM + 10 * HOUR_MS;
+        f.rollup("n", "internet", t, 12, 6, 20.0);
+        let outage = f.incident("n", t, Some(t + 60_000));
+        let slow = f.incident("n", t + 30 * 60_000, Some(t + 40 * 60_000));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert_eq!(w.events[0].incident.id, slow);
+        assert!(!w.events[0].outage);
+        assert_eq!(w.cells[10].state, CellState::Outage);
+        assert_eq!(w.cells[10].incident_id, Some(outage));
+    }
+
+    #[tokio::test]
+    async fn a_minute_recorded_by_two_layers_counts_once() {
+        let f = fixture();
+        let t = FROM + 4 * HOUR_MS;
+        f.rollup("n", "router", t, 12, 0, 4.0);
+        f.rollup("n", "dns", t, 12, 0, 12.0);
+        f.rollup("n", "isp", t + 60_000, 12, 0, 12.0);
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert_eq!(w.cells[4].minutes, 1);
+    }
+
+    #[tokio::test]
+    async fn a_zero_length_incident_marks_its_cell() {
+        let f = fixture();
+        let t = FROM + 7 * HOUR_MS + 5 * 60_000;
+        let id = f.incident("n", t, Some(t));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert_eq!(w.cells[7].incident_id, Some(id));
+        assert_eq!(w.cells[7].state, CellState::Slow);
+    }
+
+    #[tokio::test]
+    async fn incidents_beyond_the_newest_hundred_still_mark_the_grid() {
+        let f = fixture();
+        // The oldest is an outage; 100 newer healthy blips follow it.
+        let t = FROM + 2 * HOUR_MS;
+        f.rollup("n", "internet", t, 12, 6, 20.0);
+        let oldest = f.incident("n", t, Some(t + 60_000));
+        for k in 0..100 {
+            let s = FROM + 20 * HOUR_MS + k * 60_000;
+            f.incident("n", s, Some(s + 30_000));
+        }
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert_eq!(w.events.len(), 100);
+        assert_eq!(w.cells[2].state, CellState::Outage);
+        assert_eq!(w.cells[2].incident_id, Some(oldest));
     }
 
     #[tokio::test]

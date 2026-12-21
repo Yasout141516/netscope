@@ -456,6 +456,19 @@ fn trace_for_incident(
     )
 }
 
+/// An incident's verdict of record with the window it was judged over.
+struct Record {
+    incident: IncidentRow,
+    vpn: bool,
+    verdict: Verdict,
+    /// Whether the window was judged from raw samples.
+    raw: bool,
+    start: i64,
+    /// `now_ms` while the incident is open.
+    end: i64,
+    closed: bool,
+}
+
 /// The verdict of record for an incident, plus its row, its VPN flag and
 /// whether the window was judged from raw samples. An open incident is judged
 /// as "right now" (its window ends at `now_ms`); a closed one as `Mode::Past`.
@@ -464,7 +477,7 @@ fn verdict_of_record(
     network_id: &str,
     incident_id: i64,
     now_ms: i64,
-) -> Result<(IncidentRow, bool, Verdict, bool), StoreError> {
+) -> Result<Record, StoreError> {
     let (incident, vpn, stored): (IncidentRow, bool, Option<String>) = c
         .query_row(
             &format!(
@@ -492,7 +505,15 @@ fn verdict_of_record(
         Some(v) => v,
         None => judge_window(c, network_id, start, end, vpn, raw, mode)?,
     };
-    Ok((incident, vpn, verdict, raw))
+    Ok(Record {
+        incident,
+        vpn,
+        verdict,
+        raw,
+        start,
+        end,
+        closed,
+    })
 }
 
 /// The verdict of record for an incident: what Diagnose, Monitor and the
@@ -503,8 +524,8 @@ pub(super) fn incident_verdict_sync(
     incident_id: i64,
     now_ms: i64,
 ) -> Result<(IncidentRow, bool, Verdict), StoreError> {
-    let (incident, vpn, verdict, _) = verdict_of_record(c, network_id, incident_id, now_ms)?;
-    Ok((incident, vpn, verdict))
+    let r = verdict_of_record(c, network_id, incident_id, now_ms)?;
+    Ok((r.incident, r.vpn, r.verdict))
 }
 
 pub(super) fn incident_diagnosis_sync(
@@ -513,10 +534,15 @@ pub(super) fn incident_diagnosis_sync(
     incident_id: i64,
     now_ms: i64,
 ) -> Result<Diagnosis, StoreError> {
-    let (incident, _vpn, verdict, raw) = verdict_of_record(c, network_id, incident_id, now_ms)?;
-    let start = incident.start_ms;
-    let closed = incident.end_ms.is_some();
-    let end = incident.end_ms.unwrap_or(now_ms).max(start);
+    let Record {
+        incident,
+        verdict,
+        raw,
+        start,
+        end,
+        closed,
+        ..
+    } = verdict_of_record(c, network_id, incident_id, now_ms)?;
     let pad = ((end - start) / 2).max(MIN_CHART_PAD_MS);
     let from_ms = start - pad;
     let to_ms = if closed { end + pad } else { end };
