@@ -31,6 +31,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 chrono = { workspace = true, features = ["clock"] }
 
+[target.'cfg(windows)'.dependencies]
+# The versions wry (under Tauri 2.13) already builds; PrintToPdf needs them
+# directly. webview2-com doesn't re-export `windows`, and netscope-core is on a
+# newer one, so this 0.62 copy is renamed to keep the two apart.
+webview2-com = "=0.39.1"
+windows62 = { package = "windows", version = "0.62" }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

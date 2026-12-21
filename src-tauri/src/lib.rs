@@ -3,6 +3,7 @@ pub mod devices;
 pub mod events;
 pub mod logging;
 pub mod monitor;
+pub mod pdf;
 pub mod single_flight;
 pub mod state;
 #[cfg(test)]
