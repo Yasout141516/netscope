@@ -1,0 +1,397 @@
+﻿//! The Monitor screen's read: a week of hour cells, the week's incidents and
+//! latency by time of day. Read-only.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+use crate::diagnose::{Confidence, Culprit};
+use crate::history::{
+    band_p95, grid_states, hour_profile, is_outage, CellState, HourPoint, Span, DAYTIME, EVENING,
+};
+
+use super::diag_read::incident_verdict_sync;
+use super::read::{incident_row, IncidentRow, ReadPool, INCIDENT_COLS};
+use super::StoreError;
+
+const HOUR_MS: i64 = 3_600_000;
+const WEEK_HOURS: usize = 168;
+const MAX_EVENTS: usize = 100;
+
+/// Minutes where the router, internet or DNS answered (or failed to) count as
+/// recorded; the ISP hop alone does not.
+const RECORDED_MINUTES_SQL: &str = "SELECT (minute_ms - ?2) / 3600000, COUNT(DISTINCT minute_ms) \
+     FROM rollup_1m WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
+     AND minute_ms >= ?2 AND minute_ms < ?3 GROUP BY 1";
+const WORST_LOSS_SQL: &str = "SELECT MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
+     WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
+     AND minute_ms >= ?2 AND minute_ms <= ?3";
+const INTERNET_P95_SQL: &str = "SELECT minute_ms, p95 FROM rollup_1m \
+     WHERE network_id = ?1 AND kind = 'internet' AND p95 IS NOT NULL \
+     AND minute_ms >= ?2 AND minute_ms < ?3 ORDER BY minute_ms";
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WeekCell {
+    pub state: CellState,
+    /// Distinct recorded minutes in this hour.
+    pub minutes: u32,
+    /// The newest overlapping outage, else the newest overlapping incident.
+    pub incident_id: Option<i64>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WeekEvent {
+    pub incident: IncidentRow,
+    pub outage: bool,
+    /// From the verdict of record; `None` when it cannot be read.
+    pub culprit: Option<Culprit>,
+    pub confidence: Option<Confidence>,
+    pub headline: Option<String>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MonitorWeek {
+    pub network_id: String,
+    pub from_ms: i64,
+    pub recording_since_ms: Option<i64>,
+    /// 168 hour cells from `from_ms`.
+    pub cells: Vec<WeekCell>,
+    /// Newest first, at most 100.
+    pub events: Vec<WeekEvent>,
+    /// 24 local hours.
+    pub hours: Vec<HourPoint>,
+    pub evening_p95_ms: Option<f64>,
+    pub daytime_p95_ms: Option<f64>,
+}
+
+/// The highest `lost / n` over the router, internet and DNS roll-up minutes in
+/// `[start_ms, end_ms]`. The ISP hop is left out: a hop that drops probes
+/// aimed at it says nothing about the connection.
+pub(super) fn worst_minute_loss(
+    c: &Connection,
+    network_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> rusqlite::Result<Option<f64>> {
+    c.prepare_cached(WORST_LOSS_SQL)?
+        .query_row(params![network_id, start_ms, end_ms], |r| r.get(0))
+}
+
+fn monitor_week_sync(
+    c: &Connection,
+    network_id: &str,
+    from_ms: i64,
+    tz_offset_min: i32,
+    now_ms: i64,
+) -> Result<MonitorWeek, StoreError> {
+    // One snapshot for every query below.
+    let tx = c.unchecked_transaction()?;
+    let first_seen: i64 = tx
+        .query_row(
+            "SELECT first_seen_ms FROM networks WHERE network_id = ?1",
+            [network_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    let to_ms = from_ms + WEEK_HOURS as i64 * HOUR_MS;
+
+    let mut minutes = vec![0u32; WEEK_HOURS];
+    {
+        let mut st = tx.prepare_cached(RECORDED_MINUTES_SQL)?;
+        let rows = st.query_map(params![network_id, from_ms, to_ms], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (hour, n) = row?;
+            if let Some(slot) = usize::try_from(hour).ok().and_then(|h| minutes.get_mut(h)) {
+                *slot = n as u32;
+            }
+        }
+    }
+
+    let incidents: Vec<IncidentRow> = tx
+        .prepare_cached(&format!(
+            "SELECT {INCIDENT_COLS} FROM incidents WHERE network_id = ?1 \
+             AND start_ms < ?3 AND (end_ms IS NULL OR end_ms > ?2) \
+             ORDER BY start_ms DESC, id DESC"
+        ))?
+        .query_map(params![network_id, from_ms, to_ms], incident_row)?
+        .collect::<rusqlite::Result<_>>()?;
+
+    // Newest first, like `incidents`.
+    let mut spans = Vec::with_capacity(incidents.len());
+    for i in &incidents {
+        let end_ms = i.end_ms.unwrap_or(now_ms).max(i.start_ms);
+        let outage = is_outage(worst_minute_loss(&tx, network_id, i.start_ms, end_ms)?);
+        spans.push(Span {
+            start_ms: i.start_ms,
+            end_ms,
+            outage,
+        });
+    }
+
+    let states = grid_states(from_ms, WEEK_HOURS, now_ms, &spans, &minutes);
+    let cells = states
+        .into_iter()
+        .enumerate()
+        .map(|(h, state)| {
+            let start = from_ms + h as i64 * HOUR_MS;
+            let end = start + HOUR_MS;
+            let hits = || {
+                incidents
+                    .iter()
+                    .zip(&spans)
+                    .filter(move |(_, s)| s.start_ms < end && s.end_ms > start)
+            };
+            let incident_id = hits()
+                .find(|(_, s)| s.outage)
+                .or_else(|| hits().next())
+                .map(|(i, _)| i.id);
+            WeekCell {
+                state,
+                minutes: minutes[h],
+                incident_id,
+            }
+        })
+        .collect();
+
+    let events = incidents
+        .iter()
+        .zip(&spans)
+        .take(MAX_EVENTS)
+        .map(|(i, s)| {
+            let record = incident_verdict_sync(&tx, network_id, i.id, now_ms).ok();
+            WeekEvent {
+                incident: i.clone(),
+                outage: s.outage,
+                culprit: record.as_ref().map(|(_, _, v)| v.culprit),
+                confidence: record.as_ref().map(|(_, _, v)| v.confidence),
+                headline: record.map(|(_, _, v)| v.headline),
+            }
+        })
+        .collect();
+
+    let p95s: Vec<(i64, f64)> = tx
+        .prepare_cached(INTERNET_P95_SQL)?
+        .query_map(params![network_id, from_ms, to_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let hours = hour_profile(&p95s, tz_offset_min);
+    let evening_p95_ms = band_p95(&p95s, tz_offset_min, EVENING);
+    let daytime_p95_ms = band_p95(&p95s, tz_offset_min, DAYTIME);
+    tx.commit()?;
+
+    Ok(MonitorWeek {
+        network_id: network_id.to_string(),
+        from_ms,
+        recording_since_ms: Some(first_seen),
+        cells,
+        events,
+        hours,
+        evening_p95_ms,
+        daytime_p95_ms,
+    })
+}
+
+impl ReadPool {
+    /// The Monitor screen's week: 168 hour cells from `from_ms`, the incidents
+    /// that touch it and latency by local hour. `NotFound` for an unknown network.
+    pub async fn monitor_week(
+        &self,
+        network_id: &str,
+        from_ms: i64,
+        tz_offset_min: i32,
+        now_ms: i64,
+    ) -> Result<MonitorWeek, StoreError> {
+        let id = network_id.to_string();
+        self.run(move |c| monitor_week_sync(c, &id, from_ms, tz_offset_min, now_ms))
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::open_store;
+
+    const FROM: i64 = 1_700_000_000_000 - 1_700_000_000_000 % HOUR_MS;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        pool: ReadPool,
+        conn: Connection,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.flush();
+        drop(w);
+        let pool = ReadPool::open(&path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let f = Fixture {
+            _dir: dir,
+            pool,
+            conn,
+        };
+        f.network("n");
+        f
+    }
+
+    impl Fixture {
+        fn network(&self, id: &str) {
+            self.conn
+                .execute(
+                    "INSERT INTO networks VALUES (?1, 'Home', 'home', ?2, ?2)",
+                    params![id, FROM - HOUR_MS],
+                )
+                .unwrap();
+        }
+
+        fn rollup(&self, net: &str, kind: &str, minute: i64, n: i64, lost: i64, p95: f64) {
+            self.conn
+                .execute(
+                    "INSERT INTO rollup_1m VALUES (?1,?2,?3,?4,?5,?6,?6,?6)",
+                    params![net, kind, minute, n, lost, p95],
+                )
+                .unwrap();
+        }
+
+        fn incident(&self, net: &str, start: i64, end: Option<i64>) -> i64 {
+            self.conn
+                .execute(
+                    "INSERT INTO incidents(network_id,start_ms,end_ms,worst_kind) \
+                     VALUES (?1,?2,?3,'router')",
+                    params![net, start, end],
+                )
+                .unwrap();
+            self.conn.last_insert_rowid()
+        }
+
+        /// Healthy minutes of every layer over `[start, start + minutes)`.
+        fn healthy(&self, net: &str, start: i64, minutes: i64) {
+            for m in 0..minutes {
+                for kind in ["router", "isp", "internet", "dns"] {
+                    self.rollup(net, kind, start + m * 60_000, 12, 0, 10.0);
+                }
+            }
+        }
+    }
+
+    fn now() -> i64 {
+        FROM + 100 * HOUR_MS
+    }
+
+    #[tokio::test]
+    async fn week_has_168_cells_24_hours_and_events_newest_first() {
+        let f = fixture();
+        f.healthy("n", FROM + 5 * HOUR_MS, 3);
+        let a = f.incident("n", FROM + 10 * HOUR_MS, Some(FROM + 11 * HOUR_MS));
+        let b = f.incident("n", FROM + 20 * HOUR_MS, Some(FROM + 21 * HOUR_MS));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert_eq!(w.cells.len(), 168);
+        assert_eq!(w.hours.len(), 24);
+        assert_eq!(w.network_id, "n");
+        assert_eq!(w.recording_since_ms, Some(FROM - HOUR_MS));
+        let ids: Vec<i64> = w.events.iter().map(|e| e.incident.id).collect();
+        assert_eq!(ids, vec![b, a]);
+        assert_eq!(w.cells[5].state, CellState::Normal);
+        assert_eq!(w.cells[5].minutes, 3);
+        assert_eq!(w.cells[0].state, CellState::NotRecorded);
+        assert_eq!(w.cells[120].state, CellState::Future);
+    }
+
+    #[tokio::test]
+    async fn incident_starting_before_the_window_is_listed_once() {
+        let f = fixture();
+        let id = f.incident("n", FROM - 5 * HOUR_MS, Some(FROM + 2 * HOUR_MS));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert_eq!(w.events.len(), 1);
+        assert_eq!(w.events[0].incident.id, id);
+        assert_eq!(w.cells[0].incident_id, Some(id));
+        assert_eq!(w.cells[1].incident_id, Some(id));
+        assert_eq!(w.cells[2].incident_id, None);
+    }
+
+    #[tokio::test]
+    async fn hop_loss_alone_never_makes_an_outage() {
+        let f = fixture();
+        let t = FROM + 10 * HOUR_MS;
+        f.rollup("n", "isp", t, 12, 12, 0.0);
+        f.rollup("n", "internet", t, 12, 0, 20.0);
+        let id = f.incident("n", t, Some(t + 60_000));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert!(!w.events[0].outage);
+        assert_eq!(w.cells[10].state, CellState::Slow);
+        assert_eq!(w.cells[10].incident_id, Some(id));
+    }
+
+    #[tokio::test]
+    async fn internet_minute_over_twenty_percent_is_an_outage() {
+        let f = fixture();
+        let t = FROM + 10 * HOUR_MS;
+        f.rollup("n", "internet", t, 12, 3, 20.0);
+        f.incident("n", t, Some(t + 60_000));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert!(w.events[0].outage);
+        assert_eq!(w.cells[10].state, CellState::Outage);
+    }
+
+    #[tokio::test]
+    async fn open_incident_marks_cells_up_to_now() {
+        let f = fixture();
+        let id = f.incident("n", FROM + 10 * HOUR_MS, None);
+        let now = FROM + 13 * HOUR_MS + 30 * 60_000;
+        let w = f.pool.monitor_week("n", FROM, 0, now).await.unwrap();
+        assert_eq!(w.events.len(), 1);
+        for (h, cell) in w.cells.iter().enumerate().take(14).skip(10) {
+            assert_eq!(cell.incident_id, Some(id), "cell {h}");
+        }
+        assert_eq!(w.cells[14].state, CellState::Future);
+        assert_eq!(w.cells[14].incident_id, None);
+    }
+
+    #[tokio::test]
+    async fn week_event_headline_matches_incident_diagnosis() {
+        let f = fixture();
+        let t = FROM + 10 * HOUR_MS;
+        for m in 0..5 {
+            for kind in ["router", "isp", "internet", "dns"] {
+                f.rollup("n", kind, t + m * 60_000, 12, 12, 0.0);
+            }
+        }
+        let id = f.incident("n", t, Some(t + 300_000));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        let d = f.pool.incident_diagnosis("n", id).await.unwrap();
+        let e = &w.events[0];
+        assert_eq!(e.headline.as_deref(), Some(d.verdict.headline.as_str()));
+        assert_eq!(e.culprit, Some(d.verdict.culprit));
+        assert_eq!(e.confidence, Some(d.verdict.confidence));
+    }
+
+    #[tokio::test]
+    async fn another_networks_incidents_are_not_shown() {
+        let f = fixture();
+        f.network("m");
+        f.incident("m", FROM + 10 * HOUR_MS, Some(FROM + 11 * HOUR_MS));
+        f.healthy("m", FROM + 5 * HOUR_MS, 2);
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert!(w.events.is_empty());
+        assert!(w.cells.iter().all(|c| c.incident_id.is_none()));
+        assert_eq!(w.cells[5].state, CellState::NotRecorded);
+    }
+
+    #[tokio::test]
+    async fn unknown_network_is_not_found() {
+        let f = fixture();
+        assert!(matches!(
+            f.pool.monitor_week("nope", FROM, 0, now()).await,
+            Err(StoreError::NotFound)
+        ));
+    }
+}

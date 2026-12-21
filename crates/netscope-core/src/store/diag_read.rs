@@ -456,14 +456,15 @@ fn trace_for_incident(
     )
 }
 
-/// An open incident is diagnosed as "right now" (its window ends at `now_ms`);
-/// a closed one as `Mode::Past`.
-pub(super) fn incident_diagnosis_sync(
+/// The verdict of record for an incident, plus its row, its VPN flag and
+/// whether the window was judged from raw samples. An open incident is judged
+/// as "right now" (its window ends at `now_ms`); a closed one as `Mode::Past`.
+fn verdict_of_record(
     c: &Connection,
     network_id: &str,
     incident_id: i64,
     now_ms: i64,
-) -> Result<Diagnosis, StoreError> {
+) -> Result<(IncidentRow, bool, Verdict, bool), StoreError> {
     let (incident, vpn, stored): (IncidentRow, bool, Option<String>) = c
         .query_row(
             &format!(
@@ -491,6 +492,31 @@ pub(super) fn incident_diagnosis_sync(
         Some(v) => v,
         None => judge_window(c, network_id, start, end, vpn, raw, mode)?,
     };
+    Ok((incident, vpn, verdict, raw))
+}
+
+/// The verdict of record for an incident: what Diagnose, Monitor and the
+/// report all show for it.
+pub(super) fn incident_verdict_sync(
+    c: &Connection,
+    network_id: &str,
+    incident_id: i64,
+    now_ms: i64,
+) -> Result<(IncidentRow, bool, Verdict), StoreError> {
+    let (incident, vpn, verdict, _) = verdict_of_record(c, network_id, incident_id, now_ms)?;
+    Ok((incident, vpn, verdict))
+}
+
+pub(super) fn incident_diagnosis_sync(
+    c: &Connection,
+    network_id: &str,
+    incident_id: i64,
+    now_ms: i64,
+) -> Result<Diagnosis, StoreError> {
+    let (incident, _vpn, verdict, raw) = verdict_of_record(c, network_id, incident_id, now_ms)?;
+    let start = incident.start_ms;
+    let closed = incident.end_ms.is_some();
+    let end = incident.end_ms.unwrap_or(now_ms).max(start);
     let pad = ((end - start) / 2).max(MIN_CHART_PAD_MS);
     let from_ms = start - pad;
     let to_ms = if closed { end + pad } else { end };
