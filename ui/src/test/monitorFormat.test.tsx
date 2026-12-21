@@ -4,18 +4,18 @@ import { WeekGrid } from '../components/WeekGrid';
 import { HourChart } from '../components/HourChart';
 
 const ev = (outage: boolean, end: number | null = 1) => ({ incident: { end_ms: end, notes: null }, outage });
-const since = new Date(2026, 11, 6, 9, 0).getTime();
+const since = new Date(2026, 11, 6, 9).getTime();
 
 test('statusLine counts outages and slow periods and names the first recorded day', () => {
-  expect(statusLine({ recording_since_ms: since, events: [ev(true), ev(true), ev(false)] }, 0)).toBe(
+  expect(statusLine({ recording_since_ms: since, events: [ev(true), ev(true), ev(false)] })).toBe(
     '2 outages this week · 1 slow period. Recording since 6 Dec.',
   );
-  expect(statusLine({ recording_since_ms: since, events: [ev(true)] }, 0)).toBe('1 outage this week. Recording since 6 Dec.');
-  expect(statusLine({ recording_since_ms: null, events: [ev(false), ev(false)] }, 0)).toBe('2 slow periods this week.');
+  expect(statusLine({ recording_since_ms: since, events: [ev(true)] })).toBe('1 outage this week. Recording since 6 Dec.');
+  expect(statusLine({ recording_since_ms: null, events: [ev(false), ev(false)] })).toBe('2 slow periods this week.');
 });
 
 test('statusLine says so when nothing happened', () => {
-  expect(statusLine({ recording_since_ms: since, events: [] }, 0)).toBe(
+  expect(statusLine({ recording_since_ms: since, events: [] })).toBe(
     'No outages or slow periods this week. Recording since 6 Dec.',
   );
 });
@@ -24,6 +24,8 @@ test('eveningTakeaway needs 1.5× and 20 ms more', () => {
   expect(eveningTakeaway(300, 100)).toBe('Evenings (19:00\u201323:00) run about 3.0\u00d7 slower than daytime.');
   expect(eveningTakeaway(40, 25)).toBeNull();
   expect(eveningTakeaway(null, 10)).toBeNull();
+  expect(eveningTakeaway(120, 100)).toBeNull();
+  expect(eveningTakeaway(60, 40)).toBe('Evenings (19:00\u201323:00) run about 1.5\u00d7 slower than daytime.');
 });
 
 test('cellWord maps every state', () => {
@@ -77,4 +79,9 @@ test('HourChart breaks the line at empty hours', () => {
   expect(screen.getByText('slow above 100 ms')).toBeInTheDocument();
   fireEvent.mouseOver(container.querySelector('[data-hour="3"]')!);
   expect(screen.getByText('03:00 · p95 30 ms · 10 min')).toBeInTheDocument();
+});
+
+test('WeekGrid has a text legend for every state', () => {
+  render(<WeekGrid fromMs={from} cells={cells()} outagesOnly={false} selected={null} onSelect={() => {}} />);
+  for (const w of ['Normal', 'Slow', 'Outage', 'Not recorded']) expect(screen.getByText(w)).toBeInTheDocument();
 });

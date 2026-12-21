@@ -20,7 +20,7 @@ export function cellWord(state: string): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function statusLine(week: WeekLike, _now: number): string {
+export function statusLine(week: WeekLike): string {
   const outages = week.events.filter((e) => e.outage).length;
   const slow = week.events.length - outages;
   const head =

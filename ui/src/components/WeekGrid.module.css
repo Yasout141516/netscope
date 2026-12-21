@@ -34,17 +34,27 @@
 }
 .future {
   border: 1px dashed var(--line);
-  opacity: 0.5;
 }
 .Normal {
-  background: var(--ok);
-  opacity: 0.55;
+  background: color-mix(in srgb, var(--ok) 55%, transparent);
 }
 .Slow {
   background: var(--warn);
 }
 .Outage {
+  position: relative;
   background: var(--bad);
+}
+.Outage::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: var(--bg);
 }
 .NotRecorded {
   background: repeating-linear-gradient(135deg, var(--line) 0 2px, transparent 2px 5px);
@@ -53,4 +63,25 @@
 .selected {
   outline: 2px solid var(--text);
   outline-offset: 1px;
+}
+.legend {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid transparent;
 }

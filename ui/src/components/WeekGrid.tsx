@@ -52,6 +52,14 @@ export function WeekGrid({ fromMs, cells, outagesOnly, selected, onSelect }: Pro
           }),
         ];
       })}
+      <div className={styles.legend}>
+        {['Normal', 'Slow', 'Outage', 'Not recorded'].map((w) => (
+          <span key={w} className={styles.key}>
+            <span className={`${styles.swatch} ${styles[w === 'Not recorded' ? 'NotRecorded' : w]}`} aria-hidden="true" />
+            {w}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { runs } from './LatencyChart';
 import styles from './HourChart.module.css';
 
@@ -40,7 +40,7 @@ const Plot = memo(function Plot({ values, max, thresholdMs }: { values: (number 
 export function HourChart({ hours, thresholdMs }: Props) {
   const [hover, setHover] = useState<number | null>(null);
   const n = hours.length;
-  const values = hours.map((h) => h.p95_ms);
+  const values = useMemo(() => hours.map((h) => h.p95_ms), [hours]);
   const max = Math.max(20, Math.ceil(Math.max(0, thresholdMs, ...values.filter((v): v is number => v != null)) / 20) * 20);
   const pct = hover == null ? 0 : ((hover + 0.5) / n) * 100;
   const h = hover == null ? null : hours[hover];
