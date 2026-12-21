@@ -29,7 +29,7 @@ const WORST_LOSS_SQL: &str = "SELECT MAX(CAST(lost AS REAL) / n) FROM rollup_1m 
 const MINUTE_LOSS_SQL: &str = "SELECT minute_ms, MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
      WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
      AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY minute_ms ORDER BY minute_ms";
-const INTERNET_P95_SQL: &str = "SELECT minute_ms, p95 FROM rollup_1m \
+pub(super) const INTERNET_P95_SQL: &str = "SELECT minute_ms, p95 FROM rollup_1m \
      WHERE network_id = ?1 AND kind = 'internet' AND p95 IS NOT NULL \
      AND minute_ms >= ?2 AND minute_ms < ?3 ORDER BY minute_ms";
 
@@ -68,6 +68,12 @@ pub struct MonitorWeek {
     pub hours: Vec<HourPoint>,
     pub evening_p95_ms: Option<f64>,
     pub daytime_p95_ms: Option<f64>,
+}
+
+/// Where an incident's window ends: an open one at `now_ms`, a zero-length one
+/// at its start. The Monitor and the report read roll-ups up to here.
+pub(super) fn incident_end_ms(i: &IncidentRow, now_ms: i64) -> i64 {
+    i.end_ms.unwrap_or(now_ms).max(i.start_ms)
 }
 
 /// The highest `lost / n` over the router, internet and DNS roll-up minutes in
@@ -130,7 +136,7 @@ fn monitor_week_sync(
     // single pass over the window's minutes.
     let ends: Vec<i64> = incidents
         .iter()
-        .map(|i| i.end_ms.unwrap_or(now_ms).max(i.start_ms))
+        .map(|i| incident_end_ms(i, now_ms))
         .collect();
     let mut worst: Vec<Option<f64>> = Vec::with_capacity(incidents.len());
     for (i, &end) in incidents.iter().zip(&ends).take(MAX_EVENTS) {

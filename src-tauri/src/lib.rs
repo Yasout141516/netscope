@@ -4,6 +4,7 @@ pub mod events;
 pub mod logging;
 pub mod monitor;
 pub mod pdf;
+pub mod reports;
 pub mod single_flight;
 pub mod state;
 #[cfg(test)]
@@ -48,6 +49,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::get_status,
         commands::set_theme,
         commands::set_density,
+        commands::set_isp_name,
+        reports::get_isp_report,
+        reports::get_inventory,
         commands::set_network_profile,
         commands::run_diagnosis,
         commands::get_incident_diagnosis,
@@ -71,6 +75,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::get_status,
         commands::set_theme,
         commands::set_density,
+        commands::set_isp_name,
+        reports::get_isp_report,
+        reports::get_inventory,
         commands::set_network_profile,
         commands::run_diagnosis,
         commands::get_incident_diagnosis,

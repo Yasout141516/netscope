@@ -1,0 +1,432 @@
+//! The ISP report's read: the incidents in the period with the figures the
+//! report judges them on. Read-only.
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::history::{band_p95, DAYTIME, EVENING};
+use crate::monitor::Thresholds;
+use crate::report::{
+    build_isp_report, IncidentEvidence, IspReport, LayerFigures, ReportMeta, ReportRequest,
+};
+
+use super::diag_read::incident_verdict_sync;
+use super::history_read::{incident_end_ms, INTERNET_P95_SQL};
+use super::read::{incident_row, IncidentRow, ReadPool, INCIDENT_COLS};
+use super::StoreError;
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Hours (local clock hours at the request's offset) with at least one router,
+/// internet or DNS minute that measured something. The ISP hop alone does not
+/// count.
+const RECORDED_HOURS_SQL: &str =
+    "SELECT COUNT(DISTINCT (minute_ms + ?4) / 3600000) FROM rollup_1m \
+     WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
+     AND minute_ms >= ?2 AND minute_ms <= ?3";
+/// Per kind, over one incident's window. The ISP hop is never selected.
+const LAYER_FIGURES_SQL: &str =
+    "SELECT kind, SUM(lost), SUM(n), MAX(p95), COUNT(*) FROM rollup_1m \
+     WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
+     AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY kind";
+/// The worst minute on the internet target alone.
+const INTERNET_WORST_SQL: &str = "SELECT MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
+     WHERE network_id = ?1 AND kind = 'internet' AND n > 0 \
+     AND minute_ms >= ?2 AND minute_ms <= ?3";
+
+/// One kind's figures: `Σlost / Σn × 100`, the highest p95 and the minute
+/// count. No minutes measured gives zeros and no p95, never a division.
+fn figures(lost: i64, n: i64, p95: Option<f64>, minutes: i64) -> LayerFigures {
+    if n <= 0 {
+        return LayerFigures {
+            loss_pct: 0.0,
+            peak_p95_ms: None,
+            minutes: 0,
+        };
+    }
+    LayerFigures {
+        loss_pct: lost as f64 / n as f64 * 100.0,
+        peak_p95_ms: p95.filter(|p| p.is_finite()),
+        minutes: u32::try_from(minutes).unwrap_or(u32::MAX),
+    }
+}
+
+fn incident_evidence(
+    c: &Connection,
+    network_id: &str,
+    incident: IncidentRow,
+    now_ms: i64,
+) -> Result<IncidentEvidence, StoreError> {
+    let (start, end) = (incident.start_ms, incident_end_ms(&incident, now_ms));
+    let (mut router, mut internet, mut dns) = Default::default();
+    {
+        let mut st = c.prepare_cached(LAYER_FIGURES_SQL)?;
+        let rows = st.query_map(params![network_id, start, end], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                figures(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+            ))
+        })?;
+        for row in rows {
+            let (kind, f) = row?;
+            match kind.as_str() {
+                "router" => router = Some(f),
+                "internet" => internet = Some(f),
+                _ => dns = Some(f),
+            }
+        }
+    }
+    let none = || figures(0, 0, None, 0);
+    let internet_worst_minute_loss = c
+        .prepare_cached(INTERNET_WORST_SQL)?
+        .query_row(params![network_id, start, end], |r| r.get(0))?;
+    // A verdict that cannot be had leaves the incident out of the report; the
+    // error is logged, never the incident's content.
+    let (vpn, verdict) = match incident_verdict_sync(c, network_id, incident.id, now_ms) {
+        Ok((_, vpn, v)) => (vpn, Some(v)),
+        Err(e) => {
+            tracing::warn!(error = %e, incident_id = incident.id, "verdict read failed");
+            (false, None)
+        }
+    };
+    Ok(IncidentEvidence {
+        incident,
+        vpn,
+        verdict,
+        router: router.unwrap_or_else(none),
+        internet: internet.unwrap_or_else(none),
+        dns: dns.unwrap_or_else(none),
+        internet_worst_minute_loss,
+    })
+}
+
+fn isp_report_sync(
+    c: &Connection,
+    network_id: &str,
+    req: &ReportRequest,
+    provider: Option<String>,
+    now_ms: i64,
+) -> Result<IspReport, StoreError> {
+    // One snapshot for every query below.
+    let tx = c.unchecked_transaction()?;
+    // The label the Overview shows.
+    let network_label: String = tx
+        .query_row(
+            "SELECT label FROM networks WHERE network_id = ?1",
+            [network_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    let from_ms = now_ms - i64::from(req.period.days()) * DAY_MS;
+    let tz_ms = i64::from(req.tz_offset_min) * 60_000;
+
+    let incidents: Vec<IncidentRow> = tx
+        .prepare_cached(&format!(
+            "SELECT {INCIDENT_COLS} FROM incidents WHERE network_id = ?1 \
+             AND start_ms <= ?3 AND (end_ms IS NULL OR end_ms >= ?2) \
+             ORDER BY start_ms, id"
+        ))?
+        .query_map(params![network_id, from_ms, now_ms], incident_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    let evidence = incidents
+        .into_iter()
+        .map(|i| incident_evidence(&tx, network_id, i, now_ms))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let recorded_hours: i64 = tx
+        .prepare_cached(RECORDED_HOURS_SQL)?
+        .query_row(params![network_id, from_ms, now_ms, tz_ms], |r| r.get(0))?;
+    let p95s: Vec<(i64, f64)> = tx
+        .prepare_cached(INTERNET_P95_SQL)?
+        .query_map(params![network_id, from_ms, now_ms + 1], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    tx.commit()?;
+
+    let meta = ReportMeta {
+        network_label,
+        provider,
+        generated_ms: now_ms,
+        from_ms,
+        to_ms: now_ms,
+        period: req.period,
+        tz_offset_min: req.tz_offset_min,
+        recorded_hours: u32::try_from(recorded_hours).unwrap_or(u32::MAX),
+        evening_p95_ms: band_p95(&p95s, req.tz_offset_min, EVENING),
+        daytime_p95_ms: band_p95(&p95s, req.tz_offset_min, DAYTIME),
+    };
+    Ok(build_isp_report(meta, evidence, &Thresholds::default()))
+}
+
+impl ReadPool {
+    /// The ISP report for the incidents overlapping `[now − period, now]`,
+    /// ongoing ones included (the report leaves them out and counts them).
+    /// `NotFound` for an unknown network. The caller clamps `tz_offset_min`.
+    pub async fn isp_report(
+        &self,
+        network_id: &str,
+        req: ReportRequest,
+        provider: Option<String>,
+        now_ms: i64,
+    ) -> Result<IspReport, StoreError> {
+        let id = network_id.to_string();
+        self.run(move |c| isp_report_sync(c, &id, &req, provider, now_ms))
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::report::{Exclusion, ReportPeriod};
+    use crate::store::open_store;
+
+    const HOUR: i64 = 3_600_000;
+    const MIN: i64 = 60_000;
+    const NOW: i64 = 1_700_000_000_000 - 1_700_000_000_000 % HOUR + 40 * 24 * HOUR;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        pool: ReadPool,
+        conn: Connection,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n.db");
+        let (w, _) = open_store(&path, 0).unwrap();
+        w.flush();
+        drop(w);
+        let f = Fixture {
+            pool: ReadPool::open(&path).unwrap(),
+            conn: Connection::open(&path).unwrap(),
+            _dir: dir,
+        };
+        f.conn
+            .execute(
+                "INSERT INTO networks VALUES ('n', 'Home Wi-Fi', 'home', ?1, ?1)",
+                [NOW - 40 * 24 * HOUR],
+            )
+            .unwrap();
+        f
+    }
+
+    impl Fixture {
+        fn rollup(&self, kind: &str, minute: i64, n: i64, lost: i64, p95: f64) {
+            self.conn
+                .execute(
+                    "INSERT INTO rollup_1m VALUES ('n',?1,?2,?3,?4,?5,?5,?5)",
+                    params![kind, minute, n, lost, p95],
+                )
+                .unwrap();
+        }
+
+        fn incident(&self, start: i64, end: Option<i64>) -> i64 {
+            self.conn
+                .execute(
+                    "INSERT INTO incidents(network_id,start_ms,end_ms,worst_kind) \
+                     VALUES ('n',?1,?2,'internet')",
+                    params![start, end],
+                )
+                .unwrap();
+            self.conn.last_insert_rowid()
+        }
+
+        /// A router that was fine and an internet target that dropped half
+        /// its probes, for five minutes from `start`.
+        fn provider_trouble(&self, start: i64) -> i64 {
+            for m in 0..5 {
+                let t = start + m * MIN;
+                self.rollup("router", t, 12, 0, 5.0);
+                self.rollup("isp", t, 12, 0, 20.0);
+                self.rollup("internet", t, 12, 6, 200.0);
+                self.rollup("dns", t, 12, 0, 20.0);
+            }
+            self.incident(start, Some(start + 5 * MIN))
+        }
+    }
+
+    fn req(period: ReportPeriod) -> ReportRequest {
+        ReportRequest {
+            period,
+            tz_offset_min: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn isp_report_uses_the_same_verdict_as_diagnose() {
+        let f = fixture();
+        let id = f.provider_trouble(NOW - 2 * HOUR);
+        let d = f.pool.incident_diagnosis("n", id).await.unwrap();
+        let r = f
+            .pool
+            .isp_report("n", req(ReportPeriod::Days7), None, NOW)
+            .await
+            .unwrap();
+        assert_eq!(r.incidents.len(), 1, "left out: {:?}", r.left_out);
+        assert_eq!(r.incidents[0].id, id);
+        assert_eq!(
+            r.incidents[0].cause,
+            crate::report::words::cause_words(d.verdict.culprit, d.verdict.confidence)
+        );
+        assert_eq!(r.meta.network_label, "Home Wi-Fi");
+        assert_eq!(r.outages.count, 1);
+    }
+
+    #[tokio::test]
+    async fn isp_report_counts_recorded_hours() {
+        let f = fixture();
+        let h = NOW - 30 * HOUR;
+        // Hour 0: router, two minutes. Hour 1: internet. Hour 2: the ISP hop
+        // alone and a DNS minute that measured nothing. Hour 3: DNS.
+        f.rollup("router", h, 12, 0, 5.0);
+        f.rollup("router", h + MIN, 12, 0, 5.0);
+        f.rollup("internet", h + HOUR + 10 * MIN, 12, 0, 20.0);
+        f.rollup("isp", h + 2 * HOUR, 12, 0, 20.0);
+        f.rollup("dns", h + 2 * HOUR + MIN, 0, 0, 0.0);
+        f.rollup("dns", h + 3 * HOUR, 12, 0, 20.0);
+        // Before the period.
+        f.rollup("router", NOW - 8 * 24 * HOUR, 12, 0, 5.0);
+        let r = f
+            .pool
+            .isp_report("n", req(ReportPeriod::Days7), None, NOW)
+            .await
+            .unwrap();
+        assert_eq!(r.meta.recorded_hours, 3);
+        assert_eq!(r.meta.to_ms, NOW);
+        assert_eq!(r.meta.from_ms, NOW - 7 * 24 * HOUR);
+        assert!(r.little_data.is_some());
+    }
+
+    #[tokio::test]
+    async fn recorded_hours_are_local_clock_hours() {
+        let f = fixture();
+        let h = NOW - 30 * HOUR;
+        f.rollup("router", h + 20 * MIN, 12, 0, 5.0);
+        f.rollup("router", h + 40 * MIN, 12, 0, 5.0);
+        let hours = |tz| {
+            let r = ReportRequest {
+                period: ReportPeriod::Days7,
+                tz_offset_min: tz,
+            };
+            f.pool.isp_report("n", r, None, NOW)
+        };
+        assert_eq!(hours(0).await.unwrap().meta.recorded_hours, 1);
+        assert_eq!(hours(30).await.unwrap().meta.recorded_hours, 2);
+    }
+
+    #[tokio::test]
+    async fn isp_report_period_30_days_reaches_older_incidents() {
+        let f = fixture();
+        f.provider_trouble(NOW - 20 * 24 * HOUR);
+        let week = f
+            .pool
+            .isp_report("n", req(ReportPeriod::Days7), None, NOW)
+            .await
+            .unwrap();
+        assert!(week.incidents.is_empty() && week.left_out.is_empty());
+        let month = f
+            .pool
+            .isp_report("n", req(ReportPeriod::Days30), None, NOW)
+            .await
+            .unwrap();
+        assert_eq!(month.incidents.len(), 1);
+        // Older than the period altogether.
+        f.provider_trouble(NOW - 35 * 24 * HOUR);
+        let again = f
+            .pool
+            .isp_report("n", req(ReportPeriod::Days30), None, NOW)
+            .await
+            .unwrap();
+        assert_eq!(again.incidents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_ongoing_incident_is_counted_as_left_out() {
+        let f = fixture();
+        f.incident(NOW - 10 * MIN, None);
+        let r = f
+            .pool
+            .isp_report("n", req(ReportPeriod::Days7), None, NOW)
+            .await
+            .unwrap();
+        assert!(r.incidents.is_empty());
+        assert_eq!(r.left_out.len(), 1);
+        assert_eq!(r.left_out[0].reason, Exclusion::Ongoing);
+    }
+
+    #[test]
+    fn figures_come_from_one_kind_and_never_from_the_isp_hop() {
+        let f = fixture();
+        let t = NOW - HOUR;
+        // Router 24 probes, 3 lost; internet 36, 9 lost. The ISP hop drops
+        // everything and is slow; DNS has only an empty minute.
+        f.rollup("router", t, 12, 1, 4.0);
+        f.rollup("router", t + MIN, 12, 2, 9.0);
+        f.rollup("internet", t, 12, 3, 50.0);
+        f.rollup("internet", t + MIN, 12, 3, 70.0);
+        f.rollup("internet", t + 2 * MIN, 12, 3, 60.0);
+        f.rollup("isp", t, 12, 12, 900.0);
+        f.rollup("dns", t, 0, 0, 0.0);
+        let id = f.incident(t, Some(t + 3 * MIN));
+        let i = incident_row_of(&f, id);
+        let e = incident_evidence(&f.conn, "n", i, NOW).unwrap();
+        assert_eq!(e.router.loss_pct, 12.5);
+        assert_eq!(e.router.peak_p95_ms, Some(9.0));
+        assert_eq!(e.router.minutes, 2);
+        assert_eq!(e.internet.loss_pct, 25.0);
+        assert_eq!(e.internet.peak_p95_ms, Some(70.0));
+        assert_eq!(e.internet.minutes, 3);
+        assert_eq!(e.internet_worst_minute_loss, Some(0.25));
+        // Nothing measured: zeros, no p95, no NaN.
+        assert_eq!(
+            e.dns,
+            LayerFigures {
+                loss_pct: 0.0,
+                peak_p95_ms: None,
+                minutes: 0
+            }
+        );
+        assert!(!e.dns.loss_pct.is_nan());
+    }
+
+    #[test]
+    fn worst_minute_loss_is_the_internet_target_alone() {
+        let f = fixture();
+        let t = NOW - HOUR;
+        f.rollup("router", t, 12, 12, 0.0);
+        f.rollup("isp", t, 12, 12, 0.0);
+        f.rollup("dns", t, 12, 12, 0.0);
+        f.rollup("internet", t, 12, 1, 20.0);
+        let id = f.incident(t, Some(t + MIN));
+        let e = incident_evidence(&f.conn, "n", incident_row_of(&f, id), NOW).unwrap();
+        assert_eq!(e.internet_worst_minute_loss, Some(1.0 / 12.0));
+        // No internet rows at all.
+        let id = f.incident(t + 10 * HOUR, Some(t + 10 * HOUR + MIN));
+        let e = incident_evidence(&f.conn, "n", incident_row_of(&f, id), NOW).unwrap();
+        assert_eq!(e.internet_worst_minute_loss, None);
+        assert_eq!(e.internet.minutes, 0);
+    }
+
+    fn incident_row_of(f: &Fixture, id: i64) -> IncidentRow {
+        f.conn
+            .query_row(
+                &format!("SELECT {INCIDENT_COLS} FROM incidents WHERE id = ?1"),
+                [id],
+                incident_row,
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn unknown_network_is_not_found() {
+        let f = fixture();
+        assert!(matches!(
+            f.pool
+                .isp_report("nope", req(ReportPeriod::Days7), None, NOW)
+                .await,
+            Err(StoreError::NotFound)
+        ));
+    }
+}

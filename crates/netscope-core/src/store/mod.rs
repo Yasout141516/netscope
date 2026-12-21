@@ -7,6 +7,7 @@ mod diag_read;
 mod history_read;
 mod migrations;
 mod read;
+mod report_read;
 mod rollup;
 mod wifi_read;
 mod wifi_write;

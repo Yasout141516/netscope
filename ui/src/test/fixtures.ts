@@ -60,7 +60,7 @@ export function overviewFixture(overrides: Partial<Overview_Serialize> = {}): Ov
 }
 
 export function settingsFixture(overrides: Partial<Settings> = {}): Settings {
-  return { theme: 'Graphite', density: 'Comfortable', ...overrides };
+  return { theme: 'Graphite', density: 'Comfortable', isp_name: '', ...overrides };
 }
 
 export function statusFixture(overrides: Partial<Status> = {}): Status {

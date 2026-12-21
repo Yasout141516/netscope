@@ -12,6 +12,9 @@ export const commands = {
 	getStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("get_status", undefined, options),
 	setTheme: (theme: ThemeChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_theme", { theme }, options),
 	setDensity: (density: Density, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_density", { density }, options),
+	setIspName: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_isp_name", { name }, options),
+	getIspReport: (req: ReportRequest, options?: InvokeOptions) => __TAURI_INVOKE<IspReport_Serialize>("get_isp_report", { req }, options),
+	getInventory: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceList_Serialize>("get_inventory", undefined, options),
 	setNetworkProfile: (networkId: string, profile: Profile, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_network_profile", { networkId, profile }, options),
 	runDiagnosis: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("run_diagnosis", undefined, options),
 	getIncidentDiagnosis: (incidentId: number, options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("get_incident_diagnosis", { incidentId }, options),
@@ -346,6 +349,17 @@ export type Diagnosis_Serialize = {
 	trace: RouteTrace_Serialize | null,
 };
 
+/**
+ *  Why an incident is left out of the ISP report. `IspReport::left_out`
+ *  lists them in this order; the rule's order is in [`exclusion`].
+ */
+export type Exclusion = "YourSide" | "DnsOnly" | "NothingMeasured" | "Ongoing" | "NoVerdict" | 
+/**
+ *  No router roll-ups in the window, so nothing shows the home side was
+ *  fine.
+ */
+"RouterUnmeasured";
+
 export type HopRole = "Router" | "Lan" | 
 /**  The discovered ISP hop. */
 "Provider" | "Transit" | 
@@ -396,6 +410,38 @@ export type IncidentRow_Serialize = {
 	confidence: Confidence | null,
 };
 
+export type IspReport = IspReport_Serialize | IspReport_Deserialize;
+
+export type IspReport_Deserialize = {
+	meta: ReportMeta_Deserialize,
+	/**  Included incidents only, like everything printed. */
+	outages: Tally,
+	slow: Tally,
+	/**  Oldest first. */
+	incidents: ReportIncident_Deserialize[],
+	/**  For the preview only; never printed. */
+	left_out: LeftOut[],
+	summary: string,
+	how_to_read: string,
+	little_data?: string | null,
+	plain_text: string,
+};
+
+export type IspReport_Serialize = {
+	meta: ReportMeta_Serialize,
+	/**  Included incidents only, like everything printed. */
+	outages: Tally,
+	slow: Tally,
+	/**  Oldest first. */
+	incidents: ReportIncident_Serialize[],
+	/**  For the preview only; never printed. */
+	left_out: LeftOut[],
+	summary: string,
+	how_to_read: string,
+	little_data: string | null,
+	plain_text: string,
+};
+
 export type Judgement = "Good" | "Slow" | "Bad" | "NoData" | "NotUsed";
 
 export type Layer = "Pc" | "Wifi" | "Router" | "Dns" | "Isp" | "Internet";
@@ -433,6 +479,11 @@ export type LayerRow_Serialize = {
 };
 
 export type LayerState = "Ok" | "Slow" | "Down" | "Asleep" | "NotUsed";
+
+export type LeftOut = {
+	reason: Exclusion,
+	count: number,
+};
 
 export type LocationState = "On" | "Off" | "Unknown";
 
@@ -588,6 +639,66 @@ export type Progress = {
 
 export type Range = "H1" | "H24" | "D7";
 
+export type ReportIncident = ReportIncident_Serialize | ReportIncident_Deserialize;
+
+export type ReportIncident_Deserialize = {
+	id: number,
+	start_ms: number,
+	end_ms: number,
+	outage: boolean,
+	measured: string,
+	cause: string,
+	/**  Why it ended early, when it was cut short. */
+	note?: string | null,
+};
+
+export type ReportIncident_Serialize = {
+	id: number,
+	start_ms: number,
+	end_ms: number,
+	outage: boolean,
+	measured: string,
+	cause: string,
+	/**  Why it ended early, when it was cut short. */
+	note: string | null,
+};
+
+export type ReportMeta = ReportMeta_Serialize | ReportMeta_Deserialize;
+
+export type ReportMeta_Deserialize = {
+	network_label: string,
+	provider?: string | null,
+	generated_ms: number,
+	from_ms: number,
+	to_ms: number,
+	period: ReportPeriod,
+	tz_offset_min: number,
+	recorded_hours: number,
+	evening_p95_ms?: number | null,
+	daytime_p95_ms?: number | null,
+};
+
+export type ReportMeta_Serialize = {
+	network_label: string,
+	provider: string | null,
+	generated_ms: number,
+	from_ms: number,
+	to_ms: number,
+	period: ReportPeriod,
+	tz_offset_min: number,
+	recorded_hours: number,
+	evening_p95_ms: number | null,
+	daytime_p95_ms: number | null,
+};
+
+export type ReportPeriod = "Days7" | "Days30";
+
+export type ReportRequest = {
+	period: ReportPeriod,
+	/**  Minutes east of UTC, as the UI sends it. */
+	tz_offset_min: number,
+};
+
 export type RouteTrace = RouteTrace_Serialize | RouteTrace_Deserialize;
 
 export type RouteTrace_Deserialize = {
@@ -668,6 +779,8 @@ export type Security = "Open" | "Owe" | "Wep" | "Wpa" | "Wpa2" | "Wpa3" | "Wpa2W
 export type Settings = {
 	theme: ThemeChoice,
 	density: Density,
+	/**  The provider's name for the ISP report; empty when unset. */
+	isp_name: string,
 };
 
 export type SignalQuality = "Excellent" | "Good" | "Fair" | "Weak";
@@ -717,6 +830,11 @@ export type StoreHealthChanged = StoreHealth;
 
 /**  How much of an oversized subnet a sweep covers. */
 export type SweepScope = "Capped" | "Full";
+
+export type Tally = {
+	count: number,
+	minutes: number,
+};
 
 export type ThemeChoice = "Graphite" | "Paper" | "Midnight" | "Forest" | "Dusk" | "Contrast" | "FollowWindows";
 

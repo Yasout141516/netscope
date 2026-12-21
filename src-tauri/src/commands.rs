@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use netscope_core::diagnose::live::Progress;
+use netscope_core::discover::clean_name;
 use netscope_core::model::{MonitorHealth, Profile, Range};
 use netscope_core::monitor::system_clock;
 use netscope_core::store::{
@@ -21,7 +22,7 @@ use crate::state::{lock, AppState, DiagnosisSlot, LiveRunner};
 /// The right-now chart shows this much of the monitor's recent history.
 const RIGHT_NOW_SPAN_MS: i64 = 24 * 60_000;
 pub(crate) const COULDNT_RUN: &str = "Couldn't run the test. Try again.";
-const COULDNT_READ: &str = "Couldn't read history.";
+pub(crate) const COULDNT_READ: &str = "Couldn't read history.";
 const INCIDENT_GONE: &str = "That incident is no longer available.";
 /// Most incidents `list_incidents` returns.
 const MAX_INCIDENTS: u32 = 50;
@@ -33,6 +34,9 @@ pub const NO_NETWORK_YET: &str = "No network yet";
 pub const HOME_NEEDS_ROUTER_ID: &str =
     "NetScope can't identify this network's router, so it can't be treated as home.";
 const KEY_DENSITY: &str = "density";
+pub(crate) const KEY_ISP_NAME: &str = "isp_name";
+/// Longest provider name kept, in characters.
+const MAX_ISP_NAME_CHARS: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum ThemeChoice {
@@ -95,10 +99,12 @@ impl Density {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Settings {
     pub theme: ThemeChoice,
     pub density: Density,
+    /// The provider's name for the ISP report; empty when unset.
+    pub isp_name: String,
 }
 
 /// Everything the UI would otherwise learn from events it may have missed
@@ -150,7 +156,7 @@ pub async fn get_overview_impl(state: &AppState, range: Range) -> Result<Overvie
 const MAX_WEEK_AGE_MS: i64 = 8 * 24 * 3_600_000;
 const WEEK_MS: i64 = 168 * 3_600_000;
 /// Largest UTC offset in use is +14:00; the lowest is -12:00.
-const MAX_TZ_OFFSET_MIN: i32 = 840;
+pub(crate) const MAX_TZ_OFFSET_MIN: i32 = 840;
 
 /// The window actually read: `from_ms` as sent when within the last 8 days,
 /// else the last 168 hours; the offset clamped to ±840.
@@ -194,6 +200,7 @@ pub async fn get_settings_impl(state: &AppState) -> Settings {
             .get(KEY_DENSITY)
             .and_then(|v| Density::parse(v))
             .unwrap_or(Density::Comfortable),
+        isp_name: map.get(KEY_ISP_NAME).cloned().unwrap_or_default(),
     }
 }
 
@@ -216,6 +223,22 @@ pub async fn set_density_impl(state: &AppState, density: Density) {
         s.writer.set_setting(KEY_DENSITY, density.as_str())
     })
     .await;
+}
+
+/// A provider name as stored: control and bidi characters removed, at most 60
+/// characters (never cut inside a character), trimmed. Empty means unset.
+fn clean_isp_name(name: &str) -> String {
+    let cleaned = clean_name(name).unwrap_or_default();
+    let capped: String = cleaned.chars().take(MAX_ISP_NAME_CHARS).collect();
+    capped.trim().to_string()
+}
+
+/// Stores the provider name and returns what was stored; an empty result
+/// clears it.
+pub async fn set_isp_name_impl(state: &AppState, name: String) -> Result<String, String> {
+    let stored = clean_isp_name(&name);
+    write_through(state, |s| s.writer.set_setting(KEY_ISP_NAME, &stored)).await;
+    Ok(stored)
 }
 
 /// Refused as `HOME_NEEDS_ROUTER_ID` for a network identified only by its
@@ -429,6 +452,11 @@ pub async fn set_density(state: State<'_, AppState>, density: Density) -> Result
 }
 
 #[tauri::command]
+pub async fn set_isp_name(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    set_isp_name_impl(&state, name).await
+}
+
+#[tauri::command]
 pub async fn set_network_profile(
     state: State<'_, AppState>,
     network_id: String,
@@ -549,6 +577,64 @@ mod tests {
         let s = get_settings_impl(&reopened).await;
         assert_eq!(s.theme, ThemeChoice::Dusk);
         assert_eq!(s.density, Density::Compact);
+    }
+
+    #[tokio::test]
+    async fn isp_name_is_trimmed_cleaned_and_capped() {
+        let fx = fixture();
+        let stored = set_isp_name_impl(&fx.state, "  Acme\u{202E} Fibre  ".into())
+            .await
+            .unwrap();
+        assert_eq!(stored, "Acme Fibre");
+        assert_eq!(get_settings_impl(&fx.state).await.isp_name, "Acme Fibre");
+        let long = set_isp_name_impl(&fx.state, "x".repeat(200)).await.unwrap();
+        assert_eq!(long.chars().count(), 60);
+        assert_eq!(get_settings_impl(&fx.state).await.isp_name, long);
+        // Counted in characters: a multi-byte name is never cut inside one.
+        let wide = set_isp_name_impl(&fx.state, "é".repeat(100)).await.unwrap();
+        assert_eq!(wide, "é".repeat(60));
+        // The cap can end on a space; it is trimmed again.
+        let name = format!("{} tail", "a".repeat(59));
+        assert_eq!(
+            set_isp_name_impl(&fx.state, name).await.unwrap(),
+            "a".repeat(59)
+        );
+    }
+
+    #[tokio::test]
+    async fn isp_name_reaches_the_report_and_empty_clears_it() {
+        let fx = fixture();
+        assert_eq!(get_settings_impl(&fx.state).await.isp_name, "");
+        seed_two_minutes(&fx.state, system_clock()());
+        fx.state.set_current_network(Some("a".into()));
+        let req = || netscope_core::report::ReportRequest {
+            period: netscope_core::report::ReportPeriod::Days7,
+            tz_offset_min: 99_999,
+        };
+        let r = crate::reports::get_isp_report_impl(&fx.state, req())
+            .await
+            .unwrap();
+        assert_eq!(r.meta.provider, None);
+        assert_eq!(r.meta.network_label, "Home Wi-Fi");
+        assert_eq!(r.meta.tz_offset_min, 840, "offset clamped");
+        set_isp_name_impl(&fx.state, " Acme Fibre ".into())
+            .await
+            .unwrap();
+        let r = crate::reports::get_isp_report_impl(&fx.state, req())
+            .await
+            .unwrap();
+        assert_eq!(r.meta.provider.as_deref(), Some("Acme Fibre"));
+        assert_eq!(
+            set_isp_name_impl(&fx.state, " \u{202E} ".into())
+                .await
+                .unwrap(),
+            ""
+        );
+        assert_eq!(get_settings_impl(&fx.state).await.isp_name, "");
+        let r = crate::reports::get_isp_report_impl(&fx.state, req())
+            .await
+            .unwrap();
+        assert_eq!(r.meta.provider, None);
     }
 
     #[tokio::test]
