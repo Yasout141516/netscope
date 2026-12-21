@@ -17,7 +17,7 @@ setup the real print window will use), waits 3 s, prints it with 16 mm margins
 to `%TEMP%\netscope-print-spike.pdf`, prints the byte count and timings, and exits.
 Console errors about unregistered app commands are expected.
 
-- [ ] PENDING - USER - Run the spike. From PowerShell in `D:\netscope`:
+- [x] DONE - USER (2026-12-21) - Ran the spike. From PowerShell in `D:\netscope`:
 
   ```powershell
   $env:CARGO_TARGET_DIR = "D:\cargo-target\netscope"
@@ -34,15 +34,15 @@ Console errors about unregistered app commands are expected.
 
   Then open `%TEMP%\netscope-print-spike.pdf` (Edge is fine) and record:
 
-  - Exit code / message:
-  - PDF exists:
-  - PDF opens:
-  - Page size is A4 (Edge: Document properties, or 210 x 297 mm):
-  - Shows the page (the app shell, not blank or an error page):
-  - Margins look about 16 mm on every side:
-  - Byte count:
-  - PrintToPdf time (ms):
-  - Total since launch (ms):
+  - Exit code / message: not captured (the owner ran it; the file below was written at 22:03:16).
+  - PDF exists: yes, `%TEMP%\netscope-print-spike.pdf`.
+  - PDF opens: yes, one page, with selectable text (not an image).
+  - Page size is A4 (Edge: Document properties, or 210 x 297 mm): yes, MediaBox 594.96 x 841.92 pt (210 x 297 mm).
+  - Shows the page (the app shell, not blank or an error page): yes, the app shell (sidebar, title bar, status bar "paused: starting"); dark theme backgrounds printed.
+  - Margins look about 16 mm on every side: yes, about 45 pt (16 mm) to the content on every side.
+  - Byte count: 49 378.
+  - PrintToPdf time (ms): not captured.
+  - Total since launch (ms): not captured.
 
-- Result:
+- Result: PASS. A hidden, unfocused window prints to an A4 PDF with the 16 mm margins from the print settings (Ruling E). Backgrounds print, so the print page (Task 9) must set its own light background and not inherit the app theme. Task 8 may start.
 - Ruling (only if it fails and can't be fixed in Task 1):
