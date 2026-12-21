@@ -76,6 +76,15 @@ pub(super) fn incident_end_ms(i: &IncidentRow, now_ms: i64) -> i64 {
     i.end_ms.unwrap_or(now_ms).max(i.start_ms)
 }
 
+/// The roll-up minutes an incident overlaps: from the start of the minute it
+/// began in (its start is a 5 s tick time, mid-minute) to its end.
+pub(super) fn incident_minute_span(i: &IncidentRow, now_ms: i64) -> (i64, i64) {
+    (
+        i.start_ms - i.start_ms.rem_euclid(60_000),
+        incident_end_ms(i, now_ms),
+    )
+}
+
 /// The highest `lost / n` over the router, internet and DNS roll-up minutes in
 /// `[start_ms, end_ms]`. The ISP hop is left out: a hop that drops probes
 /// aimed at it says nothing about the connection.
@@ -139,19 +148,25 @@ fn monitor_week_sync(
         .map(|i| incident_end_ms(i, now_ms))
         .collect();
     let mut worst: Vec<Option<f64>> = Vec::with_capacity(incidents.len());
-    for (i, &end) in incidents.iter().zip(&ends).take(MAX_EVENTS) {
-        worst.push(worst_minute_loss(&tx, network_id, i.start_ms, end)?);
+    for i in incidents.iter().take(MAX_EVENTS) {
+        let (from, to) = incident_minute_span(i, now_ms);
+        worst.push(worst_minute_loss(&tx, network_id, from, to)?);
     }
     if incidents.len() > MAX_EVENTS {
         let tail = incidents.iter().zip(&ends).skip(MAX_EVENTS);
-        let lo = tail.clone().map(|(i, _)| i.start_ms).min().unwrap_or(0);
+        let lo = tail
+            .clone()
+            .map(|(i, _)| incident_minute_span(i, now_ms).0)
+            .min()
+            .unwrap_or(0);
         let hi = tail.clone().map(|(_, &e)| e).max().unwrap_or(0);
         let minutes_loss: Vec<(i64, f64)> = tx
             .prepare_cached(MINUTE_LOSS_SQL)?
             .query_map(params![network_id, lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (i, &end) in tail {
-            let from = minutes_loss.partition_point(|&(m, _)| m < i.start_ms);
+            let from_ms = incident_minute_span(i, now_ms).0;
+            let from = minutes_loss.partition_point(|&(m, _)| m < from_ms);
             worst.push(
                 minutes_loss[from..]
                     .iter()
@@ -332,6 +347,41 @@ mod tests {
 
     fn now() -> i64 {
         FROM + 100 * HOUR_MS
+    }
+
+    #[test]
+    fn minute_span_starts_at_the_minute_the_incident_began_in() {
+        let row = |start_ms, end_ms| IncidentRow {
+            id: 1,
+            start_ms,
+            end_ms,
+            worst: crate::model::SampleKind::Router,
+            peak_loss_pct: 0.0,
+            peak_rtt_ms: 0.0,
+            notes: None,
+            culprit: None,
+            confidence: None,
+        };
+        let m = 600_000;
+        assert_eq!(
+            incident_minute_span(&row(m + 35_000, Some(m + 90_000)), 0),
+            (m, m + 90_000)
+        );
+        assert_eq!(incident_minute_span(&row(m, Some(m)), 0), (m, m));
+        // Open: ends at now. Zero-length: ends at its start.
+        assert_eq!(
+            incident_minute_span(&row(m + 5_000, None), m + 70_000),
+            (m, m + 70_000)
+        );
+        assert_eq!(
+            incident_minute_span(&row(m + 5_000, Some(m)), 0),
+            (m, m + 5_000)
+        );
+        // Before 1970, rem_euclid still rounds down.
+        assert_eq!(
+            incident_minute_span(&row(-35_000, Some(0)), 0),
+            (-60_000, 0)
+        );
     }
 
     #[tokio::test]

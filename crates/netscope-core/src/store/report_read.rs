@@ -10,7 +10,7 @@ use crate::report::{
 };
 
 use super::diag_read::incident_verdict_sync;
-use super::history_read::{incident_end_ms, INTERNET_P95_SQL};
+use super::history_read::{incident_minute_span, INTERNET_P95_SQL};
 use super::read::{incident_row, IncidentRow, ReadPool, INCIDENT_COLS};
 use super::StoreError;
 
@@ -56,7 +56,7 @@ fn incident_evidence(
     incident: IncidentRow,
     now_ms: i64,
 ) -> Result<IncidentEvidence, StoreError> {
-    let (start, end) = (incident.start_ms, incident_end_ms(&incident, now_ms));
+    let (start, end) = incident_minute_span(&incident, now_ms);
     let (mut router, mut internet, mut dns) = Default::default();
     {
         let mut st = c.prepare_cached(LAYER_FIGURES_SQL)?;
@@ -340,6 +340,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again.incidents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn router_loss_in_the_minute_the_incident_starts_in_keeps_it_out() {
+        let f = fixture();
+        let m = NOW - 2 * HOUR;
+        // Starts 35 s into the first minute, which holds the only router loss.
+        f.rollup("router", m, 12, 3, 5.0);
+        for k in 1..5 {
+            f.rollup("router", m + k * MIN, 12, 0, 5.0);
+        }
+        for k in 0..5 {
+            f.rollup("internet", m + k * MIN, 12, 6, 200.0);
+            f.rollup("dns", m + k * MIN, 12, 0, 20.0);
+        }
+        let id = f.incident(m + 35_000, Some(m + 5 * MIN));
+        // The figures see the start minute's loss.
+        let e = incident_evidence(&f.conn, "n", incident_row_of(&f, id), NOW).unwrap();
+        assert_eq!(e.router.minutes, 5);
+        assert_eq!(e.router.loss_pct, 5.0);
+        let r = f
+            .pool
+            .isp_report("n", req(ReportPeriod::Days7), None, NOW)
+            .await
+            .unwrap();
+        assert!(r.incidents.is_empty());
+        assert_eq!(r.left_out.len(), 1);
+        assert_eq!(r.left_out[0].reason, Exclusion::YourSide);
     }
 
     #[tokio::test]
