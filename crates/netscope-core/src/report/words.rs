@@ -63,9 +63,6 @@ fn latency_words(p95: Option<f64>, suffix: &str) -> String {
 
 /// `Internet: 12% loss, 142 ms peak.`
 fn far_layer(label: &str, f: &LayerFigures) -> String {
-    if f.minutes == 0 {
-        return format!("{label}: not measured.");
-    }
     format!(
         "{label}: {}, {}.",
         loss_words(f.loss_pct),
@@ -75,9 +72,6 @@ fn far_layer(label: &str, f: &LayerFigures) -> String {
 
 /// `Your router: 4 ms, no loss.`
 fn router_layer(f: &LayerFigures) -> String {
-    if f.minutes == 0 {
-        return "Your router: not measured.".to_string();
-    }
     format!(
         "Your router: {}, {}.",
         latency_words(f.peak_p95_ms, ""),
@@ -323,11 +317,6 @@ mod tests {
         // Loss rounds to a whole percent.
         e.internet = figs(12.5, Some(142.4));
         assert!(measured_line(&e, &t()).starts_with("Internet: 13% loss, 142 ms peak."));
-
-        // Router never measured in the window: said so, not "no loss".
-        e.router.minutes = 0;
-        e.router.peak_p95_ms = None;
-        assert!(measured_line(&e, &t()).ends_with(" Your router: not measured."));
     }
 
     #[test]

@@ -86,8 +86,8 @@ pub struct IncidentEvidence {
     pub worst_minute_loss: Option<f64>,
 }
 
-/// Why an incident is left out of the ISP report. Declared in the rule's
-/// order, which is also the order of `IspReport::left_out`.
+/// Why an incident is left out of the ISP report. `IspReport::left_out`
+/// lists them in this order; the rule's order is in [`exclusion`].
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Exclusion {
@@ -96,17 +96,24 @@ pub enum Exclusion {
     NothingMeasured,
     Ongoing,
     NoVerdict,
+    /// No router roll-ups in the window, so nothing shows the home side was
+    /// fine.
+    RouterUnmeasured,
 }
 
-const EXCLUSIONS: [Exclusion; 5] = [
+const EXCLUSIONS: [Exclusion; 6] = [
     Exclusion::YourSide,
     Exclusion::DnsOnly,
     Exclusion::NothingMeasured,
     Exclusion::Ongoing,
     Exclusion::NoVerdict,
+    Exclusion::RouterUnmeasured,
 ];
 
 /// The inclusion rule; first match wins. `None` means the incident goes in.
+/// Order: Ongoing, NoVerdict, RouterUnmeasured, YourSide (home layer judged
+/// slow or bad, a home culprit, or bad router roll-ups), DnsOnly,
+/// NothingMeasured.
 pub fn exclusion(e: &IncidentEvidence, t: &Thresholds) -> Option<Exclusion> {
     if e.incident.end_ms.is_none() {
         return Some(Exclusion::Ongoing);
@@ -114,11 +121,18 @@ pub fn exclusion(e: &IncidentEvidence, t: &Thresholds) -> Option<Exclusion> {
     let Some(v) = e.verdict.as_ref().filter(|v| has_record(v)) else {
         return Some(Exclusion::NoVerdict);
     };
+    // The report says the router answered normally: that needs readings.
+    if e.router.minutes == 0 {
+        return Some(Exclusion::RouterUnmeasured);
+    }
     let home_layer_bad = v.layers.iter().any(|l| {
         matches!(l.layer, Layer::Pc | Layer::Wifi | Layer::Router)
             && matches!(l.judgement, Judgement::Slow | Judgement::Bad)
     });
-    if home_layer_bad || matches!(v.culprit, Culprit::Pc | Culprit::Wifi | Culprit::Router) {
+    if home_layer_bad
+        || matches!(v.culprit, Culprit::Pc | Culprit::Wifi | Culprit::Router)
+        || e.router.bad(t.router_ms)
+    {
         return Some(Exclusion::YourSide);
     }
     let internet_bad = e.internet.bad(t.internet_ms);
@@ -416,6 +430,60 @@ mod tests {
             ),
         );
         assert_eq!(exclusion(&e, &t()), None);
+    }
+
+    #[test]
+    fn router_without_readings_is_left_out() {
+        let mut e = base();
+        e.router = LayerFigures {
+            loss_pct: 0.0,
+            peak_p95_ms: None,
+            minutes: 0,
+        };
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::RouterUnmeasured));
+        // After Ongoing and NoVerdict, before YourSide.
+        e.verdict = Some(verdict(Culprit::Wifi, Confidence::High));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::RouterUnmeasured));
+        e.verdict = None;
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::NoVerdict));
+        e.incident.end_ms = None;
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::Ongoing));
+
+        let r = build_isp_report(
+            meta(None),
+            vec![base(), {
+                let mut u = ev(2, at(12, 13, 1, 0), M);
+                u.router.minutes = 0;
+                u
+            }],
+            &t(),
+        );
+        assert_eq!(r.incidents.len(), 1);
+        assert_eq!(
+            r.left_out,
+            vec![LeftOut {
+                reason: Exclusion::RouterUnmeasured,
+                count: 1
+            }]
+        );
+    }
+
+    #[test]
+    fn router_loss_in_rollups_is_your_side() {
+        // The verdict judged the router Good, but its roll-ups show loss.
+        let mut e = base();
+        e.router = figs(5.0, Some(4.0));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::YourSide));
+        // Or a peak over the router threshold (30 ms).
+        e.router = figs(0.0, Some(31.0));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::YourSide));
+        // At the threshold and under 3% loss it is fine.
+        e.router = figs(2.9, Some(30.0));
+        assert_eq!(exclusion(&e, &t()), None);
+        // Bad router figures win over DNS-only.
+        let mut e = with_verdict(base(), verdict(Culprit::Dns, Confidence::High));
+        e.router = figs(5.0, Some(4.0));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::YourSide));
     }
 
     #[test]
