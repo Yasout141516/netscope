@@ -65,14 +65,15 @@ pub fn grid_states(
             if start > now_ms {
                 return CellState::Future;
             }
-            let mut hits = spans
-                .iter()
-                .filter(|s| s.start_ms < end && s.end_ms > start)
-                .peekable();
-            let any = hits.peek().is_some();
-            if hits.any(|s| s.outage) {
+            let hits = || {
+                spans
+                    .iter()
+                    .filter(|s| s.start_ms < end && s.end_ms > start)
+            };
+            if hits().any(|s| s.outage) {
                 return CellState::Outage;
             }
+            let any = hits().next().is_some();
             if any {
                 CellState::Slow
             } else if minutes.get(i).copied().unwrap_or(0) > 0 {
@@ -153,7 +154,7 @@ mod tests {
 
     #[test]
     fn incident_across_midnight_marks_every_hour_it_touches() {
-        let from = 23 * H - 23 * H; // cell 0 = 00:00 of day 0
+        let from = 0; // cell 0 = 00:00 of day 0
         let s = [span(23 * H + 30 * M, 25 * H + 10 * M, false)];
         let g = grid_states(from, 27, 100 * H, &s, &[1; 27]);
         assert_eq!(g[22], CellState::Normal);
@@ -214,12 +215,42 @@ mod tests {
     #[test]
     fn band_p95_uses_start_inclusive_end_exclusive_hours() {
         let v = [
-            (19 * H, 5.0),
+            (19 * H, 50.0),
             (22 * H, 7.0),
             (23 * H, 900.0),
             (18 * H, 800.0),
         ];
-        assert_eq!(band_p95(&v, 0, EVENING), Some(7.0));
+        assert_eq!(band_p95(&v, 0, EVENING), Some(50.0));
         assert_eq!(band_p95(&v, 0, DAYTIME), None);
+    }
+
+    #[test]
+    fn grid_span_and_now_boundaries_are_exclusive() {
+        // Cell 1 is [H, 2H). A span ending at H or starting at 2H misses it.
+        let s = [span(0, H, false), span(2 * H, 3 * H, true)];
+        let g = grid_states(0, 3, 10 * H, &s, &[1, 1, 1]);
+        assert_eq!(g[0], CellState::Slow);
+        assert_eq!(g[1], CellState::Normal);
+        assert_eq!(g[2], CellState::Outage);
+        // A cell starting exactly at now is not Future.
+        let g = grid_states(0, 3, H, &[], &[1, 1, 1]);
+        assert_eq!(g[1], CellState::Normal);
+        assert_eq!(g[2], CellState::Future);
+    }
+
+    #[test]
+    fn profile_and_band_bucket_by_local_hour_with_offsets() {
+        let t = 13 * H + 40 * M; // 13:40 UTC
+        let p = hour_profile(&[(t, 42.0)], 330);
+        assert_eq!(p[19].p95_ms, Some(42.0));
+        assert_eq!(p[13].p95_ms, None);
+        assert_eq!(band_p95(&[(t, 42.0)], 330, EVENING), Some(42.0));
+        assert_eq!(band_p95(&[(t, 42.0)], 0, EVENING), None);
+        // At -300, 13:40 UTC is 08:40 local.
+        let p = hour_profile(&[(t, 42.0)], -300);
+        assert_eq!(p[8].p95_ms, Some(42.0));
+        assert_eq!(band_p95(&[(t, 42.0)], -300, EVENING), None);
+        // 00:10 UTC at -300 is 19:10 local the previous day.
+        assert_eq!(band_p95(&[(10 * M, 9.0)], -300, EVENING), Some(9.0));
     }
 }

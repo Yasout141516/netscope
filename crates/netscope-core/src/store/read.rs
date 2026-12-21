@@ -9,12 +9,12 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::diagnose::{Confidence, Culprit};
+use crate::history::{nearest_rank, sorted};
 use crate::model::{Layer, LayerState, Profile, Range, Sample, SampleKind};
 use crate::net::isp::RouteTrace;
 
 use super::diag_read::{self, Diagnosis};
 use super::{parse_profile, StoreError};
-use crate::history::{nearest_rank, sorted};
 
 /// Buckets in an Overview sparkline and in a diagnosis chart.
 pub(super) const BUCKETS: usize = 24;
