@@ -43,6 +43,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
     #[cfg(debug_assertions)]
     let builder = builder.commands(collect_commands![
         commands::get_overview,
+        commands::get_monitor_week,
         commands::get_settings,
         commands::get_status,
         commands::set_theme,
@@ -65,6 +66,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
     #[cfg(not(debug_assertions))]
     let builder = builder.commands(collect_commands![
         commands::get_overview,
+        commands::get_monitor_week,
         commands::get_settings,
         commands::get_status,
         commands::set_theme,

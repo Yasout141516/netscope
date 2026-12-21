@@ -1,0 +1,226 @@
+.content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+.h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.sub {
+  color: var(--muted);
+  font-weight: 400;
+}
+.on {
+  background: var(--pri);
+  color: var(--onpri);
+  border-color: var(--pri);
+}
+.on:hover {
+  background: var(--pri);
+  opacity: 0.9;
+}
+.status {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--text2);
+}
+.dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.ok {
+  background: var(--ok);
+}
+.warn {
+  background: var(--warn);
+}
+.bad {
+  background: var(--bad);
+}
+.badText {
+  color: var(--bad);
+}
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sectionHead {
+  margin-bottom: 10px;
+}
+.note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--bad);
+}
+.detail {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text2);
+}
+.tableWrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.table th,
+.table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+.table tbody tr:last-child th,
+.table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.table thead th {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.table th:nth-child(1) {
+  width: 22%;
+}
+.table th:nth-child(2) {
+  width: 11%;
+}
+.table th:nth-child(3) {
+  width: 12%;
+}
+.table th:nth-child(4) {
+  width: 13%;
+}
+.table th:nth-child(5) {
+  width: 42%;
+}
+.table tbody th {
+  font-weight: 500;
+}
+.table tbody tr:hover td,
+.table tbody tr:hover th {
+  background: var(--hover);
+}
+.table tbody tr.row td,
+.table tbody tr.row th {
+  background: var(--sel);
+}
+.what {
+  color: var(--text2);
+}
+.pick {
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.pick:hover {
+  color: var(--link);
+}
+.log {
+  background: var(--log);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 12px;
+  line-height: 22px;
+  color: var(--text2);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.logTime {
+  display: inline-block;
+  width: 92px;
+  color: var(--dim);
+}
+.inspector {
+  flex: 0 0 300px;
+  position: sticky;
+  top: 0;
+}
+.inspector > aside {
+  width: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  font-size: 12px;
+}
+.facts dt {
+  color: var(--dim);
+}
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.openLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--pri);
+  background: var(--pri);
+  color: var(--onpri);
+  font-size: 13px;
+  text-decoration: none;
+}
+.openLink:hover {
+  opacity: 0.9;
+}

@@ -7,8 +7,8 @@ use netscope_core::diagnose::live::Progress;
 use netscope_core::model::{MonitorHealth, Profile, Range};
 use netscope_core::monitor::system_clock;
 use netscope_core::store::{
-    chart_from_samples, Diagnosis, IncidentRow, Overview, ReadPool, StoreError, StoreHealth,
-    StoreWriter,
+    chart_from_samples, Diagnosis, IncidentRow, MonitorWeek, Overview, ReadPool, StoreError,
+    StoreHealth, StoreWriter,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -141,6 +141,34 @@ pub async fn get_overview_impl(state: &AppState, range: Range) -> Result<Overvie
     match state.reads.overview(&id, range, now_ms).await {
         Ok(o) => Ok(o),
         // A new network is announced before its first batch is written.
+        Err(StoreError::NotFound) => Err(NO_NETWORK_YET.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// How far back the Monitor week may start before the window is reset.
+const MAX_WEEK_AGE_MS: i64 = 8 * 24 * 3_600_000;
+const WEEK_MS: i64 = 168 * 3_600_000;
+/// Largest UTC offset in use is +14:00; the lowest is -12:00.
+const MAX_TZ_OFFSET_MIN: i32 = 840;
+
+/// The Monitor week. `tz_offset_min` is clamped to ±840; a `from_ms` outside the
+/// last 8 days becomes the last 168 hours.
+pub async fn get_monitor_week_impl(
+    state: &AppState,
+    from_ms: i64,
+    tz_offset_min: i32,
+) -> Result<MonitorWeek, String> {
+    let id = require_network(state)?;
+    let now_ms = system_clock()();
+    let from_ms = if (now_ms - MAX_WEEK_AGE_MS..=now_ms).contains(&from_ms) {
+        from_ms
+    } else {
+        now_ms - WEEK_MS
+    };
+    let tz = tz_offset_min.clamp(-MAX_TZ_OFFSET_MIN, MAX_TZ_OFFSET_MIN);
+    match state.reads.monitor_week(&id, from_ms, tz, now_ms).await {
+        Ok(w) => Ok(w),
         Err(StoreError::NotFound) => Err(NO_NETWORK_YET.to_string()),
         Err(e) => Err(e.to_string()),
     }
@@ -358,6 +386,15 @@ pub async fn list_incidents(
 #[tauri::command]
 pub async fn get_overview(state: State<'_, AppState>, range: Range) -> Result<Overview, String> {
     get_overview_impl(&state, range).await
+}
+
+#[tauri::command]
+pub async fn get_monitor_week(
+    state: State<'_, AppState>,
+    from_ms: i64,
+    tz_offset_min: i32,
+) -> Result<MonitorWeek, String> {
+    get_monitor_week_impl(&state, from_ms, tz_offset_min).await
 }
 
 #[tauri::command]
@@ -1018,6 +1055,45 @@ mod tests {
         fx.state.set_current_network(Some("a".into()));
         assert_eq!(require_network(&fx.state).unwrap(), "a");
         assert_eq!(couldnt_run("os error 10013", "probe failed"), COULDNT_RUN);
+    }
+
+    #[tokio::test]
+    async fn monitor_week_without_a_network_says_no_network_yet() {
+        let fx = fixture();
+        assert_eq!(
+            get_monitor_week_impl(&fx.state, system_clock()(), 0)
+                .await
+                .unwrap_err(),
+            NO_NETWORK_YET
+        );
+        // A network announced before its first batch is written is the same wait.
+        fx.state.set_current_network(Some("unwritten".into()));
+        assert_eq!(
+            get_monitor_week_impl(&fx.state, system_clock()(), 0)
+                .await
+                .unwrap_err(),
+            NO_NETWORK_YET
+        );
+    }
+
+    #[tokio::test]
+    async fn monitor_week_clamps_a_stale_window_to_the_last_168_hours() {
+        let fx = fixture();
+        let now_ms = system_clock()();
+        seed_two_minutes(&fx.state, now_ms);
+        fx.state.set_current_network(Some("a".into()));
+        let day = 24 * 3_600_000;
+        // Within 8 days: used as sent.
+        let from = now_ms - 6 * day;
+        let ok = get_monitor_week_impl(&fx.state, from, 60).await.unwrap();
+        assert_eq!(ok.from_ms, from);
+        assert_eq!(ok.cells.len(), 168);
+        // Older than 8 days, or in the future: the last 168 hours.
+        for bad in [now_ms - 30 * day, now_ms + day] {
+            let w = get_monitor_week_impl(&fx.state, bad, 99_999).await.unwrap();
+            assert!((now_ms - 168 * 3_600_000 - w.from_ms).abs() < 60_000);
+            assert_eq!(w.cells.len(), 168);
+        }
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-import type { Band, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, Overview_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
+import type { Band, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, MonitorWeek_Serialize, Overview_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
 import type { Status } from '../ipc/client';
 
 /** Fixed clock for fixtures: 2026-12-14 15:00:00 UTC. */
@@ -330,6 +330,53 @@ export function wifiFixture(overrides: Partial<WifiView_Serialize> = {}): WifiVi
       { kind: 'ScanComplete', ts_ms: WIFI_SCAN_MS, networks: 18, duration_ms: 2100 },
       { kind: 'WeakSignal', start_ms: new Date(2026, 11, 14, 8, 10, 44).getTime(), minutes: 15, worst_dbm: -79 },
     ],
+    ...overrides,
+  };
+}
+
+/**
+ * A calm week ending at the fixture clock: recording began on the second day, one
+ * outage (incident 7, a provider fault) and one older slow period (incident 5),
+ * and evenings that run slower than daytime.
+ */
+export function monitorWeekFixture(overrides: Partial<MonitorWeek_Serialize> = {}): MonitorWeek_Serialize {
+  const HOUR = 3_600_000;
+  const day = new Date(FIXTURE_NOW_MS);
+  day.setHours(0, 0, 0, 0);
+  day.setDate(day.getDate() - 6);
+  const from_ms = day.getTime();
+  const index = (ms: number) => Math.floor((ms - from_ms) / HOUR);
+  const nowIndex = index(FIXTURE_NOW_MS);
+  const [outage, slow] = incidentsFixture();
+  const cells: MonitorWeek_Serialize['cells'] = Array.from({ length: 168 }, (_, i) => ({
+    state: i < 24 ? 'NotRecorded' : i > nowIndex ? 'Future' : 'Normal',
+    minutes: i < 24 ? 0 : i > nowIndex ? 0 : 60,
+    incident_id: null,
+  }));
+  cells[index(outage.start_ms)] = { state: 'Outage', minutes: 58, incident_id: outage.id };
+  cells[index(slow.start_ms)] = { state: 'Slow', minutes: 60, incident_id: slow.id };
+  return {
+    network_id: 'a1b2',
+    from_ms,
+    recording_since_ms: from_ms + 24 * HOUR,
+    cells,
+    events: [
+      {
+        incident: outage,
+        outage: true,
+        culprit: 'Provider',
+        confidence: 'High',
+        headline: 'It was your provider. Your Wi-Fi and router were fine.',
+      },
+      { incident: slow, outage: false, culprit: null, confidence: null, headline: null },
+    ],
+    hours: Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      p95_ms: hour >= 19 && hour <= 22 ? 66 : 22,
+      minutes: 420,
+    })),
+    evening_p95_ms: 66,
+    daytime_p95_ms: 22,
     ...overrides,
   };
 }

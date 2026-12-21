@@ -34,6 +34,9 @@ for (const theme of themes) {
         await page.getByRole('button', { name: 'Flat-3B', exact: true }).waitFor();
         await page.getByRole('heading', { name: /^Networks per channel/ }).waitFor();
         await page.getByRole('heading', { name: 'Channel advisor', exact: true }).waitFor();
+      } else if (route === '/monitor') {
+        await page.getByRole('heading', { name: 'Monitor', exact: true }).waitFor();
+        await page.getByRole('button', { name: /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w* \d\d:00, / }).first().waitFor();
       } else if (route === '/diagnose') {
         await page.getByText('It was your provider. Your Wi-Fi and router were fine.').waitFor();
       } else {

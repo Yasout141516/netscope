@@ -1,6 +1,7 @@
 import { Route, Routes } from 'react-router-dom';
 import { Devices } from './screens/Devices';
 import { Diagnose } from './screens/Diagnose';
+import { Monitor } from './screens/Monitor';
 import { Overview } from './screens/Overview';
 import { Placeholder } from './screens/Placeholder';
 import { Wifi } from './screens/Wifi';
@@ -26,7 +27,8 @@ export function AppRoutes() {
       <Route path="/devices" element={<Devices />} />
       <Route path="/diagnose" element={<Diagnose />} />
       <Route path="/wifi" element={<Wifi />} />
-      {NAV.filter((n) => n.milestone !== null && n.path !== '/diagnose' && n.path !== '/devices' && n.path !== '/wifi').map((n) => (
+      <Route path="/monitor" element={<Monitor />} />
+      {NAV.filter((n) => n.milestone !== null && n.path !== '/diagnose' && n.path !== '/devices' && n.path !== '/wifi' && n.path !== '/monitor').map((n) => (
         <Route key={n.path} path={n.path} element={<Placeholder item={n} />} />
       ))}
     </Routes>

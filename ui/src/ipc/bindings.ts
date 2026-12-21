@@ -7,6 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	getOverview: (range: Range, options?: InvokeOptions) => __TAURI_INVOKE<Overview_Serialize>("get_overview", { range }, options),
+	getMonitorWeek: (fromMs: number, tzOffsetMin: number, options?: InvokeOptions) => __TAURI_INVOKE<MonitorWeek_Serialize>("get_monitor_week", { fromMs, tzOffsetMin }, options),
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("get_settings", undefined, options),
 	getStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("get_status", undefined, options),
 	setTheme: (theme: ThemeChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_theme", { theme }, options),
@@ -151,6 +152,8 @@ export type Bss_Serialize = {
 	security: Security,
 	wps: boolean,
 };
+
+export type CellState = "Outage" | "Slow" | "Normal" | "NotRecorded" | "Future";
 
 export type ChannelBar = {
 	channel: number,
@@ -349,6 +352,20 @@ export type HopRole = "Router" | "Lan" |
 /**  The anchor's own reply. */
 "Internet";
 
+export type HourPoint = HourPoint_Serialize | HourPoint_Deserialize;
+
+export type HourPoint_Deserialize = {
+	hour: number,
+	p95_ms?: number | null,
+	minutes: number,
+};
+
+export type HourPoint_Serialize = {
+	hour: number,
+	p95_ms: number | null,
+	minutes: number,
+};
+
 export type Incident = DetectorEvent;
 
 export type IncidentRow = IncidentRow_Serialize | IncidentRow_Deserialize;
@@ -426,6 +443,36 @@ export type MonitorHealth = "Running" | { Paused: {
 export type MonitorHealthChanged = MonitorHealth;
 
 export type MonitorTick = TickSummary;
+
+export type MonitorWeek = MonitorWeek_Serialize | MonitorWeek_Deserialize;
+
+export type MonitorWeek_Deserialize = {
+	network_id: string,
+	from_ms: number,
+	recording_since_ms?: number | null,
+	/**  168 hour cells from `from_ms`. */
+	cells: WeekCell_Deserialize[],
+	/**  Newest first, at most 100. */
+	events: WeekEvent_Deserialize[],
+	/**  24 local hours. */
+	hours: HourPoint_Deserialize[],
+	evening_p95_ms?: number | null,
+	daytime_p95_ms?: number | null,
+};
+
+export type MonitorWeek_Serialize = {
+	network_id: string,
+	from_ms: number,
+	recording_since_ms: number | null,
+	/**  168 hour cells from `from_ms`. */
+	cells: WeekCell_Serialize[],
+	/**  Newest first, at most 100. */
+	events: WeekEvent_Serialize[],
+	/**  24 local hours. */
+	hours: HourPoint_Serialize[],
+	evening_p95_ms: number | null,
+	daytime_p95_ms: number | null,
+};
 
 /**  Where a device's hostname came from. */
 export type NameOrigin = "Mdns" | "Netbios" | "ReverseDns";
@@ -710,6 +757,44 @@ export type Verdict = {
 	detail: string,
 	/**  Always 6 entries, in `LAYER_ORDER`. */
 	layers: LayerResult[],
+};
+
+export type WeekCell = WeekCell_Serialize | WeekCell_Deserialize;
+
+export type WeekCell_Deserialize = {
+	state: CellState,
+	/**  Distinct recorded minutes in this hour. */
+	minutes: number,
+	/**  The newest overlapping outage, else the newest overlapping incident. */
+	incident_id?: number | null,
+};
+
+export type WeekCell_Serialize = {
+	state: CellState,
+	/**  Distinct recorded minutes in this hour. */
+	minutes: number,
+	/**  The newest overlapping outage, else the newest overlapping incident. */
+	incident_id: number | null,
+};
+
+export type WeekEvent = WeekEvent_Serialize | WeekEvent_Deserialize;
+
+export type WeekEvent_Deserialize = {
+	incident: IncidentRow_Deserialize,
+	outage: boolean,
+	/**  From the verdict of record; `None` when it cannot be read. */
+	culprit?: Culprit | null,
+	confidence?: Confidence | null,
+	headline?: string | null,
+};
+
+export type WeekEvent_Serialize = {
+	incident: IncidentRow_Serialize,
+	outage: boolean,
+	/**  From the verdict of record; `None` when it cannot be read. */
+	culprit: Culprit | null,
+	confidence: Confidence | null,
+	headline: string | null,
 };
 
 export type WifiEvent = 
