@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 
 use super::{layer_index, Judgement, LayerEvidence, LayerFacts, LAYER_ORDER};
+use crate::history::{nearest_rank, sorted};
 use crate::model::{Layer, Sample, SampleKind};
 use crate::monitor::detector::{p95_sorted, RING};
 use crate::monitor::{Thresholds, TICK_MS};
-use crate::store::{nearest_rank, sorted};
 
 const MIN_SAMPLES: u32 = 6;
 const WIFI_SLOW_BELOW: f64 = crate::wifi::WEAK_BELOW_DBM as f64;

@@ -1,6 +1,7 @@
 //! Minute rollups and retention pruning. Both run on the writer thread's
 //! connection.
 
+use crate::history::{nearest_rank, sorted};
 use rusqlite::{params, Connection};
 
 pub(crate) const DAY_MS: i64 = 86_400_000;
@@ -12,21 +13,6 @@ pub(crate) const PRUNE_BATCH: usize = 10_000;
 /// The start of the minute holding `ts_ms`.
 pub(crate) fn floor_minute(ts_ms: i64) -> i64 {
     ts_ms - ts_ms.rem_euclid(MINUTE_MS)
-}
-
-/// `v` in ascending order (total order, so NaN sorts last).
-pub(crate) fn sorted(mut v: Vec<f64>) -> Vec<f64> {
-    v.sort_by(|a, b| a.total_cmp(b));
-    v
-}
-
-/// Nearest-rank percentile over an ascending slice; `pct` is 1..=100.
-pub(crate) fn nearest_rank(sorted: &[f64], pct: usize) -> Option<f64> {
-    if sorted.is_empty() {
-        return None;
-    }
-    let rank = (pct * sorted.len()).div_ceil(100).max(1);
-    Some(sorted[rank - 1])
 }
 
 struct Group {

@@ -1,5 +1,6 @@
 pub mod diagnose;
 pub mod discover;
+pub mod history;
 pub mod model;
 pub mod monitor;
 pub mod net;

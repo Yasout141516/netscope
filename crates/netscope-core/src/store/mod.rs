@@ -25,7 +25,6 @@ pub use device_read::{DeviceEventRow, DeviceList, DeviceRow, KnownDevice, PortIn
 pub use device_write::{DeviceEvent, DeviceJob, DeviceUpsert, Rotation, ScanRecord, SweepPlan};
 pub use diag_read::{chart_from_samples, Chart, Diagnosis};
 pub use read::{IncidentRow, LayerRow, Overview, ReadPool, Unit};
-pub(crate) use rollup::{nearest_rank, sorted};
 pub use rollup::{prune, rollup_minute};
 pub use wifi_read::{StoredScan, WifiEvent};
 pub use wifi_write::{ScanRun, WifiJob};
