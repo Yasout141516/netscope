@@ -152,6 +152,20 @@ const WEEK_MS: i64 = 168 * 3_600_000;
 /// Largest UTC offset in use is +14:00; the lowest is -12:00.
 const MAX_TZ_OFFSET_MIN: i32 = 840;
 
+/// The window actually read: `from_ms` as sent when within the last 8 days,
+/// else the last 168 hours; the offset clamped to ±840.
+fn monitor_window(from_ms: i64, tz_offset_min: i32, now_ms: i64) -> (i64, i32) {
+    let from = if (now_ms - MAX_WEEK_AGE_MS..=now_ms).contains(&from_ms) {
+        from_ms
+    } else {
+        now_ms - WEEK_MS
+    };
+    (
+        from,
+        tz_offset_min.clamp(-MAX_TZ_OFFSET_MIN, MAX_TZ_OFFSET_MIN),
+    )
+}
+
 /// The Monitor week. `tz_offset_min` is clamped to ±840; a `from_ms` outside the
 /// last 8 days becomes the last 168 hours.
 pub async fn get_monitor_week_impl(
@@ -161,12 +175,7 @@ pub async fn get_monitor_week_impl(
 ) -> Result<MonitorWeek, String> {
     let id = require_network(state)?;
     let now_ms = system_clock()();
-    let from_ms = if (now_ms - MAX_WEEK_AGE_MS..=now_ms).contains(&from_ms) {
-        from_ms
-    } else {
-        now_ms - WEEK_MS
-    };
-    let tz = tz_offset_min.clamp(-MAX_TZ_OFFSET_MIN, MAX_TZ_OFFSET_MIN);
+    let (from_ms, tz) = monitor_window(from_ms, tz_offset_min, now_ms);
     match state.reads.monitor_week(&id, from_ms, tz, now_ms).await {
         Ok(w) => Ok(w),
         Err(StoreError::NotFound) => Err(NO_NETWORK_YET.to_string()),
@@ -1055,6 +1064,26 @@ mod tests {
         fx.state.set_current_network(Some("a".into()));
         assert_eq!(require_network(&fx.state).unwrap(), "a");
         assert_eq!(couldnt_run("os error 10013", "probe failed"), COULDNT_RUN);
+    }
+
+    #[test]
+    fn monitor_window_clamps_the_offset_and_bounds_the_start() {
+        let now = 10_000_000_000_000;
+        let day = 24 * 3_600_000;
+        assert_eq!(
+            monitor_window(now - 6 * day, 99_999, now),
+            (now - 6 * day, 840)
+        );
+        assert_eq!(monitor_window(now - 6 * day, -99_999, now).1, -840);
+        assert_eq!(monitor_window(now - 6 * day, 330, now).1, 330);
+        // The 8-day edge is kept; one millisecond older is reset.
+        assert_eq!(monitor_window(now - 8 * day, 0, now).0, now - 8 * day);
+        assert_eq!(
+            monitor_window(now - 8 * day - 1, 0, now).0,
+            now - 168 * 3_600_000
+        );
+        assert_eq!(monitor_window(now + 1, 0, now).0, now - 168 * 3_600_000);
+        assert_eq!(monitor_window(now, 0, now).0, now);
     }
 
     #[tokio::test]

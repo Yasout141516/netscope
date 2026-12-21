@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { commands } from './bindings';
 import type { MonitorWeek_Serialize } from './bindings';
-import { noNetworkAs } from './client';
+import { noNetworkAs, useNetwork } from './client';
 
 export type MonitorWeek = MonitorWeek_Serialize;
 
@@ -17,8 +17,9 @@ export function weekStart(now = new Date()): number {
 
 /** The week behind the Monitor screen; `null` while the monitor has not reported a network. Refetched every minute while visible. */
 export function useMonitorWeek() {
+  const networkId = useNetwork()?.network_id ?? null;
   return useQuery({
-    queryKey: HISTORY_KEYS.week,
+    queryKey: [...HISTORY_KEYS.week, networkId],
     queryFn: () =>
       noNetworkAs<MonitorWeek | null>(null, () => commands.getMonitorWeek(weekStart(), -new Date().getTimezoneOffset())),
     refetchInterval: () => (document.visibilityState === 'hidden' ? false : 60_000),

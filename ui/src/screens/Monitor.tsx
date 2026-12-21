@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/Button';
 import { HourChart } from '../components/HourChart';
@@ -8,21 +8,30 @@ import { StatusLabel } from '../components/StatusLabel';
 import type { Tone } from '../components/StatusLabel';
 import { WeekGrid } from '../components/WeekGrid';
 import { useHotkeys } from '../components/useHotkeys';
-import { errorText, NO_NETWORK_TEXT } from '../ipc/client';
+import { errorText, NO_NETWORK_TEXT, useNetwork } from '../ipc/client';
 import { useMonitorWeek } from '../ipc/history';
 import type { MonitorWeek } from '../ipc/history';
+import { CULPRIT_TEXT } from './diagnoseFormat';
 import { cellWord, cutShortText, eveningTakeaway, eventStatus, statusLine } from './monitorFormat';
-import { duration, formatLoss, formatValue, kindName, when } from './overviewFormat';
+import { duration, when } from './overviewFormat';
 import styles from './Monitor.module.css';
 
 /** Where the internet is called slow, drawn as the chart's reference line. */
 const SLOW_INTERNET_MS = 150;
+/** Shown when an incident has no stored verdict. */
+export const NO_VERDICT = 'No verdict is available for this incident.';
 const HINT = 'Click an hour in the grid or a row in the table to inspect it.';
 
 type Event = MonitorWeek['events'][number];
 type Selection = { kind: 'hour'; index: number } | { kind: 'event'; id: number } | null;
 
 const eventTone = (e: Event): Tone => (e.outage ? 'bad' : 'warn');
+const weekTone = (events: Event[]): Tone => (events.some((e) => e.outage) ? 'bad' : events.length ? 'warn' : 'ok');
+/** The layer the verdict of record names; never the incident's `worst` kind, which can be the ISP hop alone. */
+function layerText(e: Event): string {
+  if (!e.culprit || e.culprit === 'None') return '\u2014';
+  return e.confidence === 'High' ? CULPRIT_TEXT[e.culprit] : 'Not sure';
+}
 const WEEKDAY = (ms: number) => new Date(ms).toLocaleString('en-GB', { weekday: 'long' });
 const hourStart = (week: MonitorWeek, index: number) => {
   const t = new Date(week.from_ms);
@@ -37,15 +46,9 @@ type LogLine = { ts: number; text: string; bad: boolean };
 function logLines(events: Event[], now: number): { ts: number; when: string; text: string; bad: boolean }[] {
   const lines: LogLine[] = events.flatMap((e) => {
     const { incident: i } = e;
-    const kind = e.outage ? 'Outage' : 'Slow period';
-    const out: LogLine[] = [{ ts: i.start_ms, text: `${kind} started on ${kindName(i.worst)}`, bad: e.outage }];
+    const out: LogLine[] = [{ ts: i.start_ms, text: e.outage ? 'Outage started' : 'Slow period started', bad: e.outage }];
     if (i.end_ms != null) {
-      const cut = cutShortText(i.notes);
-      out.push({
-        ts: i.end_ms,
-        text: cut ?? `${kindName(i.worst)} recovered after ${duration(i.start_ms, i.end_ms)}`,
-        bad: false,
-      });
+      out.push({ ts: i.end_ms, text: cutShortText(i.notes) ?? `Ended after ${duration(i.start_ms, i.end_ms)}`, bad: false });
     }
     return out;
   });
@@ -55,8 +58,11 @@ function logLines(events: Event[], now: number): { ts: number; when: string; tex
 export function Monitor() {
   const query = useMonitorWeek();
   const week = query.data;
+  const networkId = useNetwork()?.network_id ?? null;
   const [outagesOnly, setOutagesOnly] = useState(false);
   const [selection, setSelection] = useState<Selection>(null);
+  // A selection belongs to the network it was made on.
+  useEffect(() => setSelection(null), [networkId]);
   const toggle = () => setOutagesOnly((v) => !v);
   useHotkeys({ o: toggle });
 
@@ -82,7 +88,6 @@ export function Monitor() {
   const log = logLines(week.events, now);
   const selectedHour = selection?.kind === 'hour' ? selection.index : null;
   const selectedEvent = selection?.kind === 'event' ? week.events.find((e) => e.incident.id === selection.id) : undefined;
-  const slowCount = week.events.filter((e) => !e.outage).length;
 
   return (
     <div className={styles.layout}>
@@ -96,7 +101,7 @@ export function Monitor() {
         {query.isError && <p role="alert" className={styles.error}>{errorText(query.error)}</p>}
 
         <p className={styles.status}>
-          <span className={`${styles.dot} ${week.events.some((e) => e.outage) ? styles.bad : slowCount ? styles.warn : styles.ok}`} aria-hidden="true" />
+          <span className={`${styles.dot} ${styles[weekTone(week.events)]}`} aria-hidden="true" />
           {statusLine(week)}
         </p>
 
@@ -143,11 +148,11 @@ export function Monitor() {
                           </button>
                         </th>
                         <td className="mono">{duration(i.start_ms, i.end_ms)}</td>
-                        <td>{kindName(i.worst)}</td>
+                        <td>{layerText(e)}</td>
                         <td>
                           <StatusLabel tone={eventTone(e)} text={status} tinted />
                         </td>
-                        <td className={styles.what}>{e.headline ?? 'Trouble was recorded.'}</td>
+                        <td className={styles.what}>{e.headline ?? NO_VERDICT}</td>
                       </tr>
                     );
                   })}
@@ -223,15 +228,11 @@ function EventDetails({ event: e }: { event: Event }) {
   const cut = cutShortText(i.notes);
   return (
     <Inspector title="Inspector">
-      <h3 className={styles.name}>{e.headline ?? 'Trouble was recorded.'}</h3>
+      <h3 className={styles.name}>{e.headline ?? NO_VERDICT}</h3>
       <StatusLabel tone={eventTone(e)} text={status} tinted />
       <dl className={`${styles.facts} mono`}>
         <dt>layer</dt>
-        <dd>{kindName(i.worst)}</dd>
-        <dt>peak loss</dt>
-        <dd>{formatLoss(i.peak_loss_pct)}</dd>
-        <dt>peak RTT</dt>
-        <dd>{formatValue(i.peak_rtt_ms, 'Ms')}</dd>
+        <dd>{layerText(e)}</dd>
         {cut && (
           <>
             <dt>cut short</dt>
