@@ -140,6 +140,10 @@ pub fn exclusion(e: &IncidentEvidence, t: &Thresholds) -> Option<Exclusion> {
     {
         return Some(Exclusion::YourSide);
     }
+    // Diagnose said every layer looked fine: the report never contradicts it.
+    if v.culprit == Culprit::None && v.confidence == Confidence::High {
+        return Some(Exclusion::NothingMeasured);
+    }
     let internet_bad = e.internet.bad(t.internet_ms);
     if v.culprit == Culprit::Dns || (!internet_bad && e.dns.bad(t.dns_ms)) {
         return Some(Exclusion::DnsOnly);
@@ -567,10 +571,19 @@ mod tests {
         // At the edges: loss under 3% and p95 at the threshold are not bad.
         e.internet = figs(2.9, Some(150.0));
         assert_eq!(exclusion(&e, &t()), Some(Exclusion::NothingMeasured));
+        // Below the High "every layer passed" verdict, bad figures do count.
+        let mut e = with_verdict(base(), verdict(Culprit::None, Confidence::Low));
         e.internet = figs(3.0, Some(40.0));
         assert_eq!(exclusion(&e, &t()), None);
         e.internet = figs(0.0, Some(150.5));
         assert_eq!(exclusion(&e, &t()), None);
+    }
+
+    #[test]
+    fn a_high_confidence_all_clear_verdict_never_enters_the_report() {
+        let mut e = with_verdict(base(), verdict(Culprit::None, Confidence::High));
+        e.internet = figs(0.0, Some(160.0));
+        assert_eq!(exclusion(&e, &t()), Some(Exclusion::NothingMeasured));
     }
 
     #[test]
@@ -809,15 +822,15 @@ mod tests {
         let r = build_isp_report(m, evidence, &t());
         assert_eq!(r.left_out.len(), 2);
         let expected = "\
-Internet service complaint: 6 Dec 01:00 to 13 Dec 01:00
+Internet service complaint for Acme: 6 Dec 01:00 to 13 Dec 01:00
 Provider: Acme
 Customer: [YOUR NAME]
 Account: [ACCOUNT NO.]
 
 Between 6 Dec 01:00 and 13 Dec 01:00, the connection had 1 outage (12 minutes) and 1 slow period (9 minutes). During each one, your router answered normally while the internet past it did not.
 
-7 Dec 21:31 · 12 min · Outage · Internet: 12% loss, 142 ms peak. Your router: 4 ms, no loss. · Cause: Inside your provider's network
-9 Dec 07:00 · 9 min · Slow · Internet: 4% loss, 320 ms peak. Your router: 4 ms, no loss. Ended when the PC went to sleep. · Cause: Not determined
+7 Dec 21:31 – 21:43 · 12 min · Outage · Internet: 12% loss, 142 ms peak. Your router: 4 ms, no loss. · Cause: Inside your provider's network
+9 Dec 07:00 – 07:09 · 9 min · Slow · Internet: 4% loss, 320 ms peak. Your router: 4 ms, no loss. Ended when the PC went to sleep. · Cause: Not determined
 
 The router figure shows the home network was working: this PC reached its router quickly and without loss throughout. Replies from the provider's own routers are not counted as proof on their own, because they often answer pings slowly while passing traffic normally.
 
@@ -831,6 +844,22 @@ Measured by NetScope on this PC.
         let r = build_isp_report(meta(None), vec![], &t());
         assert!(
             r.plain_text.contains("\nProvider: [PROVIDER]\n"),
+            "{}",
+            r.plain_text
+        );
+        // No provider: the title is the plain one.
+        assert!(r
+            .plain_text
+            .starts_with("Internet service complaint: 6 Dec 00:00 to 13 Dec 00:00\n"));
+    }
+
+    #[test]
+    fn plain_text_shows_the_end_date_when_an_incident_crosses_midnight() {
+        let e = ev(1, at(12, 12, 23, 30), 75 * M);
+        let r = build_isp_report(meta(None), vec![e], &t());
+        assert!(
+            r.plain_text
+                .contains("12 Dec 23:30 \u{2013} 13 Dec 00:45 · 75 min"),
             "{}",
             r.plain_text
         );

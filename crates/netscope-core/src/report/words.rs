@@ -34,6 +34,41 @@ pub fn when(ms: i64, tz_offset_min: i32) -> String {
         .to_string()
 }
 
+/// An incident's span: `12 Dec 08:00 – 10:00`, or with the end date too when
+/// it falls on another local day: `12 Dec 23:30 – 13 Dec 00:45`.
+pub fn when_span(start_ms: i64, end_ms: i64, tz_offset_min: i32) -> String {
+    let start = local_time(start_ms, tz_offset_min);
+    let end = local_time(end_ms, tz_offset_min);
+    if start.date_naive() == end.date_naive() {
+        format!(
+            "{} \u{2013} {}",
+            when(start_ms, tz_offset_min),
+            end.format("%H:%M")
+        )
+    } else {
+        format!(
+            "{} \u{2013} {}",
+            when(start_ms, tz_offset_min),
+            when(end_ms, tz_offset_min)
+        )
+    }
+}
+
+/// The report's title: `Internet service complaint for Acme: 6 Dec 01:00 to
+/// 13 Dec 01:00`, without the provider when none is set.
+pub fn title_line(meta: &ReportMeta) -> String {
+    let tz = meta.tz_offset_min;
+    let to = match provider_name(meta) {
+        Some(p) => format!(" for {p}"),
+        None => String::new(),
+    };
+    format!(
+        "Internet service complaint{to}: {} to {}",
+        when(meta.from_ms, tz),
+        when(meta.to_ms, tz)
+    )
+}
+
 /// An incident's length: `12 min`.
 pub fn length(minutes: u32) -> String {
     if minutes == 0 {
@@ -191,11 +226,7 @@ pub fn little_data(recorded_hours: u32) -> String {
 pub fn plain_text(r: &IspReport) -> String {
     let tz = r.meta.tz_offset_min;
     let mut lines = vec![
-        format!(
-            "Internet service complaint: {} to {}",
-            when(r.meta.from_ms, tz),
-            when(r.meta.to_ms, tz)
-        ),
+        title_line(&r.meta),
         format!(
             "Provider: {}",
             provider_name(&r.meta).unwrap_or("[PROVIDER]")
@@ -216,7 +247,7 @@ pub fn plain_text(r: &IspReport) -> String {
                 .unwrap_or_default();
             lines.push(format!(
                 "{} · {} · {} · {}{note} · Cause: {}",
-                when(i.start_ms, tz),
+                when_span(i.start_ms, i.end_ms, tz),
                 length(minutes_between(i.start_ms, i.end_ms)),
                 if i.outage { "Outage" } else { "Slow" },
                 i.measured,
@@ -357,6 +388,39 @@ mod tests {
         assert_eq!(when(at(1, 5, 9, 4), -300), "5 Jan 04:04");
         assert_eq!(when(ms, -210), "12 Dec 18:01");
         assert_eq!(when(at(12, 12, 2, 0), -210), "11 Dec 22:30");
+    }
+
+    #[test]
+    fn spans_name_the_end_date_only_across_local_midnight() {
+        assert_eq!(
+            when_span(at(12, 12, 8, 0), at(12, 12, 10, 0), 0),
+            "12 Dec 08:00 \u{2013} 10:00"
+        );
+        assert_eq!(
+            when_span(at(12, 12, 23, 30), at(12, 13, 0, 45), 0),
+            "12 Dec 23:30 \u{2013} 13 Dec 00:45"
+        );
+        // The day is the local one: 23:30 UTC is already the 13th at +60.
+        assert_eq!(
+            when_span(at(12, 12, 23, 30), at(12, 13, 0, 45), 60),
+            "13 Dec 00:30 \u{2013} 01:45"
+        );
+        assert_eq!(
+            when_span(at(12, 10, 8, 0), at(12, 12, 8, 0), 0),
+            "10 Dec 08:00 \u{2013} 12 Dec 08:00"
+        );
+    }
+
+    #[test]
+    fn the_title_carries_the_provider_when_set() {
+        assert_eq!(
+            title_line(&meta(Some(" Acme "))),
+            "Internet service complaint for Acme: 6 Dec 00:00 to 13 Dec 00:00"
+        );
+        assert_eq!(
+            title_line(&meta(Some("  "))),
+            "Internet service complaint: 6 Dec 00:00 to 13 Dec 00:00"
+        );
     }
 
     #[test]
