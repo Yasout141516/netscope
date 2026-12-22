@@ -2,8 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use log::{Log, Metadata, Record};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{Builder, Rotation};
+use tracing_log::LogTracer;
 #[cfg(debug_assertions)]
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::EnvFilter;
@@ -50,33 +52,52 @@ fn init_in(dir: &Path) -> Option<WorkerGuard> {
         }
     };
     let (writer, guard) = tracing_appender::non_blocking(SizeCapped::new(appender));
-    let filter = quiet_noisy_targets(
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-    );
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false);
     // In debug builds also echo to the console.
     #[cfg(debug_assertions)]
-    let init = builder.with_writer(writer.and(std::io::stderr)).try_init();
+    let subscriber = builder.with_writer(writer.and(std::io::stderr)).finish();
     #[cfg(not(debug_assertions))]
-    let init = builder.with_writer(writer).try_init();
-    if init.is_err() {
+    let subscriber = builder.with_writer(writer).finish();
+    // Not `try_init`: that would bridge `log` records at whatever level
+    // `RUST_LOG` allows.
+    if tracing::subscriber::set_global_default(subscriber).is_err() {
         return Some(guard);
+    }
+    if log::set_boxed_logger(Box::new(CappedLog(LogTracer::new()))).is_ok() {
+        log::set_max_level(LOG_CRATE_MAX);
     }
     install_panic_hook();
     Some(guard)
 }
 
-/// Targets capped at `warn` whatever `RUST_LOG` says. ureq logs each
-/// request's URL at debug through the `log` bridge, and that URL holds the
-/// router's IP; the log file never carries an IP.
-const QUIET_TARGETS: [&str; 2] = ["ureq", "ureq_proto"];
+/// The most verbose `log` record passed on to `tracing`, whatever `RUST_LOG`
+/// says. Our own code logs through `tracing`; the `log` crate carries other
+/// crates' lines, and their debug lines can hold what the log file never
+/// does: ureq, for one, logs each request's URL, with the router's IP in it.
+const LOG_CRATE_MAX: log::LevelFilter = log::LevelFilter::Warn;
 
-fn quiet_noisy_targets(filter: EnvFilter) -> EnvFilter {
-    QUIET_TARGETS.iter().fold(filter, |f, target| {
-        f.add_directive(format!("{target}=warn").parse().expect("a valid directive"))
-    })
+/// The `log` to `tracing` bridge, capped at `LOG_CRATE_MAX` for every target.
+/// The global `log` max level drops louder records in the macros already;
+/// this also drops any that reach the logger another way.
+struct CappedLog(LogTracer);
+
+impl Log for CappedLog {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.level() <= LOG_CRATE_MAX && self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        if self.enabled(record.metadata()) {
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
 }
 
 fn install_panic_hook() {
@@ -145,20 +166,45 @@ mod tests {
         }
     }
 
-    /// What `spec` (as `RUST_LOG`) lets through, for ureq's debug lines and ours.
+    /// What `spec` (as `RUST_LOG`) lets through: `log` records from other
+    /// crates, sent through the bridge, and our own `tracing` lines.
     fn logged_with(spec: &str) -> String {
         let buf = Buf::default();
         let out = buf.clone();
         let subscriber = tracing_subscriber::fmt()
-            .with_env_filter(quiet_noisy_targets(EnvFilter::new(spec)))
+            .with_env_filter(EnvFilter::new(spec))
             .with_ansi(false)
             .with_writer(move || out.clone())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            // The `log` bridge keeps the record's target, the crate's module path.
-            tracing::debug!(target: "ureq::run", "GET http://192.168.1.1:5000/desc.xml");
-            tracing::debug!(target: "ureq_proto::client", "POST http://192.168.1.1:5000/ctl");
-            tracing::warn!(target: "ureq::run", "ureq warning");
+            let bridge = CappedLog(LogTracer::new());
+            let send = |level, target, msg: &str| {
+                bridge.log(
+                    &Record::builder()
+                        .level(level)
+                        .target(target)
+                        .args(format_args!("{msg}"))
+                        .build(),
+                );
+            };
+            send(
+                log::Level::Debug,
+                "ureq::run",
+                "GET http://192.168.1.1:5000/desc.xml",
+            );
+            send(
+                log::Level::Trace,
+                "ureq_proto::client",
+                "POST http://192.168.1.1:5000/ctl",
+            );
+            send(log::Level::Info, "some_crate", "info from 192.168.1.1");
+            send(
+                log::Level::Debug,
+                "any_crate::module",
+                "debug from 192.168.1.1",
+            );
+            send(log::Level::Warn, "ureq::run", "ureq warning");
+            send(log::Level::Error, "any_crate", "a crate's error");
             tracing::debug!(target: "netscope_app::security", "our own debug line");
         });
         let bytes = buf.0.lock().unwrap().clone();
@@ -166,11 +212,12 @@ mod tests {
     }
 
     #[test]
-    fn ureq_never_logs_request_urls_whatever_rust_log_says() {
-        for spec in ["debug", "trace", "debug,ureq=trace,ureq_proto=debug"] {
+    fn other_crates_log_records_stop_at_warn_whatever_rust_log_says() {
+        for spec in ["debug", "trace", "debug,ureq=trace,any_crate=trace"] {
             let text = logged_with(spec);
             assert!(!text.contains("192.168.1.1"), "{spec}: {text}");
             assert!(text.contains("ureq warning"), "{spec}: {text}");
+            assert!(text.contains("a crate's error"), "{spec}: {text}");
             assert!(text.contains("our own debug line"), "{spec}: {text}");
         }
     }
