@@ -15,6 +15,11 @@ export const commands = {
 	setIspName: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_isp_name", { name }, options),
 	getIspReport: (req: ReportRequest, options?: InvokeOptions) => __TAURI_INVOKE<IspReport_Serialize>("get_isp_report", { req }, options),
 	getInventory: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceList_Serialize>("get_inventory", undefined, options),
+	exportIspPdf: (req: ReportRequest, options?: InvokeOptions) => __TAURI_INVOKE<ExportOutcome>("export_isp_pdf", { req }, options),
+	exportInventoryPdf: (options?: InvokeOptions) => __TAURI_INVOKE<ExportOutcome>("export_inventory_pdf", undefined, options),
+	exportInventoryCsv: (tzOffsetMin: number, options?: InvokeOptions) => __TAURI_INVOKE<ExportOutcome>("export_inventory_csv", { tzOffsetMin }, options),
+	getPrintJob: (options?: InvokeOptions) => __TAURI_INVOKE<PrintJob_Serialize | null>("get_print_job", undefined, options),
+	printReady: (options?: InvokeOptions) => __TAURI_INVOKE<void>("print_ready", undefined, options),
 	setNetworkProfile: (networkId: string, profile: Profile, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_network_profile", { networkId, profile }, options),
 	runDiagnosis: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("run_diagnosis", undefined, options),
 	getIncidentDiagnosis: (incidentId: number, options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("get_incident_diagnosis", { incidentId }, options),
@@ -360,6 +365,12 @@ export type Exclusion = "YourSide" | "DnsOnly" | "NothingMeasured" | "Ongoing" |
  */
 "RouterUnmeasured";
 
+/**
+ *  `PrintDialog`: saving directly failed and the print window is showing the
+ *  system print dialog instead.
+ */
+export type ExportOutcome = "Saved" | "Cancelled" | "PrintDialog";
+
 export type HopRole = "Router" | "Lan" | 
 /**  The discovered ISP hop. */
 "Provider" | "Transit" | 
@@ -628,6 +639,21 @@ export type PortInfo = {
 	port: number,
 	label: string,
 };
+
+/**  What the print window renders. Only ever sent to the UI. */
+export type PrintJob = PrintJob_Serialize | PrintJob_Deserialize;
+
+/**  What the print window renders. Only ever sent to the UI. */
+export type PrintJob_Deserialize = ({ Isp: IspReport_Deserialize }) & { Inventory?: never } | ({ Inventory: {
+	list: DeviceList_Deserialize,
+	generated_ms: number,
+} }) & { Isp?: never };
+
+/**  What the print window renders. Only ever sent to the UI. */
+export type PrintJob_Serialize = ({ Isp: IspReport_Serialize }) & { Inventory?: never } | ({ Inventory: {
+	list: DeviceList_Serialize,
+	generated_ms: number,
+} }) & { Isp?: never };
 
 export type Profile = "Unknown" | "Home" | "NotMine";
 

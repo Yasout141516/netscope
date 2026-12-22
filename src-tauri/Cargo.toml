@@ -20,6 +20,7 @@ tauri = { version = "2.13", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 specta-typescript = "0.0.16"

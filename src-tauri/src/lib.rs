@@ -52,6 +52,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::set_isp_name,
         reports::get_isp_report,
         reports::get_inventory,
+        reports::export_isp_pdf,
+        reports::export_inventory_pdf,
+        reports::export_inventory_csv,
+        reports::get_print_job,
+        reports::print_ready,
         commands::set_network_profile,
         commands::run_diagnosis,
         commands::get_incident_diagnosis,
@@ -78,6 +83,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::set_isp_name,
         reports::get_isp_report,
         reports::get_inventory,
+        reports::export_isp_pdf,
+        reports::export_inventory_pdf,
+        reports::export_inventory_csv,
+        reports::get_print_job,
+        reports::print_ready,
         commands::set_network_profile,
         commands::run_diagnosis,
         commands::get_incident_diagnosis,
@@ -189,6 +199,8 @@ pub fn run() {
             tray::show_main(app);
         }))
         .plugin(tauri_plugin_notification::init())
+        // The Save dialog is opened from Rust only; no window may open it.
+        .plugin(tauri_plugin_dialog::init())
         // Registered but never enabled here: autostart stays off until the user opts in.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -200,8 +212,12 @@ pub fn run() {
             setup(app).inspect_err(|e| tracing::error!(error = %e, "startup failed"))
         })
         .on_window_event(|window, event| {
-            // Closing the window hides it; Tray > Quit is the way out.
+            // Closing the main window hides it; Tray > Quit is the way out.
+            // Other windows (the print window) close as usual.
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
                 api.prevent_close();
                 if let Err(e) = window.hide() {
                     tracing::warn!(error = %e, "cannot hide window");
