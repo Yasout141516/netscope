@@ -46,3 +46,23 @@ Console errors about unregistered app commands are expected.
 
 - Result: PASS. A hidden, unfocused window prints to an A4 PDF with the 16 mm margins from the print settings (Ruling E). Backgrounds print, so the print page (Task 9) must set its own light background and not inherit the app theme. Task 8 may start.
 - Ruling (only if it fails and can't be fixed in Task 1):
+
+## Owner acceptance steps (M5)
+
+The owner does these by hand. Agents never run the app. Tick each box when the
+step passes. If a step fails, write down what you saw next to it.
+
+Use a test folder for exported files. Do not use `%APPDATA%\NetScope`.
+
+1. - [ ] With a real incident in the database, open Monitor. The grid, events and chart match what happened.
+2. - [ ] On Reports, export the ISP PDF. Open it in Edge and in one other PDF reader. It is one A4 page and reads well.
+3. - [ ] For each incident in the PDF, open its diagnosis. Check by hand that the verdict and the measured figures are right. Do this before you send any report (design §2).
+4. - [ ] Copy the summary into an email draft. It reads as plain text.
+5. - [ ] Export the inventory CSV and open it in Excel. The columns line up, and names with accents show correctly. Export the inventory PDF.
+6. - [ ] Force the fallback once if you can. For example, save to a read-only folder to cause a write error. Note what happened.
+7. - [ ] Set `NETSCOPE_RECORD=1` and record over the coming days. This closes the verdict-trust gap the handoff flagged.
+8. - [ ] Save dialog: click Export on Reports. The real Save dialog opens. Click Cancel. Nothing is saved, and the app stays as it was. Then export again and click Save. The file is saved.
+9. - [ ] Overwrite: create an empty 0-byte PDF file in your test folder. Export the report to that same file name and confirm the overwrite. The export succeeds. Open the file. It shows the report, not a broken file.
+10. - [ ] Print fallback: trigger the print-dialog fallback. Its window opens. The print preview shows only the report, not the app's sidebar, title bar or status bar. Cancel the print dialog or print, as you like.
+11. - [ ] Close while saving: open a Save dialog from Reports. While it is still open, close the app. The app closes. It does not crash, hang or show an error.
+12. - [ ] Margins: export a report PDF and open it in Edge. The margins are about 16 mm (about 45 pt) on every side. They are not doubled to about 32 mm.
