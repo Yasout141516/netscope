@@ -11,7 +11,7 @@ import type { FindingStatus, FindingView, SecurityView } from '../ipc/security';
 import type { Severity } from '../ipc/bindings';
 import {
   ago,
-  checkedPrefix,
+  checkedLine,
   countBySeverity,
   findingKey,
   ignoredLast,
@@ -102,10 +102,7 @@ export function Security() {
             <StatusLabel key={s} tone={SEVERITY_TONE[s]} text={`${counts[s]} ${SEVERITY_WORD[s]}`} tinted />
           ))}
           <span className={styles.sep} aria-hidden="true">·</span>
-          <span>
-            {checkedPrefix(view.devices_checked, view.has_router)}
-            {checking ? 'Checking…' : `${view.checked_ms == null ? 'not yet' : ago(view.checked_ms, Date.now())}.`}
-          </span>
+          <span>{checkedLine(view.devices_checked, view.has_router, view.checked_ms, checking, Date.now())}</span>
         </p>
         {!view.has_router && <p className={styles.note}>{NO_ROUTER}</p>}
         {!view.wifi_checked && <p className={styles.note}>{NO_WIFI}</p>}

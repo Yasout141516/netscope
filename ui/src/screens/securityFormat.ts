@@ -36,9 +36,12 @@ export function ago(ms: number, now: number): string {
   return `${Math.floor(min / 1440)} d ago`;
 }
 
-/** The header line; `when` is the time, or `Checking…` while a check runs. */
-export const checkedPrefix = (devices: number, hasRouter: boolean): string =>
-  `Checked ${plural(devices, 'device')}${hasRouter ? ' and your router' : ''}, `;
+/** The header's check line: what the last check covered and when, or `Checking…` in place of the time while one runs. */
+export function checkedLine(devices: number, hasRouter: boolean, checkedMs: number | null, checking: boolean, now: number): string {
+  if (checkedMs == null) return checking ? 'Checking…' : 'Not checked yet.';
+  const what = `Checked ${plural(devices, 'device')}${hasRouter ? ' and your router' : ''}`;
+  return `${what}, ${checking ? 'Checking…' : `${ago(checkedMs, now)}.`}`;
+}
 
 /** A port as "23 Telnet", or the bare number when it has no name. */
 export const portText = (p: { port: number; label?: string | null }): string => (p.label ? `${p.port} ${p.label}` : `${p.port}`);

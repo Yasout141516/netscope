@@ -286,6 +286,19 @@ test('the header says Checking… with no trailing period', async () => {
   expect(line.textContent).toBe('Checked 12 devices and your router, Checking…');
 });
 
+test('with no stored check the header says so instead of a time', async () => {
+  freshClock();
+  mockInvoke('get_security', () => securityViewFixture({ checked_ms: null, stale: true, findings: [] }));
+  mockInvoke('run_security_check', () => new Promise((_, no) => setTimeout(() => no('Turn off your VPN to run a check.'), 300)));
+  render(<App initialPath="/security" />);
+  // A first check runs at once: nothing was checked yet, so nothing to say it was.
+  const line = await screen.findByText('Checking…');
+  expect(line.textContent).toBe('Checking…');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Turn off your VPN to run a check.');
+  expect(screen.getByText('Not checked yet.')).toBeInTheDocument();
+  expect(screen.queryByText(/not yet\./)).toBeNull();
+});
+
 test('the badge has a name with context', async () => {
   await open(securityViewFixture({ open_review: 3 }));
   expect(screen.getByRole('link', { name: 'Security 3 to review' })).toBeInTheDocument();
