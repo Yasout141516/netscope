@@ -10,8 +10,9 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use specta::Type;
@@ -36,6 +37,12 @@ const COULDNT_SAVE_PDF: &str = "Couldn't save the PDF:";
 const COULDNT_SAVE_CSV: &str = "Couldn't save the CSV:";
 const ISP_REPORT_NAME: &str = "NetScope ISP report";
 const INVENTORY_NAME: &str = "NetScope inventory";
+/// Temporary names tried after the first is taken.
+const TEMP_TRIES: u32 = 16;
+/// Moves into place tried again after the first is refused, and how long
+/// apart.
+const RENAME_TRIES: u32 = 5;
+const RENAME_RETRY: Duration = Duration::from_millis(100);
 
 /// What the print window renders. Only ever sent to the UI.
 #[derive(Serialize, Type, Clone)]
@@ -147,25 +154,35 @@ pub async fn export_pdf_impl(
     let Some(path) = pick(dialog, &default_name(stem, "pdf"), "pdf").await else {
         return Ok(ExportOutcome::Cancelled);
     };
-    // A path that can't be written is the user's to fix; the print dialog
-    // wouldn't help.
-    let probe_path = path.clone();
-    let created = blocking(move || probe(&probe_path)).await.map_err(|e| {
-        tracing::warn!(kind = ?e.kind(), "pdf export: path not writable");
-        format!("{COULDNT_SAVE_PDF} {e}")
-    })?;
+    // PrintToPdf writes a temporary file beside the picked one, renamed over
+    // it only once complete: a file already there is never opened for
+    // writing, so a failed print can't leave it half-written. Creating the
+    // temporary file checks the folder can be written: if not, that is the
+    // user's to fix and the print dialog wouldn't help.
+    let target = path.clone();
+    let tmp = blocking(move || temp_beside(&target))
+        .await
+        .map_err(|e| save_failed("path not writable", &e))?;
     let started = Instant::now();
-    let Err(e) = printer.print(job.clone(), path.clone()).await else {
-        tracing::info!(elapsed = ?started.elapsed(), "pdf export saved");
-        return Ok(ExportOutcome::Saved);
+    let printed = printer.print(job.clone(), tmp.clone()).await;
+    let Err(e) = printed else {
+        let from = tmp.clone();
+        return match blocking(move || replace(&from, &path)).await {
+            Ok(()) => {
+                tracing::info!(elapsed = ?started.elapsed(), "pdf export saved");
+                Ok(ExportOutcome::Saved)
+            }
+            Err(e) => {
+                remove_temp(tmp).await;
+                Err(save_failed("pdf not moved into place", &e))
+            }
+        };
     };
-    // After a timeout WebView2 may still be writing the file: leave it.
-    if created && !matches!(e, PdfError::TimedOut) {
-        let _ = blocking(move || {
-            remove_if_empty(&path);
-            Ok(())
-        })
-        .await;
+    if matches!(e, PdfError::TimedOut) {
+        // WebView2 may still be writing it: leave it alone.
+        tracing::warn!("pdf export: temporary file left behind after the timeout");
+    } else {
+        remove_temp(tmp).await;
     }
     // A page with no report would print just as empty in the dialog.
     if matches!(e, PdfError::NothingToPrint) {
@@ -261,25 +278,61 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| Err(io::Error::other(e)))
 }
 
-/// Checks the picked path can be written without truncating a file that is
-/// already there. `Ok(true)` when the probe created the file.
-fn probe(path: &Path) -> io::Result<bool> {
-    match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(_) => Ok(true),
-        // Still opened for writing: a read-only or locked file fails here.
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            OpenOptions::new().write(true).open(path).map(|_| false)
+/// "Couldn't save the PDF: {reason}", logged with the error kind only.
+fn save_failed(what: &str, e: &io::Error) -> String {
+    tracing::warn!(kind = ?e.kind(), "pdf export: {what}");
+    format!("{COULDNT_SAVE_PDF} {e}")
+}
+
+/// Creates an empty, new temporary file beside `target` for PrintToPdf to
+/// write: `.{name}.netscope-tmp-{pid}-{n}.pdf`. `target` itself is only
+/// looked at: a read-only one could never be replaced, so it fails here,
+/// before printing.
+fn temp_beside(target: &Path) -> io::Result<PathBuf> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    if std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let name = name.to_string_lossy();
+    let pid = std::process::id();
+    let mut tries = 0;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.netscope-tmp-{pid}-{n}.pdf"));
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(_) => return Ok(tmp),
+            // One left behind by an earlier timeout: take the next number.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < TEMP_TRIES => {
+                tries += 1;
+            }
+            Err(e) => return Err(e),
         }
-        Err(e) => Err(e),
     }
 }
 
-/// Takes away the probe file a failed print left empty.
-fn remove_if_empty(path: &Path) {
-    if std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
-        if let Err(e) = std::fs::remove_file(path) {
-            tracing::warn!(kind = ?e.kind(), "pdf export: empty file not removed");
+/// Moves the finished PDF over `target` (replacing a file already there).
+/// A scanner may still hold the fresh file for a moment, so a refused move
+/// is tried again briefly.
+fn replace(tmp: &Path, target: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(tmp, target) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < RENAME_TRIES => {
+                tries += 1;
+                std::thread::sleep(RENAME_RETRY);
+            }
+            done => return done,
         }
+    }
+}
+
+/// Takes away a temporary file the export no longer needs.
+async fn remove_temp(tmp: PathBuf) {
+    if let Err(e) = blocking(move || std::fs::remove_file(&tmp)).await {
+        tracing::warn!(kind = ?e.kind(), "pdf export: temporary file not removed");
     }
 }
 
@@ -413,11 +466,13 @@ mod tests {
         }
     }
 
-    /// Writes a stand-in PDF, or fails as told. A held printer waits inside
+    /// Writes a stand-in PDF, or fails as told (a `partial` one after
+    /// writing half a file, as PrintToPdf may). A held printer waits inside
     /// `print` until released.
     #[derive(Default)]
     struct FakePrinter {
         fail: Option<fn() -> PdfError>,
+        partial: bool,
         fallback_fails: bool,
         hold: bool,
         entered: Notify,
@@ -435,6 +490,13 @@ mod tests {
             Self {
                 fail: Some(fail),
                 ..Self::default()
+            }
+        }
+        /// Fails after writing part of a file where it was told to.
+        fn failing_partway(fail: fn() -> PdfError) -> Self {
+            Self {
+                partial: true,
+                ..Self::failing(fail)
             }
         }
         fn held() -> Self {
@@ -465,7 +527,12 @@ mod tests {
                 self.printed.lock().unwrap().push(path.clone());
                 self.jobs.lock().unwrap().push(job);
                 match self.fail {
-                    Some(fail) => Err(fail()),
+                    Some(fail) => {
+                        if self.partial {
+                            std::fs::write(&path, b"%PDF-1.7 half").unwrap();
+                        }
+                        Err(fail())
+                    }
                     None => {
                         std::fs::write(&path, b"%PDF-1.7").unwrap();
                         Ok(())
@@ -491,6 +558,28 @@ mod tests {
 
     fn assert_lock_released(state: &AppState) {
         assert!(state.reports.try_begin().is_ok(), "the lock is released");
+    }
+
+    /// The temporary files an export left in `dir`.
+    fn temp_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".netscope-tmp-"))
+            .collect()
+    }
+
+    /// The one path the printer was given: a temporary file beside `target`.
+    fn printed_temp(printer: &FakePrinter, target: &Path) -> PathBuf {
+        let printed = printer.printed();
+        assert_eq!(printed.len(), 1);
+        let tmp = printed[0].clone();
+        assert_ne!(tmp, target, "never printed straight to the picked file");
+        assert_eq!(tmp.parent(), target.parent(), "in the same folder");
+        let name = tmp.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with(".report.pdf.netscope-tmp-"), "{name}");
+        assert!(name.ends_with(".pdf"), "{name}");
+        tmp
     }
 
     fn job() -> PrintJob {
@@ -568,8 +657,9 @@ mod tests {
         let printer = FakePrinter::ok();
         let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
         assert_eq!(r, Ok(ExportOutcome::Saved));
-        assert_eq!(printer.printed(), vec![path.clone()]);
+        printed_temp(&printer, &path);
         assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7");
+        assert!(temp_files(dir.path()).is_empty(), "renamed into place");
         assert_eq!(printer.fallbacks(), 0);
         // The inventory job carries the network's label.
         assert!(matches!(
@@ -586,9 +676,13 @@ mod tests {
         let printer = FakePrinter::failing(|| PdfError::Failed("E_FAIL".into()));
         let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
         assert_eq!(r, Ok(ExportOutcome::PrintDialog));
-        assert_eq!(printer.printed(), vec![path.clone()]);
+        printed_temp(&printer, &path);
         assert_eq!(printer.fallbacks(), 1);
-        assert!(!path.exists(), "the empty probe file is removed");
+        assert!(!path.exists());
+        assert!(
+            temp_files(dir.path()).is_empty(),
+            "the temporary file is removed"
+        );
         assert_lock_released(&state);
     }
 
@@ -597,10 +691,62 @@ mod tests {
         let (dir, state) = home_state();
         let path = dir.path().join("report.pdf");
         std::fs::write(&path, b"last week's report").unwrap();
-        let printer = FakePrinter::failing(|| PdfError::Failed("E_FAIL".into()));
+        let printer = FakePrinter::failing_partway(|| PdfError::Failed("E_FAIL".into()));
         let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
         assert_eq!(r, Ok(ExportOutcome::PrintDialog));
         assert_eq!(std::fs::read(&path).unwrap(), b"last week's report");
+        assert!(temp_files(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_saved_pdf_replaces_an_existing_file() {
+        let (dir, state) = home_state();
+        let path = dir.path().join("report.pdf");
+        std::fs::write(&path, b"last week's report").unwrap();
+        let printer = FakePrinter::ok();
+        let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
+        assert_eq!(r, Ok(ExportOutcome::Saved));
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7");
+        assert!(temp_files(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pdf_that_cannot_be_moved_into_place_is_an_error() {
+        let (dir, state) = home_state();
+        // A folder by that name: the finished PDF can't replace it.
+        let path = dir.path().join("report.pdf");
+        std::fs::create_dir(&path).unwrap();
+        let printer = FakePrinter::ok();
+        let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
+        let e = r.unwrap_err();
+        assert!(e.starts_with("Couldn't save the PDF: "), "{e}");
+        assert!(!e.contains("report.pdf"), "no path in the message: {e}");
+        assert_eq!(printer.fallbacks(), 0);
+        assert!(path.is_dir());
+        assert!(temp_files(dir.path()).is_empty());
+        assert_lock_released(&state);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_file_is_an_error_before_printing() {
+        let (dir, state) = home_state();
+        let path = dir.path().join("report.pdf");
+        std::fs::write(&path, b"last week's report").unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms.clone()).unwrap();
+        let printer = FakePrinter::ok();
+        let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        let e = r.unwrap_err();
+        assert!(e.starts_with("Couldn't save the PDF: "), "{e}");
+        assert!(printer.printed().is_empty());
+        assert_eq!(printer.fallbacks(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), b"last week's report");
+        assert!(temp_files(dir.path()).is_empty());
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
@@ -627,11 +773,15 @@ mod tests {
     async fn a_print_to_pdf_timeout_leaves_the_file_alone_and_falls_back() {
         let (dir, state) = home_state();
         let path = dir.path().join("report.pdf");
-        let printer = FakePrinter::failing(|| PdfError::TimedOut);
+        std::fs::write(&path, b"last week's report").unwrap();
+        let printer = FakePrinter::failing_partway(|| PdfError::TimedOut);
         let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
         assert_eq!(r, Ok(ExportOutcome::PrintDialog));
         assert_eq!(printer.fallbacks(), 1);
-        assert!(path.exists(), "WebView2 may still be writing it");
+        assert_eq!(std::fs::read(&path).unwrap(), b"last week's report");
+        let tmp = printed_temp(&printer, &path);
+        assert!(tmp.exists(), "WebView2 may still be writing it");
+        assert_eq!(temp_files(dir.path()), vec![tmp]);
         assert_lock_released(&state);
     }
 
@@ -652,7 +802,7 @@ mod tests {
         let printer = FakePrinter::ok();
         let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
         assert_eq!(r, Ok(ExportOutcome::Saved));
-        assert_eq!(printer.printed(), vec![path]);
+        printed_temp(&printer, &path);
     }
 
     #[tokio::test]
@@ -807,6 +957,7 @@ mod tests {
         );
         assert_eq!(printer.fallbacks(), 0);
         assert!(!path.exists(), "nothing is left at the picked path");
+        assert!(temp_files(dir.path()).is_empty());
         assert_lock_released(&state);
     }
 }
