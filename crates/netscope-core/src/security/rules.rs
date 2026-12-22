@@ -21,6 +21,13 @@ fn device_ref(d: &DeviceRow) -> DeviceRef {
     }
 }
 
+fn ssid_detail(ssid: &str) -> FindingDetail {
+    FindingDetail {
+        ssid: Some(ssid.to_string()),
+        ..FindingDetail::default()
+    }
+}
+
 fn has_port(d: &DeviceRow, port: u16) -> bool {
     d.ports.iter().any(|p| p.port == port)
 }
@@ -128,14 +135,14 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                 FindingKind::WpsOn,
                 "wifi",
                 Severity::Review,
-                FindingDetail::default(),
+                ssid_detail(&wifi.ssid),
             ));
         } else {
             out.push(finding(
                 FindingKind::WpsOff,
                 "wifi",
                 Severity::Ok,
-                FindingDetail::default(),
+                ssid_detail(&wifi.ssid),
             ));
         }
         if let Some(weakest) = wifi
@@ -150,7 +157,7 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                 security_severity(weakest),
                 FindingDetail {
                     security: Some(weakest),
-                    ..FindingDetail::default()
+                    ..ssid_detail(&wifi.ssid)
                 },
             ));
         }
@@ -188,7 +195,9 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
     // 5.5 Risky ports. The gateway is included even if the caller left it out of `devices`.
     let extra_gateway = gateway.filter(|g| facts.devices.iter().all(|d| d.mac != g.mac));
     let mut nothing_risky = true;
+    let mut checked_any = false;
     for d in facts.devices.iter().chain(extra_gateway) {
+        checked_any = true;
         let mut push = |kind, port: u16, sev| {
             out.push(finding(
                 kind,
@@ -220,7 +229,7 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
             push(FindingKind::PortRdp, 3389, Severity::Info);
         }
     }
-    if nothing_risky {
+    if checked_any && nothing_risky {
         out.push(finding(
             FindingKind::PortsOk,
             "devices",
@@ -230,14 +239,14 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
     }
 
     // 5.6 Unknown devices. The router is never "new".
-    let mut private = Vec::new();
+    let mut private: Vec<&DeviceRow> = Vec::new();
     for d in facts
         .devices
         .iter()
         .filter(|d| !d.known && !d.hidden && gateway.is_none_or(|g| g.mac != d.mac))
     {
         if d.private_mac {
-            private.push(d.mac.clone());
+            private.push(d);
         } else {
             out.push(finding(
                 FindingKind::UnknownDevice,
@@ -245,6 +254,7 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                 Severity::Info,
                 FindingDetail {
                     device: Some(device_ref(d)),
+                    vendor: d.vendor.clone().filter(|v| !v.trim().is_empty()),
                     ..FindingDetail::default()
                 },
             ));
@@ -257,7 +267,8 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
             Severity::Info,
             FindingDetail {
                 count: Some(private.len() as u32),
-                macs: private,
+                macs: private.iter().map(|d| d.mac.clone()).collect(),
+                ips: private.iter().map(|d| d.ip.clone()).collect(),
                 ..FindingDetail::default()
             },
         ));
@@ -344,9 +355,13 @@ mod tests {
     }
 
     fn mapping(client: &str, internal: u16) -> PortMapping {
+        mapping_on(8080, client, internal)
+    }
+
+    fn mapping_on(external: u16, client: &str, internal: u16) -> PortMapping {
         PortMapping {
             protocol: "TCP".into(),
-            external_port: 8080,
+            external_port: external,
             internal_client: client.into(),
             internal_port: internal,
             description: "x".into(),
@@ -525,18 +540,19 @@ mod tests {
     fn a_mapping_to_the_router_or_a_risky_port_is_review() {
         let f = evaluate(&with_gateway(Some(UpnpResult::Found {
             mappings: vec![
-                mapping("192.168.1.1", 80),
-                mapping("192.168.1.9", 3389),
-                mapping("192.168.1.9", 445),
-                mapping("192.168.1.9", 23),
-                mapping("192.168.1.9", 8080),
+                mapping_on(1001, "192.168.1.1", 80),
+                mapping_on(1002, "192.168.1.9", 3389),
+                mapping_on(1003, "192.168.1.9", 445),
+                mapping_on(1004, "192.168.1.9", 23),
+                mapping_on(1005, "192.168.1.9", 8080),
             ],
             read_failed: false,
         })));
         let m = of_kind(&f, FindingKind::UpnpMapping);
         assert_eq!(m.len(), 4);
         assert!(m.iter().all(|x| x.severity == Severity::Review));
-        assert_eq!(m[0].target, "tcp:8080");
+        let targets: Vec<&str> = m.iter().map(|x| x.target.as_str()).collect();
+        assert_eq!(targets, ["tcp:1001", "tcp:1002", "tcp:1003", "tcp:1004"]);
         assert_eq!(one(&f, FindingKind::UpnpOn).detail.mappings, Some(5));
     }
 
@@ -621,6 +637,69 @@ mod tests {
         assert_eq!(ok.severity, Severity::Ok);
         let bad = evaluate(&facts(vec![dev("P", "192.168.1.2", DeviceKind::Tv, &[23])]));
         assert!(of_kind(&bad, FindingKind::PortsOk).is_empty());
+    }
+
+    #[test]
+    fn nothing_checked_means_no_ports_ok() {
+        assert!(of_kind(&evaluate(&facts(vec![])), FindingKind::PortsOk).is_empty());
+        let mut fx = facts(vec![]);
+        fx.gateway = Some(dev("R", "192.168.1.1", DeviceKind::Router, &[]));
+        assert!(!of_kind(&evaluate(&fx), FindingKind::PortsOk).is_empty());
+    }
+
+    #[test]
+    fn a_gateway_missing_from_devices_still_gets_port_findings() {
+        let mut fx = facts(vec![]);
+        fx.gateway = Some(dev("R", "192.168.1.1", DeviceKind::Router, &[23, 21]));
+        let f = evaluate(&fx);
+        assert_eq!(one(&f, FindingKind::PortTelnet).target, "R");
+        assert_eq!(one(&f, FindingKind::PortFtp).severity, Severity::Info);
+        assert!(of_kind(&f, FindingKind::PortsOk).is_empty());
+    }
+
+    #[test]
+    fn a_private_mac_gateway_is_not_a_new_or_private_device() {
+        let mut gw = dev("R", "192.168.1.1", DeviceKind::Router, &[]);
+        gw.known = false;
+        gw.private_mac = true;
+        let mut fx = facts(vec![gw.clone()]);
+        fx.gateway = Some(gw);
+        let f = evaluate(&fx);
+        assert!(of_kind(&f, FindingKind::UnknownDevice).is_empty());
+        assert!(of_kind(&f, FindingKind::PrivateDevices).is_empty());
+    }
+
+    #[test]
+    fn wifi_findings_carry_the_ssid() {
+        let mut fx = facts(vec![]);
+        fx.wifi = wifi(vec![bss(Security::Wpa2, true)]);
+        let f = evaluate(&fx);
+        for k in [FindingKind::WpsOn, FindingKind::WifiSecurity] {
+            assert_eq!(one(&f, k).detail.ssid.as_deref(), Some("Home"), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_devices_carry_a_vendor_and_private_groups_carry_ips() {
+        let mut a = dev("A", "192.168.1.20", DeviceKind::Phone, &[]);
+        let mut b = dev("B", "192.168.1.21", DeviceKind::Phone, &[]);
+        let mut c = dev("C", "192.168.1.22", DeviceKind::Unknown, &[]);
+        let mut e = dev("E", "192.168.1.23", DeviceKind::Unknown, &[]);
+        for x in [&mut a, &mut b, &mut c, &mut e] {
+            x.known = false;
+        }
+        a.private_mac = true;
+        b.private_mac = true;
+        c.vendor = Some("Acme".into());
+        e.vendor = Some(" ".into());
+        let f = evaluate(&facts(vec![a, b, c, e]));
+        assert_eq!(
+            one(&f, FindingKind::PrivateDevices).detail.ips,
+            ["192.168.1.20", "192.168.1.21"]
+        );
+        let u: Vec<_> = of_kind(&f, FindingKind::UnknownDevice);
+        assert_eq!(u[0].detail.vendor.as_deref(), Some("Acme"));
+        assert_eq!(u[1].detail.vendor, None);
     }
 
     #[test]

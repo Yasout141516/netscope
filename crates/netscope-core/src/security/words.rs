@@ -38,6 +38,8 @@ pub fn copy(f: &Finding) -> FindingCopy {
     let router_place = format!("Router {ip}");
     let device_place = format!("{device} {ip}");
     let s = |x: &str| x.to_string();
+    let wifi_place = format!("Wi-Fi {}", d.ssid.as_deref().unwrap_or(""));
+    let wifi_place = wifi_place.trim_end().to_string();
 
     let (title, place, what, why, todo) = match f.kind {
         FindingKind::UpnpOn => {
@@ -82,14 +84,14 @@ pub fn copy(f: &Finding) -> FindingCopy {
         ),
         FindingKind::WpsOn => (
             s("WPS is on"),
-            s("Wi-Fi"),
+            wifi_place,
             s("A shortcut for joining Wi-Fi with a button or an 8-digit PIN."),
             s("If the PIN method is enabled, the PIN can be guessed, which gets around your Wi-Fi password."),
             s("In your router's admin page, look for WPS (often under Wireless) and turn it off. You can still join with the Wi-Fi password."),
         ),
         FindingKind::WpsOff => (
             s("WPS is off"),
-            s("Wi-Fi"),
+            wifi_place,
             s("None of your Wi-Fi access points advertise WPS."),
             s("There is no PIN shortcut around your Wi-Fi password."),
             s(NOTHING),
@@ -115,7 +117,7 @@ pub fn copy(f: &Finding) -> FindingCopy {
                     s(NOTHING),
                 ),
             };
-            (title, s("Wi-Fi"), what, why, todo)
+            (title, wifi_place, what, why, todo)
         }
         FindingKind::AdminHttp => (
             s("Router admin page has no HTTPS"),
@@ -177,7 +179,7 @@ pub fn copy(f: &Finding) -> FindingCopy {
         FindingKind::UnknownDevice => (
             format!("New device: {device}"),
             device_place,
-            format!("A device you haven't marked as known: {device}."),
+            format!("A device you haven't marked as known: {device}, {}.", d.vendor.as_deref().filter(|v| !v.trim().is_empty()).unwrap_or("maker unknown")),
             s("Probably something of yours or a visitor's, but worth a look."),
             s("Name it on the Devices screen or mark it as known. If you don't recognise it, change your Wi-Fi password."),
         ),
@@ -185,7 +187,7 @@ pub fn copy(f: &Finding) -> FindingCopy {
             let n = d.count.unwrap_or(d.macs.len() as u32);
             (
                 format!("{n} devices use private addresses"),
-                format!("{n} devices"),
+                d.ips.join(", "),
                 format!("{n} devices hide their real hardware address on purpose (a private address)."),
                 s("Phones and laptops often do this. It's normal, but it means NetScope can't tell their maker."),
                 s("Name them on the Devices screen so they stay recognised."),
@@ -298,30 +300,34 @@ mod tests {
             "Nothing to do.",
         );
         let none = FindingDetail::default;
+        let home = || FindingDetail {
+            ssid: Some("Home".into()),
+            ..none()
+        };
         check(
-            copy(&f(FindingKind::WpsOn, Severity::Review, none())),
+            copy(&f(FindingKind::WpsOn, Severity::Review, home())),
             "WPS is on",
-            "Wi-Fi",
+            "Wi-Fi Home",
             "A shortcut for joining Wi-Fi with a button or an 8-digit PIN.",
             "If the PIN method is enabled, the PIN can be guessed, which gets around your Wi-Fi password.",
             "In your router's admin page, look for WPS (often under Wireless) and turn it off. You can still join with the Wi-Fi password.",
         );
         check(
-            copy(&f(FindingKind::WpsOff, Severity::Ok, none())),
+            copy(&f(FindingKind::WpsOff, Severity::Ok, home())),
             "WPS is off",
-            "Wi-Fi",
+            "Wi-Fi Home",
             "None of your Wi-Fi access points advertise WPS.",
             "There is no PIN shortcut around your Wi-Fi password.",
             "Nothing to do.",
         );
         let sec = |s| FindingDetail {
             security: Some(s),
-            ..none()
+            ..home()
         };
         check(
             copy(&f(FindingKind::WifiSecurity, Severity::Review, sec(Security::Wep))),
             "Wi-Fi uses WEP",
-            "Wi-Fi",
+            "Wi-Fi Home",
             "Your Wi-Fi uses WEP.",
             "WEP is old or open, so people nearby could read or join your Wi-Fi traffic.",
             "In your router's admin page, set Wi-Fi security to WPA2 or WPA3 (often under Wireless › Security).",
@@ -333,7 +339,7 @@ mod tests {
                 sec(Security::Owe),
             )),
             "Wi-Fi uses Enhanced Open",
-            "Wi-Fi",
+            "Wi-Fi Home",
             "Your Wi-Fi uses Enhanced Open: encrypted, but anyone can join.",
             "Traffic is private from other people on the network, but there is no password.",
             "If this is your home Wi-Fi, set a WPA2 or WPA3 password.",
@@ -345,7 +351,7 @@ mod tests {
                 sec(Security::Enterprise),
             )),
             "Wi-Fi uses WPA2/WPA3 Enterprise",
-            "Wi-Fi",
+            "Wi-Fi Home",
             "The encryption type protecting your Wi-Fi.",
             "Your traffic over the air is encrypted.",
             "Nothing to do.",
@@ -416,23 +422,45 @@ mod tests {
             "These services are common ways into a network.",
             "Nothing to do.",
         );
+        let with_vendor = FindingDetail {
+            vendor: Some("Acme".into()),
+            ..tv.clone()
+        };
+        check(
+            copy(&f(FindingKind::UnknownDevice, Severity::Info, with_vendor)),
+            "New device: Den TV",
+            "Den TV 192.168.1.9",
+            "A device you haven't marked as known: Den TV, Acme.",
+            "Probably something of yours or a visitor's, but worth a look.",
+            "Name it on the Devices screen or mark it as known. If you don't recognise it, change your Wi-Fi password.",
+        );
+        let blank_vendor = FindingDetail {
+            vendor: Some("  ".into()),
+            ..tv.clone()
+        };
+        assert!(
+            copy(&f(FindingKind::UnknownDevice, Severity::Info, blank_vendor))
+                .what
+                .ends_with("Den TV, maker unknown.")
+        );
         check(
             copy(&f(FindingKind::UnknownDevice, Severity::Info, tv)),
             "New device: Den TV",
             "Den TV 192.168.1.9",
-            "A device you haven't marked as known: Den TV.",
+            "A device you haven't marked as known: Den TV, maker unknown.",
             "Probably something of yours or a visitor's, but worth a look.",
             "Name it on the Devices screen or mark it as known. If you don't recognise it, change your Wi-Fi password.",
         );
         let group = FindingDetail {
             count: Some(2),
             macs: vec!["A".into(), "B".into()],
+            ips: vec!["192.168.1.20".into(), "192.168.1.21".into()],
             ..none()
         };
         check(
             copy(&f(FindingKind::PrivateDevices, Severity::Info, group)),
             "2 devices use private addresses",
-            "2 devices",
+            "192.168.1.20, 192.168.1.21",
             "2 devices hide their real hardware address on purpose (a private address).",
             "Phones and laptops often do this. It's normal, but it means NetScope can't tell their maker.",
             "Name them on the Devices screen so they stay recognised.",

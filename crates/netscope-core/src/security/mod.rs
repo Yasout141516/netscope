@@ -114,6 +114,12 @@ pub struct FindingDetail {
     pub security: Option<Security>,
     pub macs: Vec<String>,
     pub count: Option<u32>,
+    #[serde(default)]
+    pub ssid: Option<String>,
+    #[serde(default)]
+    pub vendor: Option<String>,
+    #[serde(default)]
+    pub ips: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
