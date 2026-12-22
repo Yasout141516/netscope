@@ -8,9 +8,7 @@ use netscope_core::monitor::system_clock;
 use netscope_core::report::{IspReport, ReportRequest};
 use netscope_core::store::{DeviceList, StoreError};
 
-use crate::commands::{
-    clamp_tz, get_settings_impl, require_network, COULDNT_READ, NO_NETWORK_YET,
-};
+use crate::commands::{clamp_tz, get_settings_impl, require_network, COULDNT_READ, NO_NETWORK_YET};
 use crate::state::AppState;
 
 const COULDNT_READ_DEVICES: &str = "Couldn't read devices.";

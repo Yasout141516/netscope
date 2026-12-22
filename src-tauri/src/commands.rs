@@ -594,10 +594,7 @@ mod tests {
         assert_eq!(wide, "é".repeat(60));
         // The cap can end on a space; it is trimmed again.
         let name = format!("{} tail", "a".repeat(59));
-        assert_eq!(
-            set_isp_name_impl(&fx.state, name).await,
-            "a".repeat(59)
-        );
+        assert_eq!(set_isp_name_impl(&fx.state, name).await, "a".repeat(59));
     }
 
     #[tokio::test]
@@ -621,10 +618,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.meta.provider.as_deref(), Some("Acme Fibre"));
-        assert_eq!(
-            set_isp_name_impl(&fx.state, " \u{202E} ".into()).await,
-            ""
-        );
+        assert_eq!(set_isp_name_impl(&fx.state, " \u{202E} ".into()).await, "");
         assert_eq!(get_settings_impl(&fx.state).await.isp_name, "");
         let r = crate::reports::get_isp_report_impl(&fx.state, req())
             .await
@@ -1159,10 +1153,7 @@ mod tests {
         assert_eq!(monitor_window(now - 6 * day, 330, now).1, 330);
         // The 8-day edge is kept; one millisecond older is reset.
         assert_eq!(monitor_window(now - 8 * day, 0, now).0, now - 8 * day);
-        assert_eq!(
-            monitor_window(now - 8 * day - 1, 0, now).0,
-            now - WEEK_MS
-        );
+        assert_eq!(monitor_window(now - 8 * day - 1, 0, now).0, now - WEEK_MS);
         assert_eq!(monitor_window(now + 1, 0, now).0, now - WEEK_MS);
         assert_eq!(monitor_window(now, 0, now).0, now);
     }

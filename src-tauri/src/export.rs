@@ -187,10 +187,12 @@ pub async fn export_csv_impl(
         return Ok(ExportOutcome::Cancelled);
     };
     let csv = inventory_csv(&list.devices, tz_offset_min);
-    blocking(move || std::fs::write(&path, csv)).await.map_err(|e| {
-        tracing::warn!(kind = ?e.kind(), "csv export: write failed");
-        format!("{COULDNT_SAVE_CSV} {e}")
-    })?;
+    blocking(move || std::fs::write(&path, csv))
+        .await
+        .map_err(|e| {
+            tracing::warn!(kind = ?e.kind(), "csv export: write failed");
+            format!("{COULDNT_SAVE_CSV} {e}")
+        })?;
     tracing::info!(devices = list.devices.len(), "csv export saved");
     Ok(ExportOutcome::Saved)
 }
