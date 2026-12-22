@@ -644,14 +644,20 @@ export type PortInfo = {
 export type PrintJob = PrintJob_Serialize | PrintJob_Deserialize;
 
 /**  What the print window renders. Only ever sent to the UI. */
-export type PrintJob_Deserialize = ({ Isp: IspReport_Deserialize }) & { Inventory?: never } | ({ Inventory: {
+export type PrintJob_Deserialize = ({ Isp: IspReport_Deserialize }) & { Inventory?: never } | 
+/**  `label`: the network's name as the Overview shows it. */
+({ Inventory: {
 	list: DeviceList_Deserialize,
+	label: string,
 	generated_ms: number,
 } }) & { Isp?: never };
 
 /**  What the print window renders. Only ever sent to the UI. */
-export type PrintJob_Serialize = ({ Isp: IspReport_Serialize }) & { Inventory?: never } | ({ Inventory: {
+export type PrintJob_Serialize = ({ Isp: IspReport_Serialize }) & { Inventory?: never } | 
+/**  `label`: the network's name as the Overview shows it. */
+({ Inventory: {
 	list: DeviceList_Serialize,
+	label: string,
 	generated_ms: number,
 } }) & { Isp?: never };
 

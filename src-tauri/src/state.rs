@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 use netscope_core::diagnose::live::{run_now, LiveConfig, LiveDeps, Progress};
 use netscope_core::diagnose::Verdict;
@@ -19,7 +19,7 @@ use netscope_core::store::{ReadPool, StoreWriter};
 use crate::commands::COULDNT_RUN;
 use crate::devices::{real_deps, DeviceService};
 use crate::events::NetworkChanged;
-use crate::reports::PrintJob;
+use crate::export::ReportsState;
 use crate::single_flight::SingleFlight;
 use crate::wifi::{real_wifi_deps, WifiService};
 
@@ -71,47 +71,6 @@ impl LiveRunner for RealLiveRunner {
 /// The right-now test in flight, keyed by its network: late callers for the
 /// same network join it instead of starting another.
 pub type DiagnosisSlot = SingleFlight<String>;
-
-/// Exports: one at a time, and the hand-over to the print window.
-#[derive(Default)]
-pub struct ReportsState {
-    busy: tokio::sync::Mutex<()>,
-    /// What the print window renders; it takes it once.
-    job: Mutex<Option<PrintJob>>,
-    /// Fired by the print window once it has rendered.
-    ready: Mutex<Option<oneshot::Sender<()>>>,
-}
-
-impl ReportsState {
-    /// The one-export lock, or `None` while another export holds it. The
-    /// lock is released when the guard drops, on every path.
-    pub fn try_begin(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
-        self.busy.try_lock().ok()
-    }
-
-    pub fn set_job(&self, job: PrintJob) {
-        *lock(&self.job) = Some(job);
-    }
-
-    pub fn take_job(&self) -> Option<PrintJob> {
-        lock(&self.job).take()
-    }
-
-    /// Arms the ready signal; a signal armed earlier is dropped.
-    pub fn expect_ready(&self) -> oneshot::Receiver<()> {
-        let (tx, rx) = oneshot::channel();
-        *lock(&self.ready) = Some(tx);
-        rx
-    }
-
-    /// The print window has rendered. A late or repeated call does nothing.
-    pub fn ready(&self) {
-        if let Some(tx) = lock(&self.ready).take() {
-            // The waiter may have timed out and gone.
-            let _ = tx.send(());
-        }
-    }
-}
 
 pub struct AppState {
     pub reads: ReadPool,

@@ -1,9 +1,11 @@
 pub mod commands;
 pub mod devices;
 pub mod events;
+pub mod export;
 pub mod logging;
 pub mod monitor;
 pub mod pdf;
+pub mod print_window;
 pub mod reports;
 pub mod single_flight;
 pub mod state;
@@ -52,11 +54,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::set_isp_name,
         reports::get_isp_report,
         reports::get_inventory,
-        reports::export_isp_pdf,
-        reports::export_inventory_pdf,
-        reports::export_inventory_csv,
-        reports::get_print_job,
-        reports::print_ready,
+        export::export_isp_pdf,
+        export::export_inventory_pdf,
+        export::export_inventory_csv,
+        export::get_print_job,
+        export::print_ready,
         commands::set_network_profile,
         commands::run_diagnosis,
         commands::get_incident_diagnosis,
@@ -83,11 +85,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::set_isp_name,
         reports::get_isp_report,
         reports::get_inventory,
-        reports::export_isp_pdf,
-        reports::export_inventory_pdf,
-        reports::export_inventory_csv,
-        reports::get_print_job,
-        reports::print_ready,
+        export::export_isp_pdf,
+        export::export_inventory_pdf,
+        export::export_inventory_csv,
+        export::get_print_job,
+        export::print_ready,
         commands::set_network_profile,
         commands::run_diagnosis,
         commands::get_incident_diagnosis,
