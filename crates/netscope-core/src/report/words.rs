@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, FixedOffset, Utc};
 
-use super::{minutes_between, IncidentEvidence, IspReport, LayerFigures, ReportMeta, Tally};
+use super::{IncidentEvidence, IspReport, LayerFigures, ReportMeta, Tally};
 use crate::diagnose::{Confidence, Culprit};
 use crate::monitor::Thresholds;
 
@@ -224,9 +224,8 @@ pub fn little_data(recorded_hours: u32) -> String {
 /// The report as plain text for the clipboard. No Markdown; left-out counts
 /// are never in it.
 pub fn plain_text(r: &IspReport) -> String {
-    let tz = r.meta.tz_offset_min;
     let mut lines = vec![
-        title_line(&r.meta),
+        r.title.clone(),
         format!(
             "Provider: {}",
             provider_name(&r.meta).unwrap_or("[PROVIDER]")
@@ -247,8 +246,8 @@ pub fn plain_text(r: &IspReport) -> String {
                 .unwrap_or_default();
             lines.push(format!(
                 "{} · {} · {} · {}{note} · Cause: {}",
-                when_span(i.start_ms, i.end_ms, tz),
-                length(minutes_between(i.start_ms, i.end_ms)),
+                i.when,
+                i.length,
                 if i.outage { "Outage" } else { "Slow" },
                 i.measured,
                 i.cause

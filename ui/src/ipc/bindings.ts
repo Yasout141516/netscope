@@ -425,6 +425,7 @@ export type IspReport = IspReport_Serialize | IspReport_Deserialize;
 
 export type IspReport_Deserialize = {
 	meta: ReportMeta_Deserialize,
+	title: string,
 	/**  Included incidents only, like everything printed. */
 	outages: Tally,
 	slow: Tally,
@@ -440,6 +441,7 @@ export type IspReport_Deserialize = {
 
 export type IspReport_Serialize = {
 	meta: ReportMeta_Serialize,
+	title: string,
 	/**  Included incidents only, like everything printed. */
 	outages: Tally,
 	slow: Tally,
@@ -677,6 +679,10 @@ export type ReportIncident_Deserialize = {
 	id: number,
 	start_ms: number,
 	end_ms: number,
+	/**  `12 Dec 21:31 – 21:43`, local. */
+	when: string,
+	/**  `12 min`. */
+	length: string,
 	outage: boolean,
 	measured: string,
 	cause: string,
@@ -688,6 +694,10 @@ export type ReportIncident_Serialize = {
 	id: number,
 	start_ms: number,
 	end_ms: number,
+	/**  `12 Dec 21:31 – 21:43`, local. */
+	when: string,
+	/**  `12 min`. */
+	length: string,
 	outage: boolean,
 	measured: string,
 	cause: string,

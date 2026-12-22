@@ -176,6 +176,10 @@ pub struct ReportIncident {
     pub id: i64,
     pub start_ms: i64,
     pub end_ms: i64,
+    /// `12 Dec 21:31 – 21:43`, local.
+    pub when: String,
+    /// `12 min`.
+    pub length: String,
     pub outage: bool,
     pub measured: String,
     pub cause: String,
@@ -209,6 +213,7 @@ pub struct ReportMeta {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IspReport {
     pub meta: ReportMeta,
+    pub title: String,
     /// Included incidents only, like everything printed.
     pub outages: Tally,
     pub slow: Tally,
@@ -239,6 +244,7 @@ pub fn build_isp_report(
     let mut left = [0u32; EXCLUSIONS.len()];
     let mut incidents = Vec::new();
     let mut all_high_provider = true;
+    let tz = meta.tz_offset_min;
     for e in &evidence {
         if let Some(x) = exclusion(e, t) {
             left[x as usize] += 1;
@@ -250,15 +256,16 @@ pub fn build_isp_report(
         };
         let outage = is_outage(e.internet_worst_minute_loss);
         let tally = if outage { &mut outages } else { &mut slow };
+        let minutes = minutes_between(e.incident.start_ms, end_ms);
         tally.count += 1;
-        tally.minutes = tally
-            .minutes
-            .saturating_add(minutes_between(e.incident.start_ms, end_ms));
+        tally.minutes = tally.minutes.saturating_add(minutes);
         all_high_provider &= v.culprit == Culprit::Provider && v.confidence == Confidence::High;
         incidents.push(ReportIncident {
             id: e.incident.id,
             start_ms: e.incident.start_ms,
             end_ms,
+            when: words::when_span(e.incident.start_ms, end_ms, tz),
+            length: words::length(minutes),
             outage,
             measured: words::measured_line(e, t),
             cause: words::cause_words(v.culprit, v.confidence).to_string(),
@@ -276,6 +283,7 @@ pub fn build_isp_report(
     let little_data =
         (meta.recorded_hours < LITTLE_DATA_HOURS).then(|| words::little_data(meta.recorded_hours));
     let mut report = IspReport {
+        title: words::title_line(&meta),
         meta,
         outages,
         slow,
@@ -837,6 +845,13 @@ The router figure shows the home network was working: this PC reached its router
 Measured by NetScope on this PC.
 ";
         assert_eq!(r.plain_text, expected);
+        // The preview and the PDF show these same strings.
+        assert_eq!(
+            r.title,
+            "Internet service complaint for Acme: 6 Dec 01:00 to 13 Dec 01:00"
+        );
+        assert_eq!(r.incidents[0].when, "7 Dec 21:31 \u{2013} 21:43");
+        assert_eq!(r.incidents[0].length, "12 min");
         for word in ["left out", "your side", "DNS only", "#", "**"] {
             assert!(!r.plain_text.contains(word), "{word}");
         }
