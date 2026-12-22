@@ -23,13 +23,13 @@ const RECORDED_HOURS_SQL: &str = concat!(
     measured_rows!(),
     " AND minute_ms >= ?2 AND minute_ms <= ?3"
 );
-/// Per kind, over one incident's window, with the kind's worst minute. The
-/// ISP hop is never selected.
+/// Per kind, over one incident's minutes `[?2, ?3)`, with the kind's worst
+/// minute. The ISP hop is never selected.
 const LAYER_FIGURES_SQL: &str = concat!(
     "SELECT kind, SUM(lost), SUM(n), MAX(p95), COUNT(*), MAX(CAST(lost AS REAL) / n) \
      FROM rollup_1m WHERE network_id = ?1 AND ",
     measured_rows!(),
-    " AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY kind"
+    " AND minute_ms >= ?2 AND minute_ms < ?3 GROUP BY kind"
 );
 
 /// One kind's figures: `Σlost / Σn × 100`, the highest p95 and the minute
@@ -378,6 +378,38 @@ mod tests {
         assert!(r.incidents.is_empty());
         assert_eq!(r.left_out.len(), 1);
         assert_eq!(r.left_out[0].reason, Exclusion::YourSide);
+    }
+
+    #[test]
+    fn a_minute_that_starts_at_the_incident_end_is_not_in_the_figures() {
+        let f = fixture();
+        let m = NOW - 2 * HOUR;
+        // Ends at m + 5 min, the first ms of these bad minutes.
+        let id = f.provider_trouble(m);
+        f.rollup("router", m + 5 * MIN, 12, 3, 5.0);
+        f.rollup("internet", m + 5 * MIN, 12, 12, 900.0);
+        f.rollup("dns", m + 5 * MIN, 12, 12, 900.0);
+        let e = incident_evidence(&f.conn, "n", incident_row_of(&f, id), NOW).unwrap();
+        assert_eq!((e.router.minutes, e.router.loss_pct), (5, 0.0));
+        assert_eq!(e.internet.minutes, 5);
+        assert_eq!(e.internet.peak_p95_ms, Some(200.0));
+        assert_eq!(e.internet_worst_minute_loss, Some(0.5));
+        assert_eq!((e.dns.minutes, e.dns.loss_pct), (5, 0.0));
+    }
+
+    #[test]
+    fn an_incident_inside_one_minute_counts_that_minute() {
+        let f = fixture();
+        let t = NOW - HOUR;
+        f.rollup("router", t, 12, 0, 5.0);
+        f.rollup("router", t + MIN, 12, 0, 5.0);
+        let inside = f.incident(t + 10_000, Some(t + 40_000));
+        let e = incident_evidence(&f.conn, "n", incident_row_of(&f, inside), NOW).unwrap();
+        assert_eq!(e.router.minutes, 1);
+        // Zero-length, on a minute boundary.
+        let zero = f.incident(t + MIN, Some(t + MIN));
+        let e = incident_evidence(&f.conn, "n", incident_row_of(&f, zero), NOW).unwrap();
+        assert_eq!(e.router.minutes, 1);
     }
 
     #[tokio::test]

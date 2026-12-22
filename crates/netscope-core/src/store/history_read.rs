@@ -11,7 +11,7 @@ use crate::history::{
 
 use super::diag_read::incident_verdict_sync;
 use super::read::{incident_row, IncidentRow, ReadPool, INCIDENT_COLS};
-use super::rollup::{HOUR_MS, WEEK_MS};
+use super::rollup::{floor_minute, HOUR_MS, WEEK_MS};
 use super::StoreError;
 
 const WEEK_HOURS: usize = 168;
@@ -34,12 +34,12 @@ const RECORDED_MINUTES_SQL: &str = concat!(
     measured_rows!(),
     " AND minute_ms >= ?2 AND minute_ms < ?3 GROUP BY 1"
 );
-/// Worst `lost / n` per minute.
+/// Worst `lost / n` per minute in `[?2, ?3)`.
 const MINUTE_LOSS_SQL: &str = concat!(
     "SELECT minute_ms, MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
      WHERE network_id = ?1 AND ",
     measured_rows!(),
-    " AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY minute_ms ORDER BY minute_ms"
+    " AND minute_ms >= ?2 AND minute_ms < ?3 GROUP BY minute_ms ORDER BY minute_ms"
 );
 const INTERNET_P95_SQL: &str = "SELECT minute_ms, p95 FROM rollup_1m \
      WHERE network_id = ?1 AND kind = 'internet' AND p95 IS NOT NULL \
@@ -98,18 +98,20 @@ pub struct MonitorWeek {
 }
 
 /// Where an incident's window ends: an open one at `now_ms`, a zero-length one
-/// at its start. The Monitor and the report read roll-ups up to here.
+/// at its start. See `incident_minute_span` for the minutes it covers.
 pub(super) fn incident_end_ms(i: &IncidentRow, now_ms: i64) -> i64 {
     i.end_ms.unwrap_or(now_ms).max(i.start_ms)
 }
 
-/// The roll-up minutes an incident overlaps: from the start of the minute it
-/// began in (its start is a 5 s tick time, mid-minute) to its end.
+/// The roll-up minutes an incident overlaps, as `minute_ms` in `[from, to)`:
+/// from the start of the minute it began in (its start is a 5 s tick time,
+/// mid-minute) up to its end. A minute that starts at the end lies wholly
+/// after the incident and is left out; the minute holding the start always
+/// counts, even for a zero-length incident. The Monitor and the report both
+/// read through this.
 pub(super) fn incident_minute_span(i: &IncidentRow, now_ms: i64) -> (i64, i64) {
-    (
-        i.start_ms - i.start_ms.rem_euclid(60_000),
-        incident_end_ms(i, now_ms),
-    )
+    let from = floor_minute(i.start_ms);
+    (from, incident_end_ms(i, now_ms).max(from + 1))
 }
 
 fn monitor_week_sync(
@@ -177,7 +179,7 @@ fn monitor_week_sync(
             let first = minutes_loss.partition_point(|&(m, _)| m < from);
             let worst = minutes_loss[first..]
                 .iter()
-                .take_while(|&&(m, _)| m <= end)
+                .take_while(|&&(m, _)| m < end)
                 .map(|&(_, l)| l)
                 .reduce(f64::max);
             Span {
@@ -363,7 +365,13 @@ mod tests {
             incident_minute_span(&row(m + 35_000, Some(m + 90_000)), 0),
             (m, m + 90_000)
         );
-        assert_eq!(incident_minute_span(&row(m, Some(m)), 0), (m, m));
+        // Zero-length on a boundary: its own minute, and no other.
+        assert_eq!(incident_minute_span(&row(m, Some(m)), 0), (m, m + 1));
+        // Ends on a boundary: the minute starting there is left out.
+        assert_eq!(
+            incident_minute_span(&row(m + 5_000, Some(m + 120_000)), 0),
+            (m, m + 120_000)
+        );
         // Open: ends at now. Zero-length: ends at its start.
         assert_eq!(
             incident_minute_span(&row(m + 5_000, None), m + 70_000),
@@ -410,6 +418,37 @@ mod tests {
         let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
         assert!(w.events[0].outage);
         assert_eq!(w.cells[10].state, CellState::Outage);
+    }
+
+    #[tokio::test]
+    async fn a_bad_minute_that_starts_at_the_incident_end_is_not_counted() {
+        let f = fixture();
+        let t = FROM + 10 * HOUR_MS;
+        f.rollup("n", "internet", t, 12, 0, 20.0);
+        f.rollup("n", "internet", t + 60_000, 12, 0, 20.0);
+        // Wholly after the incident, which ends on this minute's first ms.
+        f.rollup("n", "internet", t + 120_000, 12, 6, 20.0);
+        f.incident("n", t, Some(t + 120_000));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert!(!w.events[0].outage);
+        assert_eq!(w.cells[10].state, CellState::Slow);
+    }
+
+    #[tokio::test]
+    async fn an_incident_inside_one_minute_counts_that_minute() {
+        let f = fixture();
+        let t = FROM + 10 * HOUR_MS;
+        f.rollup("n", "internet", t, 12, 6, 20.0);
+        f.incident("n", t + 10_000, Some(t + 40_000));
+        // Zero-length, on a minute boundary.
+        let u = FROM + 20 * HOUR_MS;
+        f.rollup("n", "internet", u, 12, 6, 20.0);
+        f.incident("n", u, Some(u));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert_eq!(w.events.len(), 2);
+        assert!(w.events.iter().all(|e| e.outage));
+        assert_eq!(w.cells[10].state, CellState::Outage);
+        assert_eq!(w.cells[20].state, CellState::Outage);
     }
 
     #[tokio::test]
