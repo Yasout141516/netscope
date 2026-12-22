@@ -383,10 +383,16 @@ struct Control {
 }
 
 /// The control endpoint of the best-ranked allowlisted service, its URL
-/// joined to `base` and accepted only when its host is the gateway.
+/// joined to the description's `<URLBase>` (UPnP 1.0) or else to `base`, the
+/// LOCATION, and accepted only when its host is the gateway. A `<URLBase>`
+/// that fails the LOCATION's own check (http, a strict IPv4 host equal to
+/// the gateway, no user info) is ignored.
 fn find_control(description: &[u8], base: &str, gateway: Ipv4Addr) -> Option<Control> {
     let toks = tokens(description)?;
     let leaves = leaves(&toks);
+    let base = leaf(&leaves, "URLBase")
+        .filter(|u| http_host(u) == Some(gateway))
+        .unwrap_or(base);
     // A type and a URL only pair up inside one `<service>`.
     leaves
         .chunk_by(|a, b| a.service == b.service)
@@ -760,6 +766,70 @@ mod tests {
         );
         let other = description("urn:schemas-upnp-org:service:Layer3Forwarding:1", "/x");
         assert_eq!(control_url(other.as_bytes(), base, GW), None);
+    }
+
+    /// A description whose root names `url_base` in `<URLBase>`.
+    fn with_url_base(url_base: &str, control: &str) -> String {
+        description(SERVICES[1], control).replacen(
+            "<device>",
+            &format!("<URLBase>{url_base}</URLBase><device>"),
+            1,
+        )
+    }
+
+    #[test]
+    fn url_base_on_the_gateway_is_used_for_relative_control_urls() {
+        let base = "http://192.168.1.1:5000/desc.xml";
+        for (url_base, ctl, want) in [
+            (
+                "http://192.168.1.1:49152/",
+                "/ctl",
+                "http://192.168.1.1:49152/ctl",
+            ),
+            (
+                "http://192.168.1.1:49152",
+                "ctl",
+                "http://192.168.1.1:49152/ctl",
+            ),
+            (
+                "http://192.168.1.1:49152/igd/",
+                "ctl",
+                "http://192.168.1.1:49152/igd/ctl",
+            ),
+            // An absolute controlURL needs no base.
+            (
+                "http://192.168.1.1:49152/",
+                "http://192.168.1.1:6000/c",
+                "http://192.168.1.1:6000/c",
+            ),
+        ] {
+            let d = with_url_base(url_base, ctl);
+            assert_eq!(
+                control_url(d.as_bytes(), base, GW).as_deref(),
+                Some(want),
+                "{url_base} {ctl}"
+            );
+        }
+    }
+
+    #[test]
+    fn url_base_off_the_gateway_is_ignored_for_the_location() {
+        let base = "http://192.168.1.1:5000/desc.xml";
+        for url_base in [
+            "http://10.0.0.5:49152/",
+            "http://evil.example/",
+            "http://192.168.1.1@10.0.0.5/",
+            "https://192.168.1.1:49152/",
+            "http://3232235777/",
+            "",
+        ] {
+            let d = with_url_base(url_base, "/ctl");
+            assert_eq!(
+                control_url(d.as_bytes(), base, GW).as_deref(),
+                Some("http://192.168.1.1:5000/ctl"),
+                "{url_base}"
+            );
+        }
     }
 
     #[test]
