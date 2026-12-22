@@ -146,7 +146,8 @@ pub async fn export_pdf_impl(
     };
     // A path that can't be written is the user's to fix; the print dialog
     // wouldn't help.
-    let created = probe(&path).map_err(|e| {
+    let probe_path = path.clone();
+    let created = blocking(move || probe(&probe_path)).await.map_err(|e| {
         tracing::warn!(kind = ?e.kind(), "pdf export: path not writable");
         format!("{COULDNT_SAVE_PDF} {e}")
     })?;
@@ -157,7 +158,11 @@ pub async fn export_pdf_impl(
     };
     tracing::warn!(error = %e, elapsed = ?started.elapsed(), "pdf export failed; trying the print dialog");
     if created {
-        remove_if_empty(&path);
+        let _ = blocking(move || {
+            remove_if_empty(&path);
+            Ok(())
+        })
+        .await;
     }
     match printer.fallback(job).await {
         Ok(()) => Ok(ExportOutcome::PrintDialog),
@@ -182,7 +187,7 @@ pub async fn export_csv_impl(
         return Ok(ExportOutcome::Cancelled);
     };
     let csv = inventory_csv(&list.devices, tz_offset_min);
-    std::fs::write(&path, csv).map_err(|e| {
+    blocking(move || std::fs::write(&path, csv)).await.map_err(|e| {
         tracing::warn!(kind = ?e.kind(), "csv export: write failed");
         format!("{COULDNT_SAVE_CSV} {e}")
     })?;
@@ -234,6 +239,15 @@ async fn pick(
             tracing::warn!(error = %e, "save dialog task failed");
             None
         })
+}
+
+/// Runs file I/O on a blocking thread; a task that panicked is an error.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(io::Error::other(e)))
 }
 
 /// Checks the picked path can be written without truncating a file that is
