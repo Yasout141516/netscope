@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/Button';
 import { HourChart } from '../components/HourChart';
@@ -49,18 +49,38 @@ function logLines(events: Event[], now: number): { ts: number; when: string; tex
 }
 
 export function Monitor() {
-  const query = useMonitorWeek();
-  const week = query.data;
   const networkId = useNetwork()?.network_id ?? null;
   const [outagesOnly, setOutagesOnly] = useState(false);
-  const [selection, setSelection] = useState<Selection>(null);
-  // A selection belongs to the network it was made on.
-  useEffect(() => setSelection(null), [networkId]);
-  const toggle = () => setOutagesOnly((v) => !v);
+  const toggle = useCallback(() => setOutagesOnly((v) => !v), []);
   useHotkeys({ o: toggle });
+  // A selection belongs to the network it was made on: another network starts afresh.
+  return <MonitorBody key={networkId ?? ''} outagesOnly={outagesOnly} onToggle={toggle} />;
+}
+
+function MonitorBody({ outagesOnly, onToggle: toggle }: { outagesOnly: boolean; onToggle: () => void }) {
+  const query = useMonitorWeek();
+  const week = query.data;
+  const [selection, setSelection] = useState<Selection>(null);
+  const selectHour = useCallback((index: number) => setSelection({ kind: 'hour', index }), []);
+  // Worked out once per fetched week, not on every hover or selection.
+  const derived = useMemo(() => {
+    if (!week) return null;
+    const now = Date.now();
+    return {
+      now,
+      log: logLines(week.events, now),
+      takeaway: eveningTakeaway(week.evening_p95_ms, week.daytime_p95_ms),
+      titles: new Map(week.events.flatMap((e) => (e.headline ? [[e.incident.id, e.headline] as const] : []))),
+    };
+  }, [week]);
+  const selectedEvent = selection?.kind === 'event' ? week?.events.find((e) => e.incident.id === selection.id) : undefined;
+  const span = useMemo(
+    () => (selectedEvent ? { startMs: selectedEvent.incident.start_ms, endMs: selectedEvent.incident.end_ms ?? null } : null),
+    [selectedEvent],
+  );
 
   const heading = <h1 className={styles.h1}>Monitor</h1>;
-  if (!week) {
+  if (!week || !derived) {
     return (
       <div className={styles.layout}>
         <div className={styles.content}>
@@ -75,13 +95,9 @@ export function Monitor() {
     );
   }
 
-  const now = Date.now();
+  const { now, log, takeaway, titles } = derived;
   const events = outagesOnly ? week.events.filter((e) => e.outage) : week.events;
-  const takeaway = eveningTakeaway(week.evening_p95_ms, week.daytime_p95_ms);
-  const log = logLines(week.events, now);
-  const titles = new Map(week.events.flatMap((e) => (e.headline ? [[e.incident.id, e.headline] as const] : [])));
   const selectedHour = selection?.kind === 'hour' ? selection.index : null;
-  const selectedEvent = selection?.kind === 'event' ? week.events.find((e) => e.incident.id === selection.id) : undefined;
 
   return (
     <div className={styles.layout}>
@@ -95,8 +111,7 @@ export function Monitor() {
         {query.isError && <p role="alert" className={styles.error}>{errorText(query.error)}</p>}
 
         <p className={styles.status}>
-          <span className={`${styles.dot} ${styles[weekTone(week.events)]}`} aria-hidden="true" />
-          {statusLine(week)}
+          <StatusLabel tone={weekTone(week.events)} text={statusLine(week)} />
         </p>
 
         <section className={styles.panel} aria-labelledby="grid-h">
@@ -107,8 +122,8 @@ export function Monitor() {
             outagesOnly={outagesOnly}
             selected={selectedHour}
             titles={titles}
-            span={selectedEvent ? { startMs: selectedEvent.incident.start_ms, endMs: selectedEvent.incident.end_ms ?? null } : null}
-            onSelect={(index) => setSelection({ kind: 'hour', index })}
+            span={span}
+            onSelect={selectHour}
           />
         </section>
 

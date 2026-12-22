@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { cellWord, hourLabel, hourStart, weekdayName } from '../screens/monitorFormat';
 import styles from './WeekGrid.module.css';
 
@@ -17,7 +18,8 @@ type Props = {
 const HOUR_LABELS = [0, 6, 12, 18, 23];
 const LEGEND = ['Normal', 'Slow', 'Outage', 'NotRecorded'] as const;
 
-export function WeekGrid({ fromMs, cells, outagesOnly, selected, titles, span, onSelect }: Props) {
+/** Memoised: pass a stable `onSelect`, `titles` and `span`, and a hover elsewhere never re-renders 168 cells. */
+export const WeekGrid = memo(function WeekGrid({ fromMs, cells, outagesOnly, selected, titles, span, onSelect }: Props) {
   const days = Math.ceil(cells.length / 24);
   return (
     <div className={styles.grid}>
@@ -67,4 +69,4 @@ export function WeekGrid({ fromMs, cells, outagesOnly, selected, titles, span, o
       </div>
     </div>
   );
-}
+});

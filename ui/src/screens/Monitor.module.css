@@ -48,21 +48,6 @@
   font-size: 14px;
   color: var(--text2);
 }
-.dot {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.ok {
-  background: var(--ok);
-}
-.warn {
-  background: var(--warn);
-}
-.bad {
-  background: var(--bad);
-}
 .badText {
   color: var(--bad);
 }

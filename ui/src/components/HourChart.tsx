@@ -23,7 +23,7 @@ export function HourChart({ hours, thresholdMs }: Props) {
   const max = Math.max(20, Math.ceil(Math.max(0, thresholdMs, ...values.filter((v): v is number => v != null)) / 20) * 20);
   const pct = hover == null ? 0 : ((hover + 0.5) / n) * 100;
   const h = hover == null ? null : hours[hover];
-  const hh = (i: number) => `${String(hours[i]?.hour ?? i).padStart(2, '0')}:00`;
+  const hh = h ? `${String(h.hour).padStart(2, '0')}:00` : '';
   return (
     <div className={chart.box}>
       <div className={styles.legend}>
@@ -37,11 +37,11 @@ export function HourChart({ hours, thresholdMs }: Props) {
             <div key={i} data-hour={i} className={chart.col} onMouseOver={() => setHover(i)} />
           ))}
         </div>
-        {h && hover != null && (
+        {h && (
           <>
             <div className={chart.cursor} style={{ left: `${pct}%` }} />
             <div className={`${chart.tip} mono`} style={{ left: `${pct > 62 ? pct - 24 : pct + 1.5}%` }}>
-              {h.p95_ms == null ? `${hh(hover)} · no data` : `${hh(hover)} · p95 ${Math.round(h.p95_ms)} ms · ${h.minutes} min`}
+              {h.p95_ms == null ? `${hh} · no data` : `${hh} · p95 ${Math.round(h.p95_ms)} ms · ${h.minutes} min`}
             </div>
           </>
         )}
