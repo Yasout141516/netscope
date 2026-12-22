@@ -237,10 +237,10 @@ fn clean_isp_name(name: &str) -> String {
 
 /// Stores the provider name and returns what was stored; an empty result
 /// clears it.
-pub async fn set_isp_name_impl(state: &AppState, name: String) -> Result<String, String> {
+pub async fn set_isp_name_impl(state: &AppState, name: String) -> String {
     let stored = clean_isp_name(&name);
     write_through(state, |s| s.writer.set_setting(KEY_ISP_NAME, &stored)).await;
-    Ok(stored)
+    stored
 }
 
 /// Refused as `HOME_NEEDS_ROUTER_ID` for a network identified only by its
@@ -455,7 +455,7 @@ pub async fn set_density(state: State<'_, AppState>, density: Density) -> Result
 
 #[tauri::command]
 pub async fn set_isp_name(state: State<'_, AppState>, name: String) -> Result<String, String> {
-    set_isp_name_impl(&state, name).await
+    Ok(set_isp_name_impl(&state, name).await)
 }
 
 #[tauri::command]
@@ -584,21 +584,19 @@ mod tests {
     #[tokio::test]
     async fn isp_name_is_trimmed_cleaned_and_capped() {
         let fx = fixture();
-        let stored = set_isp_name_impl(&fx.state, "  Acme\u{202E} Fibre  ".into())
-            .await
-            .unwrap();
+        let stored = set_isp_name_impl(&fx.state, "  Acme\u{202E} Fibre  ".into()).await;
         assert_eq!(stored, "Acme Fibre");
         assert_eq!(get_settings_impl(&fx.state).await.isp_name, "Acme Fibre");
-        let long = set_isp_name_impl(&fx.state, "x".repeat(200)).await.unwrap();
+        let long = set_isp_name_impl(&fx.state, "x".repeat(200)).await;
         assert_eq!(long.chars().count(), 60);
         assert_eq!(get_settings_impl(&fx.state).await.isp_name, long);
         // Counted in characters: a multi-byte name is never cut inside one.
-        let wide = set_isp_name_impl(&fx.state, "é".repeat(100)).await.unwrap();
+        let wide = set_isp_name_impl(&fx.state, "é".repeat(100)).await;
         assert_eq!(wide, "é".repeat(60));
         // The cap can end on a space; it is trimmed again.
         let name = format!("{} tail", "a".repeat(59));
         assert_eq!(
-            set_isp_name_impl(&fx.state, name).await.unwrap(),
+            set_isp_name_impl(&fx.state, name).await,
             "a".repeat(59)
         );
     }
@@ -619,17 +617,13 @@ mod tests {
         assert_eq!(r.meta.provider, None);
         assert_eq!(r.meta.network_label, "Home Wi-Fi");
         assert_eq!(r.meta.tz_offset_min, 840, "offset clamped");
-        set_isp_name_impl(&fx.state, " Acme Fibre ".into())
-            .await
-            .unwrap();
+        set_isp_name_impl(&fx.state, " Acme Fibre ".into()).await;
         let r = crate::reports::get_isp_report_impl(&fx.state, req())
             .await
             .unwrap();
         assert_eq!(r.meta.provider.as_deref(), Some("Acme Fibre"));
         assert_eq!(
-            set_isp_name_impl(&fx.state, " \u{202E} ".into())
-                .await
-                .unwrap(),
+            set_isp_name_impl(&fx.state, " \u{202E} ".into()).await,
             ""
         );
         assert_eq!(get_settings_impl(&fx.state).await.isp_name, "");

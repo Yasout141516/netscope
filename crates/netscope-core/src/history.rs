@@ -225,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn grid_span_and_now_boundaries_are_exclusive() {
+    fn grid_span_ends_are_exclusive_and_now_is_inclusive() {
         // Cell 1 is [H, 2H). A span ending at H or starting at 2H misses it.
         let s = [span(0, H, false), span(2 * H, 3 * H, true)];
         let g = grid_states(0, 3, 10 * H, &s, &[1, 1, 1]);

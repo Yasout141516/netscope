@@ -476,6 +476,10 @@ mod tests {
         }
     }
 
+    fn assert_lock_released(state: &AppState) {
+        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+    }
+
     fn job() -> PrintJob {
         PrintJob::Inventory {
             list: DeviceList {
@@ -509,7 +513,7 @@ mod tests {
         assert_eq!(dialog.asked().len(), 1);
         assert!(printer.printed().is_empty());
         assert_eq!(printer.fallbacks(), 0);
-        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
@@ -559,7 +563,7 @@ mod tests {
             printer.jobs.lock().unwrap().as_slice(),
             [PrintJob::Inventory { label, .. }] if label == LABEL
         ));
-        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
@@ -572,7 +576,7 @@ mod tests {
         assert_eq!(printer.printed(), vec![path.clone()]);
         assert_eq!(printer.fallbacks(), 1);
         assert!(!path.exists(), "the empty probe file is removed");
-        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
@@ -603,7 +607,7 @@ mod tests {
         assert_eq!(r, Err(COULDNT_OPEN_PRINT_DIALOG.to_string()));
         assert_eq!(COULDNT_OPEN_PRINT_DIALOG, "Couldn't open the print dialog.");
         assert_eq!(printer.fallbacks(), 1);
-        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
@@ -664,7 +668,7 @@ mod tests {
         assert!(!e.contains("no such folder"), "no path in the message: {e}");
         assert!(printer.printed().is_empty());
         assert_eq!(printer.fallbacks(), 0);
-        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
@@ -675,7 +679,7 @@ mod tests {
         let r = export_inventory(&state, dialog.clone(), &FakePrinter::ok()).await;
         assert_eq!(r, Err(INVENTORY_NOT_HOME.to_string()));
         assert!(dialog.asked().is_empty());
-        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
@@ -708,7 +712,7 @@ mod tests {
         assert_eq!(written, inventory_csv(&devices, MAX_TZ_OFFSET_MIN));
         assert!(written.starts_with('\u{feff}'));
         assert_eq!(written.lines().count(), 3, "a header and two devices");
-        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
@@ -719,7 +723,7 @@ mod tests {
         let r = export_csv_impl(&state, dialog.clone(), 0).await;
         assert_eq!(r, Err(INVENTORY_NOT_HOME.to_string()));
         assert!(dialog.asked().is_empty());
-        assert!(state.reports.try_begin().is_ok(), "the lock is released");
+        assert_lock_released(&state);
     }
 
     #[tokio::test]
