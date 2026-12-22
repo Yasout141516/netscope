@@ -202,7 +202,12 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
     let extra_gateway = gateway.filter(|g| facts.devices.iter().all(|d| d.mac != g.mac));
     let mut nothing_risky = true;
     let mut checked_any = false;
-    for d in facts.devices.iter().chain(extra_gateway).filter(|d| d.online) {
+    for d in facts
+        .devices
+        .iter()
+        .chain(extra_gateway)
+        .filter(|d| d.online)
+    {
         checked_any = true;
         let mut push = |kind, port: u16, sev| {
             out.push(finding(
@@ -713,7 +718,12 @@ mod tests {
     #[test]
     fn offline_devices_feed_no_port_rules_but_still_count_as_unknown() {
         // An offline row keeps the ports it had when last seen: stale, so no finding.
-        let mut gone = dev("G", "192.168.1.30", DeviceKind::Camera, &[23, 445, 21, 3389]);
+        let mut gone = dev(
+            "G",
+            "192.168.1.30",
+            DeviceKind::Camera,
+            &[23, 445, 21, 3389],
+        );
         gone.online = false;
         gone.known = false;
         let mut phone = dev("P", "192.168.1.31", DeviceKind::Phone, &[]);

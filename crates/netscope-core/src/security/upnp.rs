@@ -123,7 +123,12 @@ fn discover(gateway: Ipv4Addr, deadline: Instant) -> Discovery {
 }
 
 /// Search from a socket bound to `bind`, sending to `to`.
-fn discover_via(bind: SocketAddr, to: SocketAddr, gateway: Ipv4Addr, deadline: Instant) -> Discovery {
+fn discover_via(
+    bind: SocketAddr,
+    to: SocketAddr,
+    gateway: Ipv4Addr,
+    deadline: Instant,
+) -> Discovery {
     let couldnt = |step: &str, e: std::io::Error| {
         tracing::warn!(step, kind = ?e.kind(), "upnp discovery couldn't run");
         Discovery::CouldNotProbe
@@ -1089,7 +1094,9 @@ mod tests {
             Discovery::NotFound
         );
         let mut buf = [0u8; 512];
-        quiet.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        quiet
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
         let (n, _) = quiet.recv_from(&mut buf).unwrap();
         assert!(buf[..n].starts_with(b"M-SEARCH * HTTP/1.1\r\n"));
     }
