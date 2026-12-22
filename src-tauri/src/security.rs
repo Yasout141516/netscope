@@ -72,7 +72,8 @@ pub struct SecurityView {
 
 /// Looks for a UPnP gateway at the router. The real one sends packets; tests
 /// inject a fake so they never touch the network. `None` means the probe
-/// itself failed to run, which says nothing about the router.
+/// itself failed to run (no socket, no search sent, a panicked task), which
+/// says nothing about the router.
 pub trait UpnpProbe: Send + Sync {
     fn probe(
         &self,
@@ -100,6 +101,7 @@ impl UpnpProbe for RealUpnp {
                     tracing::warn!(panicked = e.is_panic(), "upnp probe task failed");
                 })
                 .ok()
+                .flatten()
         })
     }
 }

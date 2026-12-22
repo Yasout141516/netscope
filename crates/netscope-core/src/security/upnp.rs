@@ -83,43 +83,89 @@ fn deadline_after(d: Duration) -> Instant {
 }
 
 /// Look for a UPnP gateway at `gateway` and read its port mappings.
-/// Blocking: call from `spawn_blocking`.
-pub fn probe(gateway: Ipv4Addr, limits: &ProbeLimits) -> UpnpResult {
+/// Blocking: call from `spawn_blocking`. `None` when the probe couldn't run
+/// (no socket, or no search went out), which says nothing about the router.
+pub fn probe(gateway: Ipv4Addr, limits: &ProbeLimits) -> Option<UpnpResult> {
     let total = deadline_after(limits.total);
     let ssdp_deadline = deadline_after(limits.ssdp_wait).min(total);
-    match discover(gateway, ssdp_deadline) {
-        Some(location) => read_gateway(gateway, &location, limits, total),
-        None => UpnpResult::NotFound,
+    probe_from(discover(gateway, ssdp_deadline), gateway, limits, total)
+}
+
+fn probe_from(
+    discovery: Discovery,
+    gateway: Ipv4Addr,
+    limits: &ProbeLimits,
+    total: Instant,
+) -> Option<UpnpResult> {
+    match discovery {
+        Discovery::Found(location) => Some(read_gateway(gateway, &location, limits, total)),
+        Discovery::NotFound => Some(UpnpResult::NotFound),
+        Discovery::CouldNotProbe => None,
     }
 }
 
 // ---------------------------------------------------------------- SSDP
 
-fn discover(gateway: Ipv4Addr, deadline: Instant) -> Option<String> {
-    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+/// What SSDP discovery learnt.
+#[derive(Debug, PartialEq, Eq)]
+enum Discovery {
+    /// The gateway's description URL.
+    Found(String),
+    /// The search went out and the gateway didn't answer in time.
+    NotFound,
+    /// The search never went out: no socket, or every send failed.
+    CouldNotProbe,
+}
+
+fn discover(gateway: Ipv4Addr, deadline: Instant) -> Discovery {
+    let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+    discover_via(any, SocketAddr::from(SSDP_GROUP), gateway, deadline)
+}
+
+/// Search from a socket bound to `bind`, sending to `to`.
+fn discover_via(bind: SocketAddr, to: SocketAddr, gateway: Ipv4Addr, deadline: Instant) -> Discovery {
+    let couldnt = |step: &str, e: std::io::Error| {
+        tracing::warn!(step, kind = ?e.kind(), "upnp discovery couldn't run");
+        Discovery::CouldNotProbe
+    };
+    let socket = match UdpSocket::bind(bind) {
+        Ok(s) => s,
+        Err(e) => return couldnt("bind", e),
+    };
+    let mut last_err = None;
+    let mut sent = false;
     for st in SSDP_TARGETS {
         let msg = format!(
             "M-SEARCH * HTTP/1.1\r\nHOST: {}:{}\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n",
             SSDP_GROUP.0, SSDP_GROUP.1
         );
-        let _ = socket.send_to(msg.as_bytes(), SSDP_GROUP);
+        match socket.send_to(msg.as_bytes(), to) {
+            Ok(_) => sent = true,
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if !sent {
+        let e = last_err.unwrap_or_else(|| ErrorKind::Other.into());
+        return couldnt("send", e);
     }
     let mut buf = [0u8; 2048];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return None;
+            return Discovery::NotFound;
         }
-        socket.set_read_timeout(Some(left)).ok()?;
+        if let Err(e) = socket.set_read_timeout(Some(left)) {
+            return couldnt("timeout", e);
+        }
         match socket.recv_from(&mut buf) {
             Ok((n, SocketAddr::V4(from))) => {
                 if let Some(loc) = parse_ssdp_reply(*from.ip(), &buf[..n], gateway) {
-                    return Some(loc);
+                    return Discovery::Found(loc);
                 }
             }
             Ok(_) => {}
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                return None
+                return Discovery::NotFound
             }
             // Anything else (an oversized datagram, a reset) is one bad
             // packet; the deadline still bounds the loop.
@@ -973,6 +1019,84 @@ mod tests {
         assert_eq!(
             parse_ssdp_reply(GW, reply, GW).as_deref(),
             Some("http://192.168.1.1:5000/d.xml")
+        );
+    }
+
+    /// A deadline `ms` from now.
+    fn soon(ms: u64) -> Instant {
+        deadline_after(Duration::from_millis(ms))
+    }
+
+    #[test]
+    fn discovery_that_cannot_bind_cannot_probe() {
+        // 192.0.2.1 (TEST-NET-1) is on no interface of this PC.
+        let bind = SocketAddr::from(([192, 0, 2, 1], 0));
+        let to = SocketAddr::from((LOCAL, 1900));
+        assert_eq!(
+            discover_via(bind, to, LOCAL, soon(2_000)),
+            Discovery::CouldNotProbe
+        );
+    }
+
+    #[test]
+    fn discovery_that_cannot_send_cannot_probe_and_does_not_wait() {
+        // An IPv4 socket can't send to an IPv6 address: every send fails.
+        let bind = SocketAddr::from((LOCAL, 0));
+        let to: SocketAddr = "[::1]:1900".parse().unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            discover_via(bind, to, LOCAL, soon(2_000)),
+            Discovery::CouldNotProbe
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn discovery_with_no_reply_is_not_found() {
+        // Something listens, so the search goes out, but it never answers.
+        let quiet = UdpSocket::bind((LOCAL, 0)).unwrap();
+        let to = quiet.local_addr().unwrap();
+        let bind = SocketAddr::from((LOCAL, 0));
+        assert_eq!(
+            discover_via(bind, to, LOCAL, soon(200)),
+            Discovery::NotFound
+        );
+        let mut buf = [0u8; 512];
+        quiet.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let (n, _) = quiet.recv_from(&mut buf).unwrap();
+        assert!(buf[..n].starts_with(b"M-SEARCH * HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn discovery_takes_the_gateways_reply() {
+        let gateway = UdpSocket::bind((LOCAL, 0)).unwrap();
+        let to = gateway.local_addr().unwrap();
+        let answer = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            gateway
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let (_, from) = gateway.recv_from(&mut buf).unwrap();
+            gateway
+                .send_to(&ssdp("http://127.0.0.1:5000/d.xml"), from)
+                .unwrap();
+        });
+        let bind = SocketAddr::from((LOCAL, 0));
+        assert_eq!(
+            discover_via(bind, to, LOCAL, soon(2_000)),
+            Discovery::Found("http://127.0.0.1:5000/d.xml".into())
+        );
+        answer.join().unwrap();
+    }
+
+    #[test]
+    fn a_probe_that_could_not_run_makes_no_claim() {
+        let l = limits();
+        let at = soon(1_000);
+        assert_eq!(probe_from(Discovery::CouldNotProbe, LOCAL, &l, at), None);
+        assert_eq!(
+            probe_from(Discovery::NotFound, LOCAL, &l, at),
+            Some(UpnpResult::NotFound)
         );
     }
 
