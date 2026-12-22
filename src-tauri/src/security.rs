@@ -334,7 +334,12 @@ pub async fn set_finding_status_impl(
 pub async fn open_router_page_impl(state: &AppState, opener: &dyn UrlOpener) -> Result<(), String> {
     let id = home_network(state)?;
     let list = read_devices(state, &id).await?;
-    let router = list.router().ok_or_else(|| NO_ROUTER.to_string())?;
+    // The router the check would judge; a replaced router keeps its stored
+    // row, so the first Router row by IP may be the old one. Any stored
+    // router only when none is online.
+    let router = gateway(&list.devices)
+        .or_else(|| list.router())
+        .ok_or_else(|| NO_ROUTER.to_string())?;
     let ip: Ipv4Addr = router.ip.parse().map_err(|_| NO_ROUTER.to_string())?;
     let scheme = if router.has_port(443) {
         "https"
@@ -389,6 +394,8 @@ mod tests {
     use netscope_core::discover::mac::format_mac;
     use netscope_core::discover::scan::ScanDeps;
     use netscope_core::model::Profile;
+    use netscope_core::monitor::IfaceSource;
+    use netscope_core::net::iface::{IfaceError, IfaceInfo};
     use netscope_core::security::{Finding, FindingDetail};
     use netscope_core::wifi::FakeWifi;
     use tokio::sync::Notify;
@@ -486,6 +493,16 @@ mod tests {
 
     /// What the next device scan finds.
     fn set_lan(state: &AppState, lan: FakeLan, ports: FakePorts) -> Arc<FakeLan> {
+        set_lan_via(state, lan, ports, Arc::new(HomeIface))
+    }
+
+    /// What the next device scan finds, with this PC's adapter `iface`.
+    fn set_lan_via(
+        state: &AppState,
+        lan: FakeLan,
+        ports: FakePorts,
+        iface: Arc<dyn IfaceSource>,
+    ) -> Arc<FakeLan> {
         let lan = Arc::new(lan);
         let ports = Arc::new(ports);
         let scan_lan = Arc::clone(&lan);
@@ -493,9 +510,20 @@ mod tests {
             lan: scan_lan.clone(),
             names: Arc::new(FakeNames::default()),
             ports: ports.clone(),
-            iface: Arc::new(HomeIface),
+            iface: iface.clone(),
         }));
         lan
+    }
+
+    /// The home adapter after the router was replaced by one at .254.
+    struct NewRouterIface;
+
+    impl IfaceSource for NewRouterIface {
+        fn current(&self) -> Result<IfaceInfo, IfaceError> {
+            let mut info = HomeIface.current()?;
+            info.gateway = Some(ip(254));
+            Ok(info)
+        }
     }
 
     fn home_fx() -> Fx {
@@ -938,6 +966,35 @@ mod tests {
             Err("Couldn't find your router in the scan.".to_string())
         );
         assert_eq!(opener.urls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn open_router_page_opens_the_online_router_not_a_replaced_one() {
+        let fx = home_fx();
+        run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        // The router at .1 was replaced by one at .254; the old row stays,
+        // offline, and sorts first.
+        set_lan_via(
+            &fx.state,
+            FakeLan::default()
+                .answer(ip(254), mac(254))
+                .answer(ip(20), mac(20)),
+            FakePorts::default().open(ip(254), 80),
+            Arc::new(NewRouterIface),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
+        assert!(list
+            .router()
+            .is_some_and(|r| r.ip == "192.168.0.1" && !r.online));
+        let opener = FakeOpener::default();
+        open_router_page_impl(&fx.state, &opener).await.unwrap();
+        assert_eq!(*opener.urls.lock().unwrap(), vec!["http://192.168.0.254"]);
     }
 
     #[tokio::test]
