@@ -1,6 +1,7 @@
 //! The single writer thread, its message types and the retry buffer.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -136,7 +137,7 @@ impl RetryBuffer {
 }
 
 /// Work other than sample batches that must go through the single writer.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) enum WriterJob {
     SetProfile {
         network_id: NetworkId,
@@ -161,6 +162,47 @@ pub(crate) enum WriterJob {
     Device(DeviceJob),
     /// Wi-Fi scan tables; one transaction per job.
     Wifi(WifiJob),
+}
+
+/// Shown in logs: the kind and ids only. Setting values, device and Wi-Fi
+/// payloads, trace addresses and paths are redacted.
+impl fmt::Debug for WriterJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriterJob::SetProfile {
+                network_id,
+                profile,
+            } => f
+                .debug_struct("SetProfile")
+                .field("network_id", network_id)
+                .field("profile", profile)
+                .finish(),
+            WriterJob::SetSetting { key, .. } => f
+                .debug_struct("SetSetting")
+                .field("key", key)
+                .field("value", &format_args!("<redacted>"))
+                .finish(),
+            WriterJob::RecordTrace { network_id, trace } => f
+                .debug_struct("RecordTrace")
+                .field("network_id", network_id)
+                .field("hops", &trace.hops.len())
+                .finish(),
+            WriterJob::RecordDump {
+                network_id,
+                from_ms,
+                to_ms,
+                ..
+            } => f
+                .debug_struct("RecordDump")
+                .field("network_id", network_id)
+                .field("from_ms", from_ms)
+                .field("to_ms", to_ms)
+                .field("dir", &format_args!("<redacted>"))
+                .finish(),
+            WriterJob::Device(_) => f.write_str("Device(<redacted>)"),
+            WriterJob::Wifi(_) => f.write_str("Wifi(<redacted>)"),
+        }
+    }
 }
 
 enum Msg {
@@ -763,6 +805,24 @@ fn write_batch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn job_debug_output_redacts_names_and_values() {
+        use super::super::device_write::DeviceJob;
+        let setting = WriterJob::SetSetting {
+            key: "isp_name".into(),
+            value: "Acme Fibre".into(),
+        };
+        let rename = WriterJob::Device(DeviceJob::Rename {
+            network_id: "n".into(),
+            mac: [1, 2, 3, 4, 5, 6],
+            name: Some("Kitchen TV".into()),
+        });
+        let text = format!("{setting:?} {rename:?}");
+        assert!(text.contains("isp_name"), "{text}");
+        assert!(!text.contains("Acme"), "{text}");
+        assert!(!text.contains("Kitchen"), "{text}");
+    }
+
     use super::*;
     use crate::model::{LayerState, Sample, SampleKind};
     use crate::monitor::detector::CloseReason;

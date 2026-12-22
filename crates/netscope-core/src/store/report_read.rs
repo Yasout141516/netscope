@@ -56,6 +56,20 @@ fn incident_evidence(
     incident: IncidentRow,
     now_ms: i64,
 ) -> Result<IncidentEvidence, StoreError> {
+    // An ongoing incident is left out as Ongoing before anything else is
+    // looked at, so none of its figures or its verdict are read.
+    if incident.end_ms.is_none() {
+        let none = || figures(0, 0, None, 0);
+        return Ok(IncidentEvidence {
+            incident,
+            vpn: false,
+            verdict: None,
+            router: none(),
+            internet: none(),
+            dns: none(),
+            internet_worst_minute_loss: None,
+        });
+    }
     let (start, end) = incident_minute_span(&incident, now_ms);
     let (mut router, mut internet, mut dns) = Default::default();
     {
@@ -71,7 +85,8 @@ fn incident_evidence(
             match kind.as_str() {
                 "router" => router = Some(f),
                 "internet" => internet = Some(f),
-                _ => dns = Some(f),
+                "dns" => dns = Some(f),
+                _ => {}
             }
         }
     }
@@ -266,6 +281,13 @@ mod tests {
             .unwrap();
         assert_eq!(r.incidents.len(), 1, "left out: {:?}", r.left_out);
         assert_eq!(r.incidents[0].id, id);
+        assert_eq!(d.verdict.confidence, crate::diagnose::Confidence::High);
+        let e = incident_evidence(&f.conn, "n", incident_row_of(&f, id), NOW).unwrap();
+        let v = e.verdict.expect("a verdict of record");
+        assert_eq!(
+            (v.culprit, v.confidence),
+            (d.verdict.culprit, d.verdict.confidence)
+        );
         assert_eq!(
             r.incidents[0].cause,
             crate::report::words::cause_words(d.verdict.culprit, d.verdict.confidence)
@@ -368,6 +390,46 @@ mod tests {
         assert!(r.incidents.is_empty());
         assert_eq!(r.left_out.len(), 1);
         assert_eq!(r.left_out[0].reason, Exclusion::YourSide);
+    }
+
+    #[tokio::test]
+    async fn another_networks_rollups_do_not_reach_the_figures() {
+        let f = fixture();
+        f.conn
+            .execute(
+                "INSERT INTO networks VALUES ('m', 'Other', 'home', ?1, ?1)",
+                [NOW - 40 * 24 * HOUR],
+            )
+            .unwrap();
+        let t = NOW - HOUR;
+        for kind in ["router", "internet", "dns"] {
+            f.conn
+                .execute(
+                    "INSERT INTO rollup_1m VALUES ('m',?1,?2,12,12,900.0,900.0,900.0)",
+                    params![kind, t],
+                )
+                .unwrap();
+        }
+        let id = f.incident(t, Some(t + MIN));
+        let e = incident_evidence(&f.conn, "n", incident_row_of(&f, id), NOW).unwrap();
+        for fig in [&e.router, &e.internet, &e.dns] {
+            assert_eq!((fig.minutes, fig.peak_p95_ms), (0, None));
+        }
+        assert_eq!(e.internet_worst_minute_loss, None);
+    }
+
+    #[test]
+    fn an_unreadable_verdict_is_none_and_the_incident_is_left_out_as_no_verdict() {
+        let f = fixture();
+        let t = NOW - HOUR;
+        let id = f.incident(t, Some(t + MIN));
+        // Read under another network's id: no verdict of record can be had.
+        let e = incident_evidence(&f.conn, "other", incident_row_of(&f, id), NOW).unwrap();
+        assert!(e.verdict.is_none());
+        assert_eq!(
+            crate::report::exclusion(&e, &Thresholds::default()),
+            Some(Exclusion::NoVerdict)
+        );
     }
 
     #[tokio::test]

@@ -11,9 +11,9 @@ use netscope_core::store::{DeviceList, StoreError};
 use crate::commands::{
     require_network, COULDNT_READ, KEY_ISP_NAME, MAX_TZ_OFFSET_MIN, NO_NETWORK_YET,
 };
-use crate::devices::list_devices_impl;
 use crate::state::AppState;
 
+const COULDNT_READ_DEVICES: &str = "Couldn't read devices.";
 pub const INVENTORY_NOT_HOME: &str = "Inventory is available on networks you've marked as home.";
 
 /// The ISP report for the current network. `tz_offset_min` is clamped to
@@ -57,7 +57,15 @@ pub async fn get_inventory_impl(state: &AppState) -> Result<DeviceList, String> 
     if !home {
         return Err(INVENTORY_NOT_HOME.to_string());
     }
-    list_devices_impl(state).await
+    // The gated id, not whatever is current by now.
+    state
+        .reads
+        .devices(&id, system_clock()())
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, "device read failed");
+            COULDNT_READ_DEVICES.to_string()
+        })
 }
 
 #[tauri::command]

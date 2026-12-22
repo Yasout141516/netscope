@@ -404,6 +404,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loss_in_the_minute_the_incident_starts_in_counts_toward_an_outage() {
+        let f = fixture();
+        let m = FROM + 10 * HOUR_MS;
+        // Starts 35 s into the minute that holds all of the loss.
+        f.rollup("n", "internet", m, 12, 6, 20.0);
+        f.rollup("n", "internet", m + 60_000, 12, 0, 20.0);
+        f.incident("n", m + 35_000, Some(m + 120_000));
+        let w = f.pool.monitor_week("n", FROM, 0, now()).await.unwrap();
+        assert!(w.events[0].outage);
+        assert_eq!(w.cells[10].state, CellState::Outage);
+    }
+
+    #[tokio::test]
     async fn incident_starting_before_the_window_is_listed_once() {
         let f = fixture();
         let id = f.incident("n", FROM - 5 * HOUR_MS, Some(FROM + 2 * HOUR_MS));

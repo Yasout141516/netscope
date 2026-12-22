@@ -13,6 +13,7 @@ use crate::model::{Sample, SampleKind};
 use crate::monitor::Thresholds;
 use crate::net::isp::RouteTrace;
 
+use super::history_read::incident_end_ms;
 use super::read::{bucket, incident_row, mean, IncidentRow, BUCKETS, INCIDENT_COLS};
 use super::rollup::{floor_minute, DAY_MS, MINUTE_MS, SAMPLE_RETENTION_MS};
 use super::StoreError;
@@ -491,7 +492,7 @@ fn verdict_of_record(
         .ok_or(StoreError::NotFound)?;
     let start = incident.start_ms;
     let closed = incident.end_ms.is_some();
-    let end = incident.end_ms.unwrap_or(now_ms).max(start);
+    let end = incident_end_ms(&incident, now_ms);
     let mode = if closed { Mode::Past } else { Mode::Now };
     // While raw samples cover the window the verdict is recomputed, so
     // engine fixes still apply. Once only roll-ups are left, the verdict
