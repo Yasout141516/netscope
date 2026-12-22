@@ -62,4 +62,3 @@ export function InventoryReport({ list, generatedMs, label, tzOffsetMin = localT
     </article>
   );
 }
-

@@ -1,4 +1,4 @@
-﻿import type { Band, IspReport_Serialize, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, MonitorWeek_Serialize, Overview_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
+import type { Band, IspReport_Serialize, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, MonitorWeek_Serialize, Overview_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
 import type { Status } from '../ipc/client';
 
 /** Fixed clock for fixtures: 2026-12-14 15:00:00 UTC. */
@@ -350,7 +350,7 @@ export function monitorWeekFixture(overrides: Partial<MonitorWeek_Serialize> = {
   const [outage, slow] = incidentsFixture();
   const cells: MonitorWeek_Serialize['cells'] = Array.from({ length: 168 }, (_, i) => ({
     state: i < 24 ? 'NotRecorded' : i > nowIndex ? 'Future' : 'Normal',
-    minutes: i < 24 ? 0 : i > nowIndex ? 0 : 60,
+    minutes: i < 24 || i > nowIndex ? 0 : 60,
     incident_id: null,
   }));
   cells[index(outage.start_ms)] = { state: 'Outage', minutes: 58, incident_id: outage.id };
