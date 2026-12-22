@@ -1,4 +1,4 @@
-﻿import type { IspReport as IspReportData } from '../ipc/bindings';
+import type { IspReport as IspReportData } from '../ipc/bindings';
 import { latencyWords, lengthWords, reportClock, reportDate, reportDay } from './format';
 import styles from './Report.module.css';
 

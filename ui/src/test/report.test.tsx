@@ -1,7 +1,11 @@
-﻿import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { beforeEach } from 'vitest';
 import { InventoryReport } from '../report/InventoryReport';
+import { PrintApp, resetPrintJobForTests } from '../report/PrintApp';
 import { IspReport } from '../report/IspReport';
 import { devicesFixture, ispReportFixture } from './fixtures';
+import { invoke, mockInvoke } from './tauriMock';
 
 const stat = (label: string) => screen.getByText(label).parentElement!;
 
@@ -54,12 +58,12 @@ test('IspReport falls back to your provider when none is set', () => {
 
 test('IspReport never prints the left-out counts', () => {
   const { container } = render(
-    <IspReport report={ispReportFixture({ left_out: [{ reason: 'YourSide', count: 4 }, { reason: 'DnsOnly', count: 7 }] })} />,
+    <IspReport report={ispReportFixture({ left_out: [{ reason: 'YourSide', count: 4 }, { reason: 'DnsOnly', count: 913 }] })} />,
   );
   const text = container.textContent ?? '';
   expect(text).not.toMatch(/left out|your side|DNS only|resolver/i);
   expect(text).not.toContain('YourSide');
-  expect(text).not.toContain('7');
+  expect(text).not.toContain('913');
 });
 
 test('IspReport shows Not determined as written', () => {
@@ -89,3 +93,55 @@ test('InventoryReport skips hidden devices', () => {
 });
 
 
+
+beforeEach(resetPrintJobForTests);
+const calls = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd).length;
+
+test('PrintApp renders the job in Paper and then calls print_ready', async () => {
+  mockInvoke('get_print_job', () => ({ Inventory: { list: devicesFixture(), generated_ms: Date.UTC(2026, 11, 13, 9, 0), label: 'HomeNet' } }));
+  mockInvoke('print_ready', null);
+  render(<PrintApp />);
+  expect(await screen.findByRole('heading', { name: 'Network inventory: HomeNet' })).toBeInTheDocument();
+  expect(document.documentElement.dataset.theme).toBe('paper');
+  await waitFor(() => expect(calls('print_ready')).toBe(1));
+  const order = invoke.mock.calls.map((c) => c[0]);
+  expect(order.indexOf('get_print_job')).toBeLessThan(order.indexOf('print_ready'));
+});
+
+test('PrintApp renders an ISP job', async () => {
+  mockInvoke('get_print_job', () => ({ Isp: ispReportFixture() }));
+  mockInvoke('print_ready', null);
+  render(<PrintApp />);
+  expect(await screen.findByText('Not determined')).toBeInTheDocument();
+  await waitFor(() => expect(calls('print_ready')).toBe(1));
+});
+
+test('PrintApp with no job still calls print_ready', async () => {
+  mockInvoke('get_print_job', null);
+  mockInvoke('print_ready', null);
+  render(<PrintApp />);
+  expect(await screen.findByText('Nothing to print.')).toBeInTheDocument();
+  await waitFor(() => expect(calls('print_ready')).toBe(1));
+});
+
+test('PrintApp reads the job once across StrictMode and a second mount', async () => {
+  let first = true;
+  mockInvoke('get_print_job', () => {
+    const v = first ? { Isp: ispReportFixture() } : null;
+    first = false;
+    return v;
+  });
+  mockInvoke('print_ready', null);
+  const view = render(
+    <StrictMode>
+      <PrintApp />
+    </StrictMode>,
+  );
+  await screen.findByText('Not determined');
+  await waitFor(() => expect(calls('print_ready')).toBe(1));
+  view.unmount();
+  render(<PrintApp />);
+  expect(await screen.findByText('Not determined')).toBeInTheDocument();
+  expect(calls('get_print_job')).toBe(1);
+  expect(calls('print_ready')).toBe(1);
+});

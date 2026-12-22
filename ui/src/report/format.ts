@@ -1,4 +1,4 @@
-﻿const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** A UTC date that reads as local wall-clock time at `tzOffsetMin` (minutes east of UTC). */
 const local = (ms: number, tzOffsetMin: number) => new Date(ms + tzOffsetMin * 60_000);

@@ -1,4 +1,4 @@
-﻿import type { DeviceList } from '../ipc/bindings';
+import type { DeviceList } from '../ipc/bindings';
 import { KIND_LABEL } from '../screens/devicesFormat';
 import { reportDate, reportDay } from './format';
 import styles from './Report.module.css';
@@ -6,13 +6,13 @@ import styles from './Report.module.css';
 type Props = {
   list: DeviceList;
   generatedMs: number;
-  /** The network's name; the device list does not carry one. */
-  label?: string;
+  /** The network's name as the Overview shows it. */
+  label: string;
   tzOffsetMin?: number;
 };
 
 /** Every device seen on the network on an A4 page, always in Paper. Hidden devices are left out. */
-export function InventoryReport({ list, generatedMs, label = 'your network', tzOffsetMin = -new Date().getTimezoneOffset() }: Props) {
+export function InventoryReport({ list, generatedMs, label, tzOffsetMin = -new Date().getTimezoneOffset() }: Props) {
   const devices = list.devices.filter((d) => !d.hidden);
   return (
     <article className={styles.paper} data-theme="paper" data-preview="paper">
@@ -46,7 +46,7 @@ export function InventoryReport({ list, generatedMs, label = 'your network', tzO
               <td>{d.vendor ?? (d.private_mac ? 'Private MAC' : '\u2013')}</td>
               <td>{KIND_LABEL[d.kind]}</td>
               <td className={styles.mono}>{reportDay(d.first_seen_ms, tzOffsetMin)}</td>
-              <td className={styles.ports}>{d.ports.length ? d.ports.map((p) => `${p.port} ${p.label}`).join(', ') : 'None'}</td>
+              <td>{d.ports.length ? d.ports.map((p) => `${p.port} ${p.label}`).join(', ') : 'None'}</td>
             </tr>
           ))}
         </tbody>

@@ -1,4 +1,4 @@
-﻿/* Paper tokens come from tokens.css ([data-preview=paper]); the wrapper never inherits the app theme. */
+/* Paper tokens come from tokens.css ([data-preview=paper]); the wrapper never inherits the app theme. */
 .paper {
   box-sizing: border-box;
   width: 210mm;
@@ -34,7 +34,6 @@
 .outage { color: var(--bad); font-weight: 500; }
 .slow { color: var(--warn); font-weight: 500; }
 .note { display: block; margin-top: 2px; color: var(--muted); }
-.ports { white-space: pre-line; }
 
 .h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
 .small { margin: 0; font-size: 12px; line-height: 18px; color: var(--muted); }
@@ -46,4 +45,4 @@
   .paper { width: auto; min-height: 0; padding: 0; }
 }
 
-tr { break-inside: avoid; }
+.table tr { break-inside: avoid; }
