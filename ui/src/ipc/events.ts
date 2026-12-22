@@ -5,6 +5,7 @@ import type { Network } from './client';
 import { DEVICE_KEYS } from './devices';
 import { HISTORY_KEYS } from './history';
 import { REPORT_KEYS } from './reports';
+import { SECURITY_KEY } from './security';
 import { WIFI_KEYS } from './wifi';
 
 /** Keeps the TanStack cache current from backend events. Returns the unsubscribe. */
@@ -47,6 +48,7 @@ export function startIpcSync(qc: QueryClient): () => void {
       qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: next });
       void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
       void qc.invalidateQueries({ queryKey: WIFI_KEYS.view });
+      void qc.invalidateQueries({ queryKey: SECURITY_KEY });
       // The week and the reports are keyed by network: the new network's are read fresh.
       refreshOverview();
     }),
@@ -60,6 +62,8 @@ export function startIpcSync(qc: QueryClient): () => void {
     events.devicesChanged.listen(() => {
       void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
       void qc.invalidateQueries({ queryKey: REPORT_KEYS.inventoryAll });
+      // A scan's end (and a rename) changes what the security view lists.
+      void qc.invalidateQueries({ queryKey: SECURITY_KEY });
     }),
     events.deviceScan.listen((e) => qc.setQueryData(DEVICE_KEYS.scanProgress, e.payload)),
   ];

@@ -1,6 +1,6 @@
 import { act, screen } from '@testing-library/react';
 import { vi } from 'vitest';
-import { devicesFixture, inventoryFixture, ispReportFixture, monitorWeekFixture, overviewFixture, settingsFixture, statusFixture, wifiFixture } from './fixtures';
+import { devicesFixture, inventoryFixture, ispReportFixture, monitorWeekFixture, overviewFixture, securityViewFixture, settingsFixture, statusFixture, wifiFixture } from './fixtures';
 
 type Handler = unknown | ((args: Record<string, unknown> | undefined) => unknown);
 
@@ -82,4 +82,8 @@ export function resetTauriMock(): void {
   mockInvoke('export_isp_pdf', 'Saved');
   mockInvoke('export_inventory_pdf', 'Saved');
   mockInvoke('export_inventory_csv', 'Saved');
+  mockInvoke('get_security', () => securityViewFixture());
+  mockInvoke('run_security_check', () => securityViewFixture());
+  mockInvoke('set_finding_status', () => securityViewFixture());
+  mockInvoke('open_router_page', null);
 }

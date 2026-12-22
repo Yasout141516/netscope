@@ -42,3 +42,9 @@
 .pinned {
   margin-top: auto;
 }
+
+.badge {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--warn);
+}

@@ -41,6 +41,9 @@ for (const theme of themes) {
       } else if (route === '/reports') {
         await page.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
         await page.getByRole('heading', { name: /^Internet service complaint/ }).waitFor();
+      } else if (route === '/security') {
+        await page.getByRole('button', { name: 'Telnet is open on Living room TV' }).waitFor();
+        await page.getByRole('heading', { name: 'Exposure by device' }).waitFor();
       } else if (route === '/diagnose') {
         await page.getByText('It was your provider. Your Wi-Fi and router were fine.').waitFor();
       } else {

@@ -5,6 +5,7 @@ import { Monitor } from './screens/Monitor';
 import { Overview } from './screens/Overview';
 import { Placeholder } from './screens/Placeholder';
 import { Reports } from './screens/Reports';
+import { Security } from './screens/Security';
 import { Wifi } from './screens/Wifi';
 
 export type NavItem = { path: string; label: string; milestone: number | null };
@@ -22,7 +23,7 @@ export const NAV: NavItem[] = [
 ];
 
 /** Screens with their own route; the rest of NAV shows the placeholder. */
-const BUILT = new Set(['/', '/devices', '/diagnose', '/wifi', '/monitor', '/reports']);
+const BUILT = new Set(['/', '/devices', '/diagnose', '/wifi', '/monitor', '/reports', '/security']);
 
 export function AppRoutes() {
   return (
@@ -33,6 +34,7 @@ export function AppRoutes() {
       <Route path="/wifi" element={<Wifi />} />
       <Route path="/monitor" element={<Monitor />} />
       <Route path="/reports" element={<Reports />} />
+      <Route path="/security" element={<Security />} />
       {NAV.filter((n) => !BUILT.has(n.path)).map((n) => (
         <Route key={n.path} path={n.path} element={<Placeholder item={n} />} />
       ))}

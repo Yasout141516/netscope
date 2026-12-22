@@ -1,4 +1,5 @@
 import { NavLink } from 'react-router-dom';
+import { useSecurityView } from '../ipc/security';
 import { NAV } from '../routes';
 import styles from './Sidebar.module.css';
 
@@ -9,6 +10,8 @@ const GROUPS: { heading: string; paths: string[] }[] = [
 ];
 
 export function Sidebar() {
+  // Open Review findings; no badge off a Home network, where the view is refused.
+  const openReview = useSecurityView().data?.open_review ?? 0;
   const link = (path: string, pinned = false) => {
     const item = NAV.find((n) => n.path === path)!;
     return (
@@ -19,6 +22,7 @@ export function Sidebar() {
         className={({ isActive }) => [styles.link, isActive ? styles.on : '', pinned ? styles.pinned : ''].join(' ').trim()}
       >
         {item.label}
+        {path === '/security' && openReview > 0 && <span className={`${styles.badge} mono`}>{openReview}</span>}
       </NavLink>
     );
   };
