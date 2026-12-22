@@ -71,9 +71,13 @@ pub struct SecurityView {
 }
 
 /// Looks for a UPnP gateway at the router. The real one sends packets; tests
-/// inject a fake so they never touch the network.
+/// inject a fake so they never touch the network. `None` means the probe
+/// itself failed to run, which says nothing about the router.
 pub trait UpnpProbe: Send + Sync {
-    fn probe(&self, gateway: Ipv4Addr) -> Pin<Box<dyn Future<Output = UpnpResult> + Send + '_>>;
+    fn probe(
+        &self,
+        gateway: Ipv4Addr,
+    ) -> Pin<Box<dyn Future<Output = Option<UpnpResult>> + Send + '_>>;
 }
 
 /// Opens a URL in the default browser.
@@ -85,14 +89,17 @@ pub trait UrlOpener: Send + Sync {
 pub struct RealUpnp;
 
 impl UpnpProbe for RealUpnp {
-    fn probe(&self, gateway: Ipv4Addr) -> Pin<Box<dyn Future<Output = UpnpResult> + Send + '_>> {
+    fn probe(
+        &self,
+        gateway: Ipv4Addr,
+    ) -> Pin<Box<dyn Future<Output = Option<UpnpResult>> + Send + '_>> {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || probe(gateway, &ProbeLimits::default()))
                 .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "upnp probe task failed");
-                    UpnpResult::NotFound
+                .inspect_err(|e| {
+                    tracing::warn!(panicked = e.is_panic(), "upnp probe task failed");
                 })
+                .ok()
         })
     }
 }
@@ -183,6 +190,8 @@ async fn build_view(state: &AppState, id: &str) -> Result<SecurityView, String> 
         stale: checked_ms.is_none_or(|c| now - c > STALE_AFTER_MS),
         devices_checked: shown().count() as u32,
         has_router: list.devices.iter().any(|d| d.kind == DeviceKind::Router),
+        // The rules emit a WPS finding exactly when they were given Wi-Fi
+        // facts, so this says whether the Wi-Fi was read in the last check.
         wifi_checked: has_kind(FindingKind::WpsOn) || has_kind(FindingKind::WpsOff),
         open_review: stored
             .iter()
@@ -240,7 +249,7 @@ pub async fn run_security_check_impl(
         .cloned();
     let devices: Vec<DeviceRow> = list.devices.into_iter().filter(|d| !d.hidden).collect();
     let upnp_result = match gateway.as_ref().and_then(|g| g.ip.parse::<Ipv4Addr>().ok()) {
-        Some(ip) => Some(upnp.probe(ip).await),
+        Some(ip) => upnp.probe(ip).await,
         None => None,
     };
     let wifi = wifi_facts(state, &id).await;
@@ -315,8 +324,9 @@ pub async fn open_router_page_impl(state: &AppState, opener: &dyn UrlOpener) -> 
     } else {
         "http"
     };
-    opener.open(&format!("{scheme}://{ip}")).map_err(|e| {
-        tracing::warn!(error = %e, "opening the router page failed");
+    // The error text may carry the URL, so it is not logged.
+    opener.open(&format!("{scheme}://{ip}")).map_err(|_| {
+        tracing::warn!("couldn't open the router page");
         COULDNT_OPEN.to_string()
     })
 }
@@ -376,6 +386,8 @@ mod tests {
         calls: AtomicUsize,
         asked: Mutex<Vec<Ipv4Addr>>,
         result: Option<UpnpResult>,
+        /// The probe task itself fails.
+        fails: bool,
         /// Runs while the probe is "on the network".
         during: Option<Box<dyn Fn() + Send + Sync>>,
         entered: Notify,
@@ -386,7 +398,7 @@ mod tests {
         fn probe(
             &self,
             gateway: Ipv4Addr,
-        ) -> Pin<Box<dyn Future<Output = UpnpResult> + Send + '_>> {
+        ) -> Pin<Box<dyn Future<Output = Option<UpnpResult>> + Send + '_>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 self.asked.lock().unwrap().push(gateway);
@@ -397,7 +409,10 @@ mod tests {
                 if let Some(release) = &self.release {
                     release.notified().await;
                 }
-                self.result.clone().unwrap_or(UpnpResult::NotFound)
+                if self.fails {
+                    return None;
+                }
+                Some(self.result.clone().unwrap_or(UpnpResult::NotFound))
             })
         }
     }
@@ -590,6 +605,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_probe_makes_no_claim_about_upnp() {
+        let fx = home_fx();
+        let upnp = FakeUpnp {
+            fails: true,
+            ..FakeUpnp::default()
+        };
+        let v = run_security_check_impl(&fx.state, &upnp).await.unwrap();
+        assert_eq!(upnp.calls.load(Ordering::SeqCst), 1);
+        assert!(v.checked_ms.is_some());
+        assert!(v
+            .findings
+            .iter()
+            .all(|f| !matches!(f.kind, FindingKind::UpnpOff | FindingKind::UpnpOn)));
+        assert!(v.findings.iter().any(|f| f.kind == FindingKind::PortTelnet));
+    }
+
+    #[tokio::test]
+    async fn wifi_checked_follows_whether_the_wifi_was_read() {
+        use netscope_core::wifi::{test_bss, CurrentLink};
+        let fx = home_fx();
+        let v = run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        assert!(!v.wifi_checked);
+        assert!(v
+            .findings
+            .iter()
+            .all(|f| !matches!(f.kind, FindingKind::WpsOn | FindingKind::WpsOff)));
+        // Now the radio reports a current SSID and a stored scan saw it.
+        let link = CurrentLink {
+            ssid: Some("Home".into()),
+            bssid: Some("AA:BB:CC:00:00:01".into()),
+            rssi_dbm: -50,
+            link_mbps: Some(300),
+            channel: Some(6),
+            band: None,
+        };
+        fx.state.wifi.set_deps(WifiDeps {
+            api: Arc::new(FakeWifi::new().current(Ok(link))),
+            iface: Arc::new(|| None),
+        });
+        fx.state
+            .writer
+            .wifi_job(netscope_core::store::WifiJob::RecordScan {
+                network_id: NET.into(),
+                run: netscope_core::store::ScanRun {
+                    ts_ms: system_clock()(),
+                    duration_ms: 10,
+                    your_ssid: Some("Home".into()),
+                    your_bssid: None,
+                },
+                bss: vec![test_bss(Some("Home"), "AA:BB:CC:00:00:01", 6, -50)],
+            });
+        fx.state.writer.flush();
+        let v = run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        assert!(v.wifi_checked);
+        assert!(v
+            .findings
+            .iter()
+            .any(|f| matches!(f.kind, FindingKind::WpsOn | FindingKind::WpsOff)));
+    }
+
+    #[tokio::test]
     async fn stale_after_an_hour() {
         let fx = home_fx();
         assert!(view_of(&fx).await.stale, "no check yet");
@@ -646,6 +726,45 @@ mod tests {
         let v = view_of(&fx).await;
         let f = v.findings.iter().find(|f| f.kind == FindingKind::UpnpOff);
         assert_eq!(f.unwrap().status, FindingStatus::Open);
+    }
+
+    #[tokio::test]
+    async fn statuses_fit_the_finding() {
+        let fx = home_fx();
+        run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        let (kind, target) = (FindingKind::PortTelnet, format_mac(mac(20)));
+        let status_of = |v: &SecurityView| {
+            v.findings
+                .iter()
+                .find(|f| f.kind == kind && f.target == target)
+                .unwrap()
+                .status
+        };
+        // Known on a port finding marks the finding only, not the device.
+        let v = set_finding_status_impl(&fx.state, kind, target.clone(), FindingStatus::Known)
+            .await
+            .unwrap();
+        assert_eq!(status_of(&v), FindingStatus::Known);
+        let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
+        assert!(!list.devices.iter().find(|d| d.mac == target).unwrap().known);
+        // A mark can be undone.
+        let v = set_finding_status_impl(&fx.state, kind, target.clone(), FindingStatus::Open)
+            .await
+            .unwrap();
+        assert_eq!(status_of(&v), FindingStatus::Open);
+        // Ok rows take no status at all, re-opening included.
+        assert_eq!(
+            set_finding_status_impl(
+                &fx.state,
+                FindingKind::UpnpOff,
+                "router".into(),
+                FindingStatus::Open
+            )
+            .await,
+            Err("This finding can't be marked.".to_string())
+        );
     }
 
     #[tokio::test]
