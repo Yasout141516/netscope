@@ -151,7 +151,8 @@ pub struct WifiFacts {
 /// Everything the rules look at. Input only; never stored or sent to the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SecurityFacts {
-    /// Hidden devices already removed by the caller.
+    /// Hidden devices already removed by the caller. Offline ones stay: the
+    /// port rules skip them, the unknown-device rules don't.
     pub devices: Vec<DeviceRow>,
     pub gateway: Option<DeviceRow>,
     pub wifi: Option<WifiFacts>,

@@ -185,7 +185,8 @@ async fn build_view(state: &AppState, id: &str) -> Result<SecurityView, String> 
         Some(r) => (Some(r.checked_ms), r.findings),
         None => (None, Vec::new()),
     };
-    let shown = || list.devices.iter().filter(|d| !d.hidden);
+    // Online only: an offline row's ports are as old as its last sighting.
+    let shown = || list.devices.iter().filter(|d| !d.hidden && d.online);
     let has_kind = |k: FindingKind| stored.iter().any(|f| f.finding.kind == k);
     Ok(SecurityView {
         checked_ms,
@@ -455,17 +456,7 @@ mod tests {
         let (writer, _) = open_store(&path, 0).unwrap();
         let reads = ReadPool::open(&path).unwrap();
         let state = AppState::new(reads, Arc::new(writer));
-        let lan = Arc::new(lan);
-        let ports = Arc::new(ports);
-        {
-            let lan = Arc::clone(&lan);
-            state.devices.set_deps(Arc::new(move || ScanDeps {
-                lan: lan.clone(),
-                names: Arc::new(FakeNames::default()),
-                ports: ports.clone(),
-                iface: Arc::new(HomeIface),
-            }));
-        }
+        let lan = set_lan(&state, lan, ports);
         state.wifi.set_deps(WifiDeps {
             api: Arc::new(FakeWifi::new()),
             iface: Arc::new(|| None),
@@ -477,6 +468,20 @@ mod tests {
             state,
             lan,
         }
+    }
+
+    /// What the next device scan finds.
+    fn set_lan(state: &AppState, lan: FakeLan, ports: FakePorts) -> Arc<FakeLan> {
+        let lan = Arc::new(lan);
+        let ports = Arc::new(ports);
+        let scan_lan = Arc::clone(&lan);
+        state.devices.set_deps(Arc::new(move || ScanDeps {
+            lan: scan_lan.clone(),
+            names: Arc::new(FakeNames::default()),
+            ports: ports.clone(),
+            iface: Arc::new(HomeIface),
+        }));
+        lan
     }
 
     fn home_fx() -> Fx {
@@ -621,6 +626,37 @@ mod tests {
             .iter()
             .all(|f| !matches!(f.kind, FindingKind::UpnpOff | FindingKind::UpnpOn)));
         assert!(v.findings.iter().any(|f| f.kind == FindingKind::PortTelnet));
+    }
+
+    #[tokio::test]
+    async fn an_offline_device_is_not_judged_counted_or_listed() {
+        let fx = home_fx();
+        run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        // .20 is gone by the next check; its stored row still says Telnet.
+        set_lan(
+            &fx.state,
+            FakeLan::default().answer(ip(1), GW),
+            FakePorts::default().open(ip(1), 80),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let v = run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        let gone = format_mac(mac(20));
+        let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
+        let row = list.devices.iter().find(|d| d.mac == gone).unwrap();
+        assert!(!row.online && row.ports.iter().any(|p| p.port == 23));
+        assert!(v.findings.iter().all(|f| f.kind != FindingKind::PortTelnet));
+        assert!(v.findings.iter().any(|f| f.kind == FindingKind::PortsOk));
+        assert_eq!(v.devices_checked, 1);
+        assert!(v.exposure.iter().all(|r| r.mac != gone));
+        // Still a device the owner hasn't approved.
+        assert!(v
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::UnknownDevice && f.target == gone));
     }
 
     #[tokio::test]

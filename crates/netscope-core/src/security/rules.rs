@@ -193,10 +193,12 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
     }
 
     // 5.5 Risky ports. The gateway is included even if the caller left it out of `devices`.
+    // Only online devices: an offline row keeps the ports it had when last seen,
+    // and this check's scan refreshed only the devices it found.
     let extra_gateway = gateway.filter(|g| facts.devices.iter().all(|d| d.mac != g.mac));
     let mut nothing_risky = true;
     let mut checked_any = false;
-    for d in facts.devices.iter().chain(extra_gateway) {
+    for d in facts.devices.iter().chain(extra_gateway).filter(|d| d.online) {
         checked_any = true;
         let mut push = |kind, port: u16, sev| {
             out.push(finding(
@@ -238,7 +240,9 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
         ));
     }
 
-    // 5.6 Unknown devices. The router is never "new".
+    // 5.6 Unknown devices. The router is never "new". Offline devices count:
+    // a device the owner hasn't approved is still unapproved while it is away,
+    // and a phone that drops off for one check must not reopen a Known group.
     let mut private: Vec<&DeviceRow> = Vec::new();
     for d in facts
         .devices
@@ -700,6 +704,41 @@ mod tests {
         let u: Vec<_> = of_kind(&f, FindingKind::UnknownDevice);
         assert_eq!(u[0].detail.vendor.as_deref(), Some("Acme"));
         assert_eq!(u[1].detail.vendor, None);
+    }
+
+    #[test]
+    fn offline_devices_feed_no_port_rules_but_still_count_as_unknown() {
+        // An offline row keeps the ports it had when last seen: stale, so no finding.
+        let mut gone = dev("G", "192.168.1.30", DeviceKind::Camera, &[23, 445, 21, 3389]);
+        gone.online = false;
+        gone.known = false;
+        let mut phone = dev("P", "192.168.1.31", DeviceKind::Phone, &[]);
+        phone.online = false;
+        phone.known = false;
+        phone.private_mac = true;
+        let f = evaluate(&facts(vec![gone.clone(), phone.clone()]));
+        for k in [
+            FindingKind::PortTelnet,
+            FindingKind::PortSmb,
+            FindingKind::PortFtp,
+            FindingKind::PortRdp,
+            // Nothing online was checked, so nothing can be said to be fine either.
+            FindingKind::PortsOk,
+        ] {
+            assert!(of_kind(&f, k).is_empty(), "{k:?} in {f:?}");
+        }
+        // Still a device the owner hasn't approved, and still in the private group.
+        assert_eq!(one(&f, FindingKind::UnknownDevice).target, "G");
+        assert_eq!(one(&f, FindingKind::PrivateDevices).detail.macs, ["P"]);
+
+        // An offline router is not judged on its ports either.
+        let mut fx = facts(vec![dev("T", "192.168.1.2", DeviceKind::Tv, &[])]);
+        let mut gw = dev("R", "192.168.1.1", DeviceKind::Router, &[23]);
+        gw.online = false;
+        fx.gateway = Some(gw);
+        let f = evaluate(&fx);
+        assert!(of_kind(&f, FindingKind::PortTelnet).is_empty());
+        assert_eq!(one(&f, FindingKind::PortsOk).severity, Severity::Ok);
     }
 
     #[test]
