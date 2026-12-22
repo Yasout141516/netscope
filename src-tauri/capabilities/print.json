@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "print",
-  "description": "Print window permissions: it only renders the app's own page",
+  "description": "Print window permissions: it reads its one print job and says when it is ready, nothing else",
   "windows": ["print"],
-  "permissions": ["core:default"]
+  "permissions": ["allow-get-print-job", "allow-print-ready"]
 }

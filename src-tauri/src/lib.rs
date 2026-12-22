@@ -1,3 +1,7 @@
+#[cfg(test)]
+mod app_commands;
+#[cfg(test)]
+mod capabilities;
 pub mod commands;
 pub mod devices;
 pub mod events;
