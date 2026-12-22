@@ -96,22 +96,20 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                 mappings,
                 read_failed,
             } => {
+                // A disabled rule forwards nothing: not counted, not blamed.
+                let open: Vec<&PortMapping> = mappings.iter().filter(|m| m.enabled).collect();
                 out.push(finding(
                     FindingKind::UpnpOn,
                     "router",
                     Severity::Review,
                     FindingDetail {
                         device: Some(device_ref(gw)),
-                        mappings: Some(mappings.len() as u32),
+                        mappings: Some(open.len() as u32),
                         upnp_read_failed: *read_failed,
                         ..FindingDetail::default()
                     },
                 ));
-                // A disabled rule forwards nothing, so it is not blamed.
-                for m in mappings
-                    .iter()
-                    .filter(|m| m.enabled && mapping_is_risky(m, &gw.ip))
-                {
+                for m in open.into_iter().filter(|m| mapping_is_risky(m, &gw.ip)) {
                     let target = format!("{}:{}", m.protocol.to_lowercase(), m.external_port);
                     out.push(finding(
                         FindingKind::UpnpMapping,
@@ -758,6 +756,8 @@ mod tests {
             read_failed: false,
         })));
         assert_eq!(one(&f, FindingKind::UpnpMapping).target, "tcp:3389");
+        // Nor is it counted as an open rule.
+        assert_eq!(one(&f, FindingKind::UpnpOn).detail.mappings, Some(1));
     }
 
     #[test]
