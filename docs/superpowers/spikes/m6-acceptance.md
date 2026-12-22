@@ -7,8 +7,20 @@ IP addresses or MAC addresses here; say "yes" or "no" or describe the setting.
 
 ## Setup
 
-- [ ] PENDING - USER: Build and start NetScope as for M4 and M5 (see
-  `m4-acceptance.md`). Result: PENDING
+- [ ] PENDING - USER: Start NetScope from the repo, then check the Security screen
+  loads. Result: PENDING
+
+Start steps (run from `D:\netscope-m6`, the M6 worktree):
+
+1. Open Git Bash in the repo folder and run `pnpm -C ui tauri dev`.
+2. Note: `E:\pnpm\bin\pnpm.cmd` is currently missing, so from PowerShell
+   `& E:/pnpm/bin/pnpm.cmd -C ui tauri dev` fails. Use Git Bash as in step 1, or
+   reinstall pnpm.
+3. Running this build upgrades NetScope's database to the M6 version (v6). That is
+   expected. Copy `%APPDATA%\NetScope\netscope.db` first if you want to go back to an
+   earlier build.
+
+For an installed copy, build as in `m4-acceptance.md` (`pnpm -C ui tauri build`).
 
 ## Home network and first check
 
@@ -21,9 +33,9 @@ Then open Security from the sidebar and wait for the first check (about 10 s).
 
 ## Record what each check found
 
-Compare each finding with the router's own admin page (see the next section). Write
-what the app says and what the router says. Use "on" or "off", and a number where
-asked.
+Compare each finding with the router's own admin page and with the device itself
+(see "Check each finding by hand" below). Write what the app says and what the
+router or device says. Use "on" or "off", and a number where asked.
 
 - [ ] PENDING - USER: UPnP. App says: PENDING. Router says: PENDING. Rule count
   (app): PENDING. Result: PENDING
@@ -33,24 +45,41 @@ asked.
 - [ ] PENDING - USER: Admin page over HTTP and HTTPS. App says: PENDING. Router says:
   PENDING. Result: PENDING
 - [ ] PENDING - USER: Risky ports (Exposure by device, "Open ports"). App says:
-  PENDING. Router says or device check: PENDING. Result: PENDING
-- [ ] PENDING - USER: Unknown devices. App says: PENDING. Your own list of devices
-  says: PENDING. Result: PENDING
+  PENDING. Device or router says: PENDING. Result: PENDING
+- [ ] PENDING - USER: Unknown devices. App says: PENDING. Devices screen says:
+  PENDING. Result: PENDING
 
 ## Check each finding by hand
 
-Do this before you trust any finding. A finding that is wrong is a bug to report,
-not something to act on.
+Do this before you trust any finding. Check all six finding types, not only UPnP
+and WPS. Where to confirm each one:
 
-- [ ] PENDING - USER: Open the router's admin page (the next section), find UPnP and
-  WPS, and confirm each one matches the app's finding in the table above. Result: PENDING
+1. **UPnP**: router admin page, the UPnP section. Count the port rules there.
+2. **WPS**: router admin page, the WPS section (often under Wireless).
+3. **Wi-Fi encryption**: router admin page, the wireless security setting. It should
+   be WPA2 or WPA3.
+4. **Admin page over HTTP and HTTPS**: router admin page, the remote management or
+   admin access setting. Check whether it is reachable from the LAN over HTTP or
+   HTTPS.
+5. **Risky ports**: the device itself, or the port list in the Security screen's
+   "Exposure by device". Confirm on the device or router which services listen.
+6. **Unknown devices**: the Devices screen. Compare its names and MACs with the
+   devices you know you own.
+
+If the app and the router or device disagree on any of the six, write the mismatch
+in that item's Result line. A finding that is wrong is a bug to report, not
+something to act on.
+
+- [ ] PENDING - USER: Confirm all six findings above against the router or device.
+  Write any mismatch in the Result line. Result: PENDING
 - [ ] PENDING - USER: For at least one "Review" finding, read its "What it is",
   "Why it matters" and "What to do" in the Inspector. Check that the advice is right
   for your network and makes sense. Result: PENDING
 
 ## Open router page
 
-Steps: select a finding with a router, then press "Open router page" (or key O).
+Steps: at the top of Security, press "Open router page" (or key O). The button is
+greyed out when no router was found in the scan, so there is nothing to open then.
 
 - [ ] PENDING - USER: "Open router page" opens the router's login page in your normal
   browser (not inside NetScope). Result: PENDING
@@ -61,8 +90,8 @@ Steps: select a finding with a router, then press "Open router page" (or key O).
 ## Mark and ignore findings
 
 Steps: select a finding that is not OK (OK rows cannot be marked). Use the Inspector
-buttons "Mark as known" (M) and "Ignore" (I). Pressing a button again undoes it: it
-then reads "Known" or "Ignored".
+buttons "Mark as known" (M) and "Ignore" (I). Press the button again to undo it. It
+goes back to "Mark as known" or "Ignore".
 
 - [ ] PENDING - USER: Press "Ignore" on a finding. Its Status changes to "Ignored",
   the row moves below the others and is dimmed. Result: PENDING
@@ -79,29 +108,43 @@ Steps: on a network that is not marked Home (for example, mobile hotspot or a
 public Wi-Fi, or set this network back to not Home in Devices), open Security.
 
 - [ ] PENDING - USER: The text "Security checks run on networks you've marked as
-  home." shows in the alert, the findings and exposure tables are gone, and no check
-  runs. Result: PENDING
-- [ ] PENDING - USER: On the non-Home network, the sidebar shows no Review badge for
-  Security. Result: PENDING
+  home." shows in the alert. The findings and exposure tables are gone. No
+  "Checking…" appears and the header still shows the old check time. Result: PENDING
+- [ ] PENDING - USER: On the non-Home network, there is no number badge next to
+  Security in the sidebar. Result: PENDING
 
 ## Failure cases
 
-Steps: start a check, then during it either disconnect from Wi-Fi or turn the router
-off. Repeat once with the router off before opening Security.
+There are two separate runs here. Do the first run, then do the second run on its
+own.
 
-- [ ] PENDING - USER: Disconnect from Wi-Fi during a check. The screen shows an error
-  or a partial result, and NetScope does not crash or freeze. Result: PENDING
-- [ ] PENDING - USER: Turn the router off during a check. The screen shows an error or
+Run 1, disconnect: start a check (press "Re-check"), then disconnect from Wi-Fi
+while it runs.
+
+- [ ] PENDING - USER: Run 1, Wi-Fi disconnected during a check. The screen shows an
+  error or a partial result, and NetScope does not crash or freeze. Result: PENDING
+
+Run 2, router off: reconnect to Wi-Fi first. Start a check, then turn the router off
+while it runs.
+
+- [ ] PENDING - USER: Run 2, router off during a check. The screen shows an error or
   a partial result, and NetScope does not crash. Result: PENDING
-- [ ] PENDING - USER: After either failure, reconnect or turn the router on, press
-  "Re-check", and confirm the screen recovers with a full result. Result: PENDING
+
+After each run, turn the router back on (or reconnect to Wi-Fi), wait for the
+network to come back, press "Re-check", and confirm the screen recovers with a full
+result.
+
+- [ ] PENDING - USER: After runs 1 and 2, press "Re-check" and confirm a full result.
+  Result: PENDING
 
 ## Memory
 
-Steps: open Task Manager (Ctrl+Shift+Esc), find NetScope under Apps or Details, and
-note its Memory (private working set) value. Open Security with a Home network, wait
-for the check to finish, then note the value again. Press "Re-check" and note it once
-more.
+Steps: open Task Manager (Ctrl+Shift+Esc) and select the Details tab. Find
+`NetScope.exe` and read its "Memory (active private working set)" column. (Use this
+column, not the Processes tab's "Memory" column, so the numbers match each time.)
+Note the value before opening Security. Open Security with a Home network, wait for
+the first check to finish, then note the value again. Press "Re-check" and note it
+once more.
 
 - [ ] PENDING - USER: Memory before opening Security: PENDING. After the first check:
   PENDING. After "Re-check": PENDING. Result: PENDING
