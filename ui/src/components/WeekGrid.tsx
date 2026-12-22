@@ -1,4 +1,4 @@
-import { cellWord } from '../screens/monitorFormat';
+import { cellWord, hourLabel, hourStart, weekdayName } from '../screens/monitorFormat';
 import styles from './WeekGrid.module.css';
 
 type Cell = { state: string; minutes: number; incident_id: number | null };
@@ -18,11 +18,6 @@ const HOUR_LABELS = [0, 6, 12, 18, 23];
 
 export function WeekGrid({ fromMs, cells, outagesOnly, selected, titles, span, onSelect }: Props) {
   const days = Math.ceil(cells.length / 24);
-  const dayStart = (d: number) => {
-    const t = new Date(fromMs);
-    t.setDate(t.getDate() + d);
-    return t;
-  };
   return (
     <div className={styles.grid}>
       <div className={styles.corner} />
@@ -32,8 +27,7 @@ export function WeekGrid({ fromMs, cells, outagesOnly, selected, titles, span, o
         </div>
       ))}
       {Array.from({ length: days }, (_, d) => {
-        const date = dayStart(d);
-        const weekday = date.toLocaleString('en-GB', { weekday: 'long' });
+        const weekday = weekdayName(hourStart(fromMs, d * 24));
         return [
           <div key={`l${d}`} className={styles.day}>
             {d === days - 1 ? 'today' : weekday.slice(0, 3)}
@@ -44,8 +38,8 @@ export function WeekGrid({ fromMs, cells, outagesOnly, selected, titles, span, o
             if (!cell || cell.state === 'Future') return <div key={i} className={styles.future} />;
             const state = outagesOnly && cell.state === 'Slow' ? 'Normal' : cell.state;
             const title = cell.incident_id != null && (state === 'Outage' || state === 'Slow') ? titles?.get(cell.incident_id) : undefined;
-            const hourText = `${weekday} ${String(h).padStart(2, '0')}:00`;
-            const start = new Date(dayStart(d).setHours(h, 0, 0, 0)).getTime();
+            const hourText = hourLabel(weekday, h);
+            const start = hourStart(fromMs, i);
             const linked = !!span && start < (span.endMs ?? Infinity) && start + 3_600_000 > span.startMs;
             return (
               <button

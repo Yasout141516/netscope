@@ -12,7 +12,7 @@ import { errorText, NO_NETWORK_TEXT, useNetwork } from '../ipc/client';
 import { useMonitorWeek } from '../ipc/history';
 import type { MonitorWeek } from '../ipc/history';
 import { CULPRIT_TEXT } from './diagnoseFormat';
-import { cellWord, cutShortText, eveningTakeaway, eventStatus, statusLine } from './monitorFormat';
+import { cellWord, cutShortText, eveningTakeaway, eventStatus, hourLabel, hourStart, statusLine, weekdayName } from './monitorFormat';
 import { duration, when } from './overviewFormat';
 import styles from './Monitor.module.css';
 
@@ -32,13 +32,6 @@ function layerText(e: Event): string {
   if (!e.culprit || e.culprit === 'None') return '\u2014';
   return e.confidence === 'High' ? CULPRIT_TEXT[e.culprit] : 'Not sure';
 }
-const WEEKDAY = (ms: number) => new Date(ms).toLocaleString('en-GB', { weekday: 'long' });
-const hourStart = (week: MonitorWeek, index: number) => {
-  const t = new Date(week.from_ms);
-  t.setDate(t.getDate() + Math.floor(index / 24));
-  t.setHours(index % 24, 0, 0, 0);
-  return t.getTime();
-};
 
 type LogLine = { ts: number; text: string; bad: boolean };
 
@@ -206,12 +199,10 @@ function Panel({ week, selection, event }: { week: MonitorWeek; selection: Selec
   if (selection?.kind === 'hour') {
     const cell = week.cells[selection.index];
     if (cell) {
-      const start = hourStart(week, selection.index);
+      const start = hourStart(week.from_ms, selection.index);
       return (
         <Inspector title="Inspector">
-          <h3 className={styles.name}>
-            {WEEKDAY(start)} {String(new Date(start).getHours()).padStart(2, '0')}:00
-          </h3>
+          <h3 className={styles.name}>{hourLabel(weekdayName(start), new Date(start).getHours())}</h3>
           <div className={styles.detail}>{cellWord(cell.state)}</div>
           <div className={styles.detail}>{cell.minutes} of 60 minutes recorded</div>
         </Inspector>

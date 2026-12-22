@@ -18,6 +18,20 @@ export function cellWord(state: string): string {
   }
 }
 
+/** The start of hour cell `index` in a week that begins at local midnight `fromMs`, by local date and hour. */
+export function hourStart(fromMs: number, index: number): number {
+  const t = new Date(fromMs);
+  t.setDate(t.getDate() + Math.floor(index / 24));
+  t.setHours(index % 24, 0, 0, 0);
+  return t.getTime();
+}
+
+/** "Monday". */
+export const weekdayName = (ms: number): string => new Date(ms).toLocaleString('en-GB', { weekday: 'long' });
+
+/** "Monday 21:00". */
+export const hourLabel = (weekday: string, hour: number): string => `${weekday} ${String(hour).padStart(2, '0')}:00`;
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** Rust returns at most this many events (`MAX_EVENTS` in history_read.rs). */
