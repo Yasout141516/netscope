@@ -299,8 +299,18 @@ pub async fn set_finding_status_impl(
         })
         .filter(|f| f.finding.severity != Severity::Ok)
         .ok_or_else(|| CANT_MARK.to_string())?;
-    if kind == FindingKind::UnknownDevice && status == FindingStatus::Known {
-        set_device_known_impl(state, &finding.finding.target, true).await?;
+    // Known on a new device approves the device; undoing it takes that back,
+    // or the next check would skip the device for good.
+    if kind == FindingKind::UnknownDevice {
+        match (finding.status, status) {
+            (_, FindingStatus::Known) => {
+                set_device_known_impl(state, &finding.finding.target, true).await?;
+            }
+            (FindingStatus::Known, FindingStatus::Open) => {
+                set_device_known_impl(state, &finding.finding.target, false).await?;
+            }
+            _ => {}
+        }
     }
     write_through(state, |s| {
         s.writer.set_finding_status(&id, kind, &target, status)
@@ -772,27 +782,49 @@ mod tests {
         run_security_check_impl(&fx.state, &FakeUpnp::default())
             .await
             .unwrap();
-        let (kind, target) = (FindingKind::PortTelnet, format_mac(mac(20)));
-        let status_of = |v: &SecurityView| {
+        let dev = format_mac(mac(20));
+        let set = |kind, status| set_finding_status_impl(&fx.state, kind, dev.clone(), status);
+        let status_of = |v: &SecurityView, kind| {
             v.findings
                 .iter()
-                .find(|f| f.kind == kind && f.target == target)
-                .unwrap()
-                .status
+                .find(|f| f.kind == kind && f.target == dev)
+                .map(|f| f.status)
         };
-        // Known on a port finding marks the finding only, not the device.
-        let v = set_finding_status_impl(&fx.state, kind, target.clone(), FindingStatus::Known)
-            .await
-            .unwrap();
-        assert_eq!(status_of(&v), FindingStatus::Known);
-        let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
-        assert!(!list.devices.iter().find(|d| d.mac == target).unwrap().known);
+        let device_known = || async {
+            let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
+            list.devices.iter().find(|d| d.mac == dev).unwrap().known
+        };
+        let (port, unknown) = (FindingKind::PortTelnet, FindingKind::UnknownDevice);
+
+        // Known or Ignored on a port finding marks the finding only, not the device.
+        for status in [FindingStatus::Known, FindingStatus::Ignored] {
+            let v = set(port, status).await.unwrap();
+            assert_eq!(status_of(&v, port), Some(status));
+            assert!(!device_known().await, "{status:?}");
+        }
         // A mark can be undone.
-        let v = set_finding_status_impl(&fx.state, kind, target.clone(), FindingStatus::Open)
+        let v = set(port, FindingStatus::Open).await.unwrap();
+        assert_eq!(status_of(&v, port), Some(FindingStatus::Open));
+
+        // Ignoring a new device, and undoing that, leaves the device alone.
+        set(unknown, FindingStatus::Ignored).await.unwrap();
+        set(unknown, FindingStatus::Open).await.unwrap();
+        assert!(!device_known().await);
+        // Known on a new device approves the device too...
+        let v = set(unknown, FindingStatus::Known).await.unwrap();
+        assert_eq!(status_of(&v, unknown), Some(FindingStatus::Known));
+        assert!(device_known().await);
+        // ...and undoing it takes the approval back, so the next check still asks.
+        let v = set(unknown, FindingStatus::Open).await.unwrap();
+        assert_eq!(status_of(&v, unknown), Some(FindingStatus::Open));
+        assert!(!device_known().await);
+        let v = run_security_check_impl(&fx.state, &FakeUpnp::default())
             .await
             .unwrap();
-        assert_eq!(status_of(&v), FindingStatus::Open);
+        assert_eq!(status_of(&v, unknown), Some(FindingStatus::Open));
+
         // Ok rows take no status at all, re-opening included.
+        let cant = Err("This finding can't be marked.".to_string());
         assert_eq!(
             set_finding_status_impl(
                 &fx.state,
@@ -801,8 +833,19 @@ mod tests {
                 FindingStatus::Open
             )
             .await,
-            Err("This finding can't be marked.".to_string())
+            cant
         );
+        // Neither does a finding the last check didn't make.
+        for (kind, target) in [
+            (FindingKind::PortSmb, dev.clone()),
+            (unknown, "AA:BB:CC:DD:EE:FF".to_string()),
+        ] {
+            assert_eq!(
+                set_finding_status_impl(&fx.state, kind, target, FindingStatus::Known).await,
+                cant
+            );
+        }
+        assert!(!device_known().await);
     }
 
     #[tokio::test]
