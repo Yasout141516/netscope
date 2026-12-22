@@ -116,3 +116,19 @@ test("a network change drops the old network's report while the new one loads", 
   emitEvent('network-changed', { network_id: 'zzzz', label: 'Cafe', profile: 'Unknown', vpn: false, identity_fallback: false });
   await vi.waitFor(() => expect(screen.queryByRole('heading', { name: /^Internet service complaint/ })).toBeNull());
 });
+
+test('a devices event refetches the inventory; an incident event refetches only the ISP report', async () => {
+  await open();
+  await listening('devices-changed');
+  const count = (cmd: string) => calls(cmd).length;
+  const inventory = count('get_inventory');
+  const isp = count('get_isp_report');
+  emitEvent('devices-changed', {});
+  await vi.waitFor(() => expect(count('get_inventory')).toBeGreaterThan(inventory));
+  expect(count('get_isp_report')).toBe(isp);
+
+  const afterDevices = count('get_inventory');
+  emitEvent('incident', { Opened: {} });
+  await vi.waitFor(() => expect(count('get_isp_report')).toBeGreaterThan(isp));
+  expect(count('get_inventory')).toBe(afterDevices);
+});

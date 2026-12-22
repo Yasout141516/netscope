@@ -15,13 +15,13 @@ export function weekStart(now = new Date()): number {
   return d.getTime();
 }
 
-/** The week behind the Monitor screen; `null` while the monitor has not reported a network. Refetched every minute while visible. */
+/** The week behind the Monitor screen; `null` while the monitor has not reported a network. Incident events refetch it at once; it is also refetched every five minutes while visible, so the hours move on. */
 export function useMonitorWeek() {
   const networkId = useNetwork()?.network_id ?? null;
   return useQuery({
     queryKey: [...HISTORY_KEYS.week, networkId],
     queryFn: () =>
       noNetworkAs<MonitorWeek | null>(null, () => commands.getMonitorWeek(weekStart(), localTzOffsetMin())),
-    refetchInterval: () => (document.visibilityState === 'hidden' ? false : 60_000),
+    refetchInterval: () => (document.visibilityState === 'hidden' ? false : 300_000),
   });
 }

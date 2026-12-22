@@ -1,20 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { commands } from './bindings';
-import type { DeviceList_Serialize, ExportOutcome, IspReport_Serialize, ReportPeriod, Settings } from './bindings';
-import { localTzOffsetMin, noNetworkAs, useNetwork } from './client';
+import type { DeviceList_Serialize, ExportOutcome, IspReport_Serialize, Profile, ReportPeriod, Settings } from './bindings';
+import { KEYS, localTzOffsetMin, noNetworkAs, useNetwork } from './client';
 
 export type IspReport = IspReport_Serialize;
 export type Inventory = DeviceList_Serialize;
 export type { ExportOutcome, ReportPeriod };
 
+/**
+ * Both reports are keyed by network, so a network change never shows the old network's
+ * report and needs no invalidation. Events invalidate the `*All` prefixes.
+ */
 export const REPORT_KEYS = {
-  /** Everything a report is built from; events invalidate this prefix. */
-  all: ['report'] as const,
-  /** Keyed by network, so a network change never shows the old network's report. */
+  ispAll: ['report', 'isp'] as const,
   isp: (period: ReportPeriod, networkId: string | null) => ['report', 'isp', period, networkId] as const,
-  inventory: ['report', 'inventory'] as const,
-  settings: ['settings'] as const,
+  inventoryAll: ['report', 'inventory'] as const,
+  /** The profile too: the inventory is only given on Home networks. */
+  inventory: (networkId: string | null, profile: Profile | null) => ['report', 'inventory', networkId, profile] as const,
 };
+
+/** Events keep the reports current, so they are not refetched on focus or remount within a minute. */
+const REPORT_QUERY = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 
 /** The refusal Rust sends for the inventory off Home networks. */
 export const INVENTORY_NOT_HOME = "Inventory is available on networks you've marked as home.";
@@ -25,19 +31,22 @@ export function useIspReport(period: ReportPeriod) {
   return useQuery({
     queryKey: REPORT_KEYS.isp(period, networkId),
     queryFn: () => noNetworkAs<IspReport | null>(null, () => commands.getIspReport({ period, tz_offset_min: localTzOffsetMin() })),
+    ...REPORT_QUERY,
   });
 }
 
 /** The device list as the inventory prints it; rejects off Home networks. */
 export function useInventory() {
+  const network = useNetwork();
   return useQuery({
-    queryKey: REPORT_KEYS.inventory,
+    queryKey: REPORT_KEYS.inventory(network?.network_id ?? null, network?.profile ?? null),
     queryFn: () => noNetworkAs<Inventory | null>(null, () => commands.getInventory()),
+    ...REPORT_QUERY,
   });
 }
 
 export function useSettings() {
-  return useQuery({ queryKey: REPORT_KEYS.settings, queryFn: () => commands.getSettings() });
+  return useQuery({ queryKey: KEYS.settings, queryFn: () => commands.getSettings() });
 }
 
 /** Saves the provider's name; the cleaned value comes back and the reports are rebuilt with it. */
@@ -46,8 +55,8 @@ export function useSetIspName() {
   return useMutation({
     mutationFn: (name: string) => commands.setIspName(name),
     onSuccess: (clean) => {
-      qc.setQueryData<Settings>(REPORT_KEYS.settings, (s) => (s ? { ...s, isp_name: clean } : s));
-      return qc.invalidateQueries({ queryKey: REPORT_KEYS.all });
+      qc.setQueryData<Settings>(KEYS.settings, (s) => (s ? { ...s, isp_name: clean } : s));
+      return qc.invalidateQueries({ queryKey: REPORT_KEYS.ispAll });
     },
   });
 }

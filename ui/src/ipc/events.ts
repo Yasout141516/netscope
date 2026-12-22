@@ -47,18 +47,20 @@ export function startIpcSync(qc: QueryClient): () => void {
       qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: next });
       void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
       void qc.invalidateQueries({ queryKey: WIFI_KEYS.view });
-      void qc.invalidateQueries({ queryKey: HISTORY_KEYS.week });
-      void qc.invalidateQueries({ queryKey: REPORT_KEYS.all });
+      // The week and the reports are keyed by network: the new network's are read fresh.
       refreshOverview();
     }),
     events.incident.listen(() => {
       refreshOverview();
       void qc.invalidateQueries({ queryKey: ['incidents'] });
       void qc.invalidateQueries({ queryKey: HISTORY_KEYS.week });
-      void qc.invalidateQueries({ queryKey: REPORT_KEYS.all });
+      void qc.invalidateQueries({ queryKey: REPORT_KEYS.ispAll });
     }),
     events.diagnoseProgress.listen((e) => qc.setQueryData(KEYS.diagnoseProgress, e.payload)),
-    events.devicesChanged.listen(() => void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list })),
+    events.devicesChanged.listen(() => {
+      void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
+      void qc.invalidateQueries({ queryKey: REPORT_KEYS.inventoryAll });
+    }),
     events.deviceScan.listen((e) => qc.setQueryData(DEVICE_KEYS.scanProgress, e.payload)),
   ];
 

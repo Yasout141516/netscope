@@ -43,6 +43,8 @@ export const KEYS = {
   diagnosisNow: ['diagnosis', 'now'] as const,
   /** Progress of a running test; `null` once it ends. */
   diagnoseProgress: ['diagnose-progress'] as const,
+  /** The `get_settings` read (`getSettings` below). */
+  settings: ['settings'] as const,
 };
 
 /** The cached current network's id; `null` when there is none or none is known yet. */
