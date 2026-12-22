@@ -28,10 +28,6 @@ fn ssid_detail(ssid: &str) -> FindingDetail {
     }
 }
 
-fn has_port(d: &DeviceRow, port: u16) -> bool {
-    d.ports.iter().any(|p| p.port == port)
-}
-
 fn finding(kind: FindingKind, target: &str, severity: Severity, detail: FindingDetail) -> Finding {
     Finding {
         kind,
@@ -173,7 +169,7 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
             device: Some(device_ref(gw)),
             ..FindingDetail::default()
         };
-        if has_port(gw, 443) {
+        if gw.has_port(443) {
             out.push(finding(
                 FindingKind::AdminHttps,
                 "router",
@@ -183,7 +179,7 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                     ..detail
                 },
             ));
-        } else if has_port(gw, 80) {
+        } else if gw.has_port(80) {
             out.push(finding(
                 FindingKind::AdminHttp,
                 "router",
@@ -221,11 +217,11 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                 },
             ));
         };
-        if has_port(d, 23) {
+        if d.has_port(23) {
             nothing_risky = false;
             push(FindingKind::PortTelnet, 23, Severity::Review);
         }
-        if has_port(d, 445) {
+        if d.has_port(445) {
             if let Some(sev) = smb_severity(d.kind) {
                 if sev == Severity::Review {
                     nothing_risky = false;
@@ -233,10 +229,10 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                 push(FindingKind::PortSmb, 445, sev);
             }
         }
-        if has_port(d, 21) {
+        if d.has_port(21) {
             push(FindingKind::PortFtp, 21, Severity::Info);
         }
-        if has_port(d, 3389) {
+        if d.has_port(3389) {
             push(FindingKind::PortRdp, 3389, Severity::Info);
         }
     }

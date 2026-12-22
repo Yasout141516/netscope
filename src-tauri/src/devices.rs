@@ -414,6 +414,15 @@ fn read_failed(e: StoreError) -> String {
     COULDNT_READ_DEVICES.to_string()
 }
 
+/// The stored devices of network `id`, as of now.
+pub(crate) async fn read_devices(state: &AppState, id: &str) -> Result<DeviceList, String> {
+    state
+        .reads
+        .devices(id, system_clock()())
+        .await
+        .map_err(read_failed)
+}
+
 /// A MAC from the UI; one that does not parse is not on this network.
 fn parse_device(mac: &str) -> Result<[u8; 6], String> {
     parse_mac(mac).ok_or_else(|| DEVICE_GONE.to_string())
@@ -522,11 +531,7 @@ pub fn use_tauri_events(state: &AppState, app: &AppHandle) {
 
 pub async fn list_devices_impl(state: &AppState) -> Result<DeviceList, String> {
     let id = require_network(state)?;
-    state
-        .reads
-        .devices(&id, system_clock()())
-        .await
-        .map_err(read_failed)
+    read_devices(state, &id).await
 }
 
 pub async fn scan_devices_impl(state: &AppState, scope: SweepScope) -> Result<ScanReport, String> {

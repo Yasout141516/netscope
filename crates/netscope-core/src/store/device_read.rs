@@ -49,6 +49,13 @@ pub struct DeviceRow {
     pub identified_by: String,
 }
 
+impl DeviceRow {
+    /// Whether the last port check found `port` open.
+    pub fn has_port(&self, port: u16) -> bool {
+        self.ports.iter().any(|p| p.port == port)
+    }
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct DeviceEventRow {
@@ -70,6 +77,13 @@ pub struct DeviceList {
     pub events: Vec<DeviceEventRow>,
     pub online: u32,
     pub new_count: u32,
+}
+
+impl DeviceList {
+    /// The router's row, online or not, hidden or not.
+    pub fn router(&self) -> Option<&DeviceRow> {
+        self.devices.iter().find(|d| d.kind == DeviceKind::Router)
+    }
 }
 
 /// What the scan planner remembers about a device.

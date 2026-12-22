@@ -8,7 +8,6 @@ use std::future::Future;
 use std::net::Ipv4Addr;
 use std::pin::Pin;
 
-use netscope_core::discover::kind::DeviceKind;
 use netscope_core::discover::SweepScope;
 use netscope_core::monitor::system_clock;
 use netscope_core::security::rules::evaluate;
@@ -22,7 +21,7 @@ use serde::Serialize;
 use specta::Type;
 
 use crate::commands::{require_home, write_through};
-use crate::devices::{gate, regate, scan_devices_impl, set_device_known_impl};
+use crate::devices::{gate, read_devices, regate, scan_devices_impl, set_device_known_impl};
 use crate::state::AppState;
 
 pub const SECURITY_NOT_HOME: &str = "Security checks run on networks you've marked as home.";
@@ -170,7 +169,7 @@ fn exposure_row(d: &DeviceRow, findings: &[StoredFinding]) -> Option<ExposureRow
 
 async fn build_view(state: &AppState, id: &str) -> Result<SecurityView, String> {
     let now = system_clock()();
-    let list = state.reads.devices(id, now).await.map_err(read_failed)?;
+    let list = read_devices(state, id).await?;
     let record = state.reads.security_record(id).await.map_err(read_failed)?;
     let (checked_ms, stored) = match record {
         Some(r) => (Some(r.checked_ms), r.findings),
@@ -183,7 +182,7 @@ async fn build_view(state: &AppState, id: &str) -> Result<SecurityView, String> 
         checked_ms,
         stale: checked_ms.is_none_or(|c| now - c > STALE_AFTER_MS),
         devices_checked: shown().count() as u32,
-        has_router: list.devices.iter().any(|d| d.kind == DeviceKind::Router),
+        has_router: list.router().is_some(),
         // The rules emit a WPS finding exactly when they were given Wi-Fi
         // facts, so this says whether the Wi-Fi was read in the last check.
         wifi_checked: has_kind(FindingKind::WpsOn) || has_kind(FindingKind::WpsOff),
@@ -231,16 +230,8 @@ pub async fn run_security_check_impl(
     scan_devices_impl(state, SweepScope::Capped).await?;
     regate(state, &id)?;
 
-    let list = state
-        .reads
-        .devices(&id, system_clock()())
-        .await
-        .map_err(read_failed)?;
-    let gateway = list
-        .devices
-        .iter()
-        .find(|d| d.kind == DeviceKind::Router)
-        .cloned();
+    let list = read_devices(state, &id).await?;
+    let gateway = list.router().cloned();
     let devices: Vec<DeviceRow> = list.devices.into_iter().filter(|d| !d.hidden).collect();
     let upnp_result = match gateway.as_ref().and_then(|g| g.ip.parse::<Ipv4Addr>().ok()) {
         Some(ip) => upnp.probe(ip).await,
@@ -312,18 +303,10 @@ pub async fn set_finding_status_impl(
 
 pub async fn open_router_page_impl(state: &AppState, opener: &dyn UrlOpener) -> Result<(), String> {
     let id = home_network(state)?;
-    let list = state
-        .reads
-        .devices(&id, system_clock()())
-        .await
-        .map_err(read_failed)?;
-    let router = list
-        .devices
-        .iter()
-        .find(|d| d.kind == DeviceKind::Router)
-        .ok_or_else(|| NO_ROUTER.to_string())?;
+    let list = read_devices(state, &id).await?;
+    let router = list.router().ok_or_else(|| NO_ROUTER.to_string())?;
     let ip: Ipv4Addr = router.ip.parse().map_err(|_| NO_ROUTER.to_string())?;
-    let scheme = if router.ports.iter().any(|p| p.port == 443) {
+    let scheme = if router.has_port(443) {
         "https"
     } else {
         "http"
