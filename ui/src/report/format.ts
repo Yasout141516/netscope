@@ -20,20 +20,4 @@ export function reportClock(ms: number, tzOffsetMin: number): string {
   return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`;
 }
 
-/** "12 Dec 08:00–10:00", or "12 Dec 23:30 – 13 Dec 00:45" when the end is on another local day (as Rust `when_span`). */
-export function reportSpan(startMs: number, endMs: number, tzOffsetMin: number): string {
-  const start = `${reportDay(startMs, tzOffsetMin)} ${reportClock(startMs, tzOffsetMin)}`;
-  const dayIndex = (ms: number) => Math.floor((ms + tzOffsetMin * 60_000) / 86_400_000);
-  if (dayIndex(startMs) === dayIndex(endMs)) {
-    return `${start}\u2013${reportClock(endMs, tzOffsetMin)}`;
-  }
-  return `${start} \u2013 ${reportDay(endMs, tzOffsetMin)} ${reportClock(endMs, tzOffsetMin)}`;
-}
-
-/** Whole minutes, rounded up, as `report::minutes_between` counts them. */
-export function lengthWords(startMs: number, endMs: number): string {
-  const min = Math.ceil(Math.max(0, endMs - startMs) / 60_000);
-  return min === 0 ? 'under 1 min' : `${min} min`;
-}
-
 export const latencyWords = (ms: number | null | undefined): string => (ms == null ? 'no data' : `${Math.round(ms)} ms`);

@@ -16,7 +16,7 @@ test('IspReport shows placeholders, stats, rows and the how-to-read line', () =>
   const { container } = render(<IspReport report={report} />);
 
   expect(container.firstElementChild).toHaveAttribute('data-theme', 'paper');
-  expect(screen.getByRole('heading', { name: 'Internet service complaint for Acme Broadband: 6 Dec\u201313 Dec' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Internet service complaint for Acme Broadband: 6 Dec 00:00 to 13 Dec 00:00' })).toBeInTheDocument();
   expect(screen.getByText('Acme Broadband')).toBeInTheDocument();
   expect(screen.getByText('HomeNet')).toBeInTheDocument();
   expect(screen.getByText('Generated 13 Dec 2026')).toBeInTheDocument();
@@ -35,7 +35,7 @@ test('IspReport shows placeholders, stats, rows and the how-to-read line', () =>
   expect(rows).toHaveLength(2);
   const first = within(rows[0]).getAllByRole('cell').map((c) => c.textContent);
   expect(first).toEqual([
-    '12 Dec 21:31\u201321:43',
+    '12 Dec 21:31 \u2013 21:43',
     '12 min',
     'Outage',
     report.incidents[0].measured,
@@ -54,22 +54,19 @@ test('IspReport shows placeholders, stats, rows and the how-to-read line', () =>
 
 test('IspReport falls back to your provider when none is set', () => {
   const base = ispReportFixture();
-  render(<IspReport report={ispReportFixture({ meta: { ...base.meta, provider: null } })} />);
+  const title = 'Internet service complaint: 6 Dec 00:00 to 13 Dec 00:00';
+  render(<IspReport report={ispReportFixture({ title, meta: { ...base.meta, provider: null } })} />);
   expect(screen.getByText('your provider')).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: 'Internet service complaint: 6 Dec\u201313 Dec' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
 });
 
-test('IspReport names the end date when an incident crosses midnight', () => {
+test('IspReport shows the span and length exactly as Rust wrote them', () => {
   const base = ispReportFixture();
-  const start = Date.UTC(2026, 11, 12, 23, 30);
-  const incidents = [
-    { ...base.incidents[0], start_ms: start, end_ms: start + 75 * 60_000 },
-    { ...base.incidents[1], start_ms: start - 3_600_000 * 20, end_ms: start - 3_600_000 * 19 },
-  ];
-  render(<IspReport report={ispReportFixture({ incidents, meta: { ...base.meta, tz_offset_min: 0 } })} />);
-  const rows = screen.getAllByRole('row').slice(1);
-  expect(within(rows[0]).getAllByRole('cell')[0]).toHaveTextContent('12 Dec 23:30 \u2013 13 Dec 00:45');
-  expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent('12 Dec 03:30\u201304:30');
+  const incidents = [{ ...base.incidents[0], when: '12 Dec 23:30 \u2013 13 Dec 00:45', length: '75 min' }, base.incidents[1]];
+  render(<IspReport report={ispReportFixture({ incidents })} />);
+  const cells = within(screen.getAllByRole('row')[1]).getAllByRole('cell');
+  expect(cells[0]).toHaveTextContent('12 Dec 23:30 \u2013 13 Dec 00:45');
+  expect(cells[1]).toHaveTextContent('75 min');
 });
 
 test('IspReport never prints the left-out counts', () => {

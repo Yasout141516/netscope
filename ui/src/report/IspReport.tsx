@@ -1,8 +1,6 @@
 import type { IspReport as IspReportData } from '../ipc/bindings';
-import { latencyWords, lengthWords, reportDate, reportDay, reportSpan } from './format';
+import { latencyWords, reportDate } from './format';
 import styles from './Report.module.css';
-
-const dash = '\u2013';
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
@@ -13,7 +11,7 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** The ISP complaint on an A4 page, always in Paper. Wording comes from Rust; `left_out` is never shown. */
+/** The ISP complaint on an A4 page, always in Paper. Wording (title, spans, lengths) comes from Rust, as in the plain text; `left_out` is never shown. */
 export function IspReport({ report }: { report: IspReportData }) {
   const { meta } = report;
   const tz = meta.tz_offset_min;
@@ -25,11 +23,7 @@ export function IspReport({ report }: { report: IspReportData }) {
       <div className={styles.top}>
         <div>
           <div className={styles.eyebrow}>NetScope report</div>
-          <h1 className={styles.title}>
-            Internet service complaint{provider ? ` for ${provider}` : ''}: {reportDay(meta.from_ms, tz)}
-            {dash}
-            {reportDay(meta.to_ms, tz)}
-          </h1>
+          <h1 className={styles.title}>{report.title}</h1>
         </div>
         <div className={styles.meta}>
           <p>{provider || 'your provider'}</p>
@@ -64,10 +58,8 @@ export function IspReport({ report }: { report: IspReportData }) {
           <tbody>
             {report.incidents.map((i) => (
               <tr key={i.id}>
-                <td className={styles.mono}>
-                  {reportSpan(i.start_ms, i.end_ms, tz)}
-                </td>
-                <td className={styles.mono}>{lengthWords(i.start_ms, i.end_ms)}</td>
+                <td className={styles.mono}>{i.when}</td>
+                <td className={styles.mono}>{i.length}</td>
                 <td className={i.outage ? styles.outage : styles.slow}>{i.outage ? 'Outage' : 'Slow'}</td>
                 <td>
                   {i.measured}
