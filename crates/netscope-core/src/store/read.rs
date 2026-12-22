@@ -100,8 +100,15 @@ fn open_ro(path: &Path) -> Result<Connection, StoreError> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     c.busy_timeout(Duration::from_secs(5))?;
+    // 512 KiB of page cache instead of SQLite's 2 MB: the week and report
+    // reads would otherwise fill both caches and keep them full all day. The
+    // writer keeps the default for its roll-ups and prunes.
+    c.pragma_update(None, "cache_size", READ_CACHE_KIB)?;
     Ok(c)
 }
+
+/// Page cache per read connection; negative means KiB to SQLite.
+const READ_CACHE_KIB: i64 = -512;
 
 impl ReadPool {
     /// The database must already exist (the writer creates it).
@@ -557,6 +564,25 @@ mod tests {
                 put(c, "wifi_rssi", ts, Some(-60.0));
             }
         }
+    }
+
+    #[test]
+    fn read_connections_use_a_small_page_cache() {
+        let d = db();
+        let pool = ReadPool::open(&d.path).unwrap();
+        for m in &pool.inner.conns {
+            let size: i64 = m
+                .lock()
+                .unwrap()
+                .query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(size, -512);
+        }
+        // Only the pool's connections: another one on the file keeps the default.
+        let other: i64 =
+            d.c.query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap();
+        assert_ne!(other, -512);
     }
 
     #[tokio::test]
