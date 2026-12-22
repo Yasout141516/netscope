@@ -50,6 +50,13 @@ pub struct Span {
     pub outage: bool,
 }
 
+impl Span {
+    /// True when the span overlaps `[start_ms, end_ms)`; touching ends do not.
+    pub fn overlaps(&self, start_ms: i64, end_ms: i64) -> bool {
+        self.start_ms < end_ms && self.end_ms > start_ms
+    }
+}
+
 /// One state per hour cell `[from + i·H, from + (i+1)·H)`.
 pub fn grid_states(
     from_ms: i64,
@@ -65,16 +72,10 @@ pub fn grid_states(
             if start > now_ms {
                 return CellState::Future;
             }
-            let hits = || {
-                spans
-                    .iter()
-                    .filter(|s| s.start_ms < end && s.end_ms > start)
-            };
+            let hits = || spans.iter().filter(|s| s.overlaps(start, end));
             if hits().any(|s| s.outage) {
-                return CellState::Outage;
-            }
-            let any = hits().next().is_some();
-            if any {
+                CellState::Outage
+            } else if hits().next().is_some() {
                 CellState::Slow
             } else if minutes.get(i).copied().unwrap_or(0) > 0 {
                 CellState::Normal

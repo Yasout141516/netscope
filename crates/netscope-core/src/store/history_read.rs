@@ -22,10 +22,9 @@ const MAX_EVENTS: usize = 100;
 const RECORDED_MINUTES_SQL: &str = "SELECT (minute_ms - ?2) / 3600000, COUNT(DISTINCT minute_ms) \
      FROM rollup_1m WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
      AND minute_ms >= ?2 AND minute_ms < ?3 GROUP BY 1";
-const WORST_LOSS_SQL: &str = "SELECT MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
-     WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
-     AND minute_ms >= ?2 AND minute_ms <= ?3";
-/// Worst `lost / n` per minute; the same rule as [`WORST_LOSS_SQL`].
+/// Worst `lost / n` per minute over the router, internet and DNS roll-ups.
+/// The ISP hop is left out: a hop that drops probes aimed at it says nothing
+/// about the connection.
 const MINUTE_LOSS_SQL: &str = "SELECT minute_ms, MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
      WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
      AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY minute_ms ORDER BY minute_ms";
@@ -85,19 +84,6 @@ pub(super) fn incident_minute_span(i: &IncidentRow, now_ms: i64) -> (i64, i64) {
     )
 }
 
-/// The highest `lost / n` over the router, internet and DNS roll-up minutes in
-/// `[start_ms, end_ms]`. The ISP hop is left out: a hop that drops probes
-/// aimed at it says nothing about the connection.
-pub(super) fn worst_minute_loss(
-    c: &Connection,
-    network_id: &str,
-    start_ms: i64,
-    end_ms: i64,
-) -> rusqlite::Result<Option<f64>> {
-    c.prepare_cached(WORST_LOSS_SQL)?
-        .query_row(params![network_id, start_ms, end_ms], |r| r.get(0))
-}
-
 fn monitor_week_sync(
     c: &Connection,
     network_id: &str,
@@ -140,51 +126,38 @@ fn monitor_week_sync(
         .query_map(params![network_id, from_ms, to_ms], incident_row)?
         .collect::<rusqlite::Result<_>>()?;
 
-    // Newest first, like `incidents`. The newest MAX_EVENTS (the events) are
-    // judged with one seek each; any older ones the grid still needs share a
-    // single pass over the window's minutes.
-    let ends: Vec<i64> = incidents
+    // Every incident's worst minute, from one pass over the minutes they
+    // cover (newest first, like `incidents`).
+    let minute_spans: Vec<(i64, i64)> = incidents
         .iter()
-        .map(|i| incident_end_ms(i, now_ms))
+        .map(|i| incident_minute_span(i, now_ms))
         .collect();
-    let mut worst: Vec<Option<f64>> = Vec::with_capacity(incidents.len());
-    for i in incidents.iter().take(MAX_EVENTS) {
-        let (from, to) = incident_minute_span(i, now_ms);
-        worst.push(worst_minute_loss(&tx, network_id, from, to)?);
-    }
-    if incidents.len() > MAX_EVENTS {
-        let tail = incidents.iter().zip(&ends).skip(MAX_EVENTS);
-        let lo = tail
-            .clone()
-            .map(|(i, _)| incident_minute_span(i, now_ms).0)
-            .min()
-            .unwrap_or(0);
-        let hi = tail.clone().map(|(_, &e)| e).max().unwrap_or(0);
-        let minutes_loss: Vec<(i64, f64)> = tx
+    let minutes_loss: Vec<(i64, f64)> = match (
+        minute_spans.iter().map(|s| s.0).min(),
+        minute_spans.iter().map(|s| s.1).max(),
+    ) {
+        (Some(lo), Some(hi)) => tx
             .prepare_cached(MINUTE_LOSS_SQL)?
             .query_map(params![network_id, lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (i, &end) in tail {
-            let from_ms = incident_minute_span(i, now_ms).0;
-            let from = minutes_loss.partition_point(|&(m, _)| m < from_ms);
-            worst.push(
-                minutes_loss[from..]
-                    .iter()
-                    .take_while(|&&(m, _)| m <= end)
-                    .map(|&(_, l)| l)
-                    .reduce(f64::max),
-            );
-        }
-    }
+            .collect::<rusqlite::Result<_>>()?,
+        _ => Vec::new(),
+    };
     let spans: Vec<Span> = incidents
         .iter()
-        .zip(&ends)
-        .zip(&worst)
-        .map(|((i, &end), &w)| Span {
-            start_ms: i.start_ms,
-            // A zero-length incident still marks the hour it happened in.
-            end_ms: end.max(i.start_ms + 1),
-            outage: is_outage(w),
+        .zip(&minute_spans)
+        .map(|(i, &(from, end))| {
+            let first = minutes_loss.partition_point(|&(m, _)| m < from);
+            let worst = minutes_loss[first..]
+                .iter()
+                .take_while(|&&(m, _)| m <= end)
+                .map(|&(_, l)| l)
+                .reduce(f64::max);
+            Span {
+                start_ms: i.start_ms,
+                // A zero-length incident still marks the hour it happened in.
+                end_ms: end.max(i.start_ms + 1),
+                outage: is_outage(worst),
+            }
         })
         .collect();
 
@@ -199,7 +172,7 @@ fn monitor_week_sync(
                 incidents
                     .iter()
                     .zip(&spans)
-                    .filter(move |(_, s)| s.start_ms < end && s.end_ms > start)
+                    .filter(move |(_, s)| s.overlaps(start, end))
             };
             let incident_id = hits()
                 .find(|(_, s)| s.outage)
