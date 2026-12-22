@@ -32,6 +32,9 @@ const SSDP_TARGETS: [&str; 2] = [
 
 const SSDP_GROUP: (Ipv4Addr, u16) = (Ipv4Addr::new(239, 255, 255, 250), 1900);
 
+/// The largest UDP payload, rounded up.
+const MAX_DATAGRAM: usize = 65_536;
+
 /// Bounds for one probe.
 #[derive(Debug, Clone)]
 pub struct ProbeLimits {
@@ -167,7 +170,10 @@ fn discover_via(
         let e = last_err.unwrap_or_else(|| ErrorKind::Other.into());
         return couldnt("send", e);
     }
-    let mut buf = [0u8; 2048];
+    // Big enough for any UDP datagram: on Windows a longer one than the
+    // buffer fails the read whole (WSAEMSGSIZE) instead of truncating.
+    // On the heap, once per discovery.
+    let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -186,8 +192,8 @@ fn discover_via(
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 return Discovery::NotFound
             }
-            // Anything else (an oversized datagram, a reset) is one bad
-            // packet; the deadline still bounds the loop.
+            // Anything else (a reset from an ICMP error) is one bad packet;
+            // the deadline still bounds the loop.
             Err(_) => {}
         }
     }
@@ -1173,6 +1179,33 @@ mod tests {
         assert!(search.starts_with("M-SEARCH * HTTP/1.1\r\n"), "{search}");
         assert!(search.contains("ssdp:discover"), "{search}");
         assert!(search.contains("InternetGatewayDevice"), "{search}");
+    }
+
+    #[test]
+    fn a_reply_longer_than_2048_bytes_is_read() {
+        let gateway = UdpSocket::bind((LOCAL, 0)).unwrap();
+        let to = gateway.local_addr().unwrap();
+        // A long header before LOCATION, so no truncated copy could pass.
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nSERVER: {}\r\nLOCATION: http://127.0.0.1:5000/d.xml\r\n\
+             ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n",
+            "x".repeat(3000)
+        );
+        assert!(reply.len() > 2048);
+        let answer = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            gateway
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let (_, from) = gateway.recv_from(&mut buf).unwrap();
+            gateway.send_to(reply.as_bytes(), from).unwrap();
+        });
+        let bind = SocketAddr::from((LOCAL, 0));
+        assert_eq!(
+            discover_via(bind, &[to], LOCAL, soon(1_000)),
+            Discovery::Found("http://127.0.0.1:5000/d.xml".into())
+        );
+        answer.join().unwrap();
     }
 
     #[test]
