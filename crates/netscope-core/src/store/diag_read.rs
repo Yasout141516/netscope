@@ -13,7 +13,7 @@ use crate::model::{Sample, SampleKind};
 use crate::monitor::Thresholds;
 use crate::net::isp::RouteTrace;
 
-use super::history_read::incident_end_ms;
+use super::history_read::{incident_end_ms, minute_span};
 use super::read::{bucket, incident_row, mean, IncidentRow, BUCKETS, INCIDENT_COLS};
 use super::rollup::{floor_minute, DAY_MS, MINUTE_MS, SAMPLE_RETENTION_MS};
 use super::StoreError;
@@ -31,7 +31,7 @@ const ALL_KINDS: [SampleKind; 6] = [
 const RAW_SAMPLES_SQL: &str = "SELECT ts_ms, value, ok FROM samples \
      WHERE network_id = ?1 AND kind = ?2 AND ts_ms >= ?3 AND ts_ms <= ?4 ORDER BY ts_ms";
 const ROLLUP_ROWS_SQL: &str = "SELECT minute_ms, n, lost, p50, p95 FROM rollup_1m \
-     WHERE network_id = ?1 AND kind = ?2 AND minute_ms >= ?3 AND minute_ms <= ?4 ORDER BY minute_ms";
+     WHERE network_id = ?1 AND kind = ?2 AND minute_ms >= ?3 AND minute_ms < ?4 ORDER BY minute_ms";
 const PEAK_RAW_SQL: &str = "SELECT MAX(value) FROM samples \
      WHERE network_id = ?1 AND kind = 'throughput' AND ok = 1 AND ts_ms >= ?2 AND ts_ms <= ?3";
 const PEAK_ROLLUP_SQL: &str = "SELECT MAX(p95) FROM rollup_1m \
@@ -119,18 +119,16 @@ fn raw_samples(
     Ok(out)
 }
 
-/// `(minute_ms, row)` for the minutes overlapping `[from, to]`.
+/// `(minute_ms, row)` for the minutes in `[from, to)`, a [`minute_span`].
 fn rollup_rows(
     c: &Connection,
     network_id: &str,
-    from: i64,
-    to: i64,
+    (from, to): (i64, i64),
 ) -> rusqlite::Result<Vec<(i64, RollupRow)>> {
-    let first_minute = floor_minute(from);
     let mut st = c.prepare_cached(ROLLUP_ROWS_SQL)?;
     let mut out = Vec::new();
     for kind in ALL_KINDS {
-        let rows = st.query_map(params![network_id, kind.as_str(), first_minute, to], |r| {
+        let rows = st.query_map(params![network_id, kind.as_str(), from, to], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
@@ -216,7 +214,10 @@ fn judge_window(
         let samples = all.into_iter().filter(|s| s.ts_ms <= to).collect();
         (samples, Vec::new())
     } else {
-        let rows = rollup_rows(c, network_id, from, end_ms)?;
+        // The incident's own minutes, exactly as the Monitor and the report
+        // read them. Unlike the raw window there is no lead-in before the
+        // minute the incident started in.
+        let rows = rollup_rows(c, network_id, minute_span(start_ms, end_ms))?;
         (Vec::new(), rows.into_iter().map(|(_, r)| r).collect())
     };
     let has_kind =
@@ -793,6 +794,41 @@ mod tests {
             .unwrap();
         let vals: Vec<f64> = d.chart.first_values.iter().flatten().copied().collect();
         assert!(!vals.is_empty() && vals.iter().all(|v| *v == 7.0));
+    }
+
+    #[tokio::test]
+    async fn a_rollup_verdict_never_sees_the_minute_after_the_incident() {
+        let f = fixture();
+        let t0 = floor_minute(now() - 10 * DAY_MS);
+        // Ends at t0 + 3 min, the first ms of a minute when the router died.
+        f.conn
+            .execute(
+                "INSERT INTO incidents(network_id,start_ms,end_ms,worst_kind) VALUES ('n',?1,?2,'router')",
+                params![t0, t0 + 3 * MINUTE_MS],
+            )
+            .unwrap();
+        for m in 0..4 {
+            for (kind, p) in [
+                ("router", 4.0),
+                ("isp", 12.0),
+                ("internet", 19.0),
+                ("dns", 12.0),
+            ] {
+                let lost = if m == 3 && kind == "router" { 12 } else { 0 };
+                f.conn
+                    .execute(
+                        "INSERT INTO rollup_1m VALUES ('n',?1,?2,12,?3,?4,?4,?4)",
+                        params![kind, t0 + m * MINUTE_MS, lost, p],
+                    )
+                    .unwrap();
+            }
+        }
+        let d = f
+            .pool
+            .incident_diagnosis("n", incident_id(&f))
+            .await
+            .unwrap();
+        assert_eq!(d.verdict.culprit, Culprit::None, "{:?}", d.verdict);
     }
 
     #[tokio::test]

@@ -380,6 +380,22 @@ mod tests {
         assert_eq!(r.left_out[0].reason, Exclusion::YourSide);
     }
 
+    #[tokio::test]
+    async fn a_lossy_router_minute_after_the_incident_does_not_leave_it_out() {
+        let f = fixture();
+        let m = NOW - 2 * HOUR;
+        // Ends at m + 5 min, the first ms of this lossy router minute. The
+        // verdict (from roll-ups) and the figures must both stop before it.
+        f.provider_trouble(m);
+        f.rollup("router", m + 5 * MIN, 12, 3, 5.0);
+        let r = f
+            .pool
+            .isp_report("n", req(ReportPeriod::Days7), None, NOW)
+            .await
+            .unwrap();
+        assert_eq!(r.incidents.len(), 1, "left out: {:?}", r.left_out);
+    }
+
     #[test]
     fn a_minute_that_starts_at_the_incident_end_is_not_in_the_figures() {
         let f = fixture();

@@ -103,15 +103,21 @@ pub(super) fn incident_end_ms(i: &IncidentRow, now_ms: i64) -> i64 {
     i.end_ms.unwrap_or(now_ms).max(i.start_ms)
 }
 
-/// The roll-up minutes an incident overlaps, as `minute_ms` in `[from, to)`:
-/// from the start of the minute it began in (its start is a 5 s tick time,
-/// mid-minute) up to its end. A minute that starts at the end lies wholly
-/// after the incident and is left out; the minute holding the start always
-/// counts, even for a zero-length incident. The Monitor and the report both
-/// read through this.
+/// The roll-up minutes of a window from `start_ms` to `end_ms`, as
+/// `minute_ms` in `[from, to)`: from the start of the minute it began in (an
+/// incident's start is a 5 s tick time, mid-minute) up to its end. A minute
+/// that starts at the end lies wholly after the window and is left out; the
+/// minute holding the start always counts, even for a zero-length window.
+/// Diagnose's roll-up verdict, the Monitor and the report all read through
+/// this, so they read the same minutes.
+pub(super) fn minute_span(start_ms: i64, end_ms: i64) -> (i64, i64) {
+    let from = floor_minute(start_ms);
+    (from, end_ms.max(from + 1))
+}
+
+/// [`minute_span`] over an incident, ending where [`incident_end_ms`] says.
 pub(super) fn incident_minute_span(i: &IncidentRow, now_ms: i64) -> (i64, i64) {
-    let from = floor_minute(i.start_ms);
-    (from, incident_end_ms(i, now_ms).max(from + 1))
+    minute_span(i.start_ms, incident_end_ms(i, now_ms))
 }
 
 fn monitor_week_sync(
