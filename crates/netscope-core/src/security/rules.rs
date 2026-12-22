@@ -78,7 +78,7 @@ fn smb_severity(kind: DeviceKind) -> Option<Severity> {
 
 pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
     let mut out = Vec::new();
-    let gateway = facts.gateway.as_ref();
+    let gateway = facts.gateway();
 
     // 5.1 UPnP: only when there is a gateway and a probe result.
     if let (Some(gw), Some(upnp)) = (gateway, facts.upnp.as_ref()) {
@@ -192,18 +192,10 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
         }
     }
 
-    // 5.5 Risky ports. The gateway is included even if the caller left it out of `devices`.
-    // Only online devices: an offline row keeps the ports it had when last seen,
-    // and this check's scan refreshed only the devices it found.
-    let extra_gateway = gateway.filter(|g| facts.devices.iter().all(|d| d.mac != g.mac));
+    // 5.5 Risky ports, on present devices only.
     let mut nothing_risky = true;
     let mut checked_any = false;
-    for d in facts
-        .devices
-        .iter()
-        .chain(extra_gateway)
-        .filter(|d| d.online)
-    {
+    for d in facts.present() {
         checked_any = true;
         let mut push = |kind, port: u16, sev| {
             out.push(finding(
@@ -245,15 +237,9 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
         ));
     }
 
-    // 5.6 Unknown devices. The router is never "new". Offline devices count:
-    // a device the owner hasn't approved is still unapproved while it is away,
-    // and a phone that drops off for one check must not reopen a Known group.
+    // 5.6 Unknown devices.
     let mut private: Vec<&DeviceRow> = Vec::new();
-    for d in facts
-        .devices
-        .iter()
-        .filter(|d| !d.known && !d.hidden && gateway.is_none_or(|g| g.mac != d.mac))
-    {
+    for d in facts.unapproved() {
         if d.private_mac {
             private.push(d);
         } else {
@@ -340,7 +326,6 @@ mod tests {
     fn facts(devices: Vec<DeviceRow>) -> SecurityFacts {
         SecurityFacts {
             devices,
-            gateway: None,
             wifi: None,
             upnp: None,
         }
@@ -448,9 +433,7 @@ mod tests {
     fn telnet_anywhere_is_review_including_the_router() {
         let router = dev("R", "192.168.1.1", DeviceKind::Router, &[23]);
         let pc = dev("P", "192.168.1.2", DeviceKind::Computer, &[23]);
-        let mut fx = facts(vec![router.clone(), pc]);
-        fx.gateway = Some(router);
-        let f = evaluate(&fx);
+        let f = evaluate(&facts(vec![router, pc]));
         let t = of_kind(&f, FindingKind::PortTelnet);
         assert_eq!(t.len(), 2);
         assert!(t.iter().all(|x| x.severity == Severity::Review));
@@ -522,10 +505,8 @@ mod tests {
     }
 
     fn with_gateway(upnp: Option<UpnpResult>) -> SecurityFacts {
-        let gw = dev("R", "192.168.1.1", DeviceKind::Router, &[]);
         SecurityFacts {
-            devices: vec![gw.clone()],
-            gateway: Some(gw),
+            devices: vec![dev("R", "192.168.1.1", DeviceKind::Router, &[])],
             wifi: None,
             upnp,
         }
@@ -595,18 +576,16 @@ mod tests {
 
     #[test]
     fn admin_http_only_is_review_and_https_is_ok() {
-        let mut fx = with_gateway(None);
-        fx.gateway = Some(dev("R", "192.168.1.1", DeviceKind::Router, &[80]));
-        let f = evaluate(&fx);
+        let router =
+            |ports: &[u16]| facts(vec![dev("R", "192.168.1.1", DeviceKind::Router, ports)]);
+        let f = evaluate(&router(&[80]));
         assert_eq!(one(&f, FindingKind::AdminHttp).severity, Severity::Review);
 
-        fx.gateway = Some(dev("R", "192.168.1.1", DeviceKind::Router, &[80, 443]));
-        let f = evaluate(&fx);
+        let f = evaluate(&router(&[80, 443]));
         assert_eq!(one(&f, FindingKind::AdminHttps).severity, Severity::Ok);
         assert!(of_kind(&f, FindingKind::AdminHttp).is_empty());
 
-        fx.gateway = Some(dev("R", "192.168.1.1", DeviceKind::Router, &[22]));
-        let f = evaluate(&fx);
+        let f = evaluate(&router(&[22]));
         assert!(of_kind(&f, FindingKind::AdminHttp).is_empty());
         assert!(of_kind(&f, FindingKind::AdminHttps).is_empty());
     }
@@ -651,19 +630,48 @@ mod tests {
     #[test]
     fn nothing_checked_means_no_ports_ok() {
         assert!(of_kind(&evaluate(&facts(vec![])), FindingKind::PortsOk).is_empty());
-        let mut fx = facts(vec![]);
-        fx.gateway = Some(dev("R", "192.168.1.1", DeviceKind::Router, &[]));
-        assert!(!of_kind(&evaluate(&fx), FindingKind::PortsOk).is_empty());
+        let router = dev("R", "192.168.1.1", DeviceKind::Router, &[]);
+        assert!(!of_kind(&evaluate(&facts(vec![router])), FindingKind::PortsOk).is_empty());
     }
 
     #[test]
-    fn a_gateway_missing_from_devices_still_gets_port_findings() {
-        let mut fx = facts(vec![]);
-        fx.gateway = Some(dev("R", "192.168.1.1", DeviceKind::Router, &[23, 21]));
+    fn an_offline_router_gets_no_upnp_admin_or_port_findings() {
+        // Its row keeps the ports it had when last seen; the probe is skipped.
+        let mut gw = dev("R", "192.168.1.1", DeviceKind::Router, &[23, 80]);
+        gw.online = false;
+        gw.known = false;
+        let mut fx = facts(vec![gw, dev("T", "192.168.1.2", DeviceKind::Tv, &[])]);
+        assert_eq!(fx.gateway(), None);
+        fx.upnp = Some(UpnpResult::NotFound);
         let f = evaluate(&fx);
-        assert_eq!(one(&f, FindingKind::PortTelnet).target, "R");
-        assert_eq!(one(&f, FindingKind::PortFtp).severity, Severity::Info);
-        assert!(of_kind(&f, FindingKind::PortsOk).is_empty());
+        for k in [
+            FindingKind::UpnpOn,
+            FindingKind::UpnpOff,
+            FindingKind::UpnpMapping,
+            FindingKind::AdminHttp,
+            FindingKind::AdminHttps,
+            FindingKind::PortTelnet,
+            // Still the router: never a new device.
+            FindingKind::UnknownDevice,
+            FindingKind::PrivateDevices,
+        ] {
+            assert!(of_kind(&f, k).is_empty(), "{k:?} in {f:?}");
+        }
+        assert_eq!(one(&f, FindingKind::PortsOk).severity, Severity::Ok);
+    }
+
+    #[test]
+    fn hidden_devices_are_neither_present_nor_unapproved() {
+        let mut gw = dev("R", "192.168.1.1", DeviceKind::Router, &[23]);
+        gw.hidden = true;
+        let mut cam = dev("C", "192.168.1.6", DeviceKind::Camera, &[23]);
+        cam.hidden = true;
+        cam.known = false;
+        let fx = facts(vec![gw, cam]);
+        assert_eq!(fx.present().count(), 0);
+        assert_eq!(fx.gateway(), None);
+        assert_eq!(fx.unapproved().count(), 0);
+        assert!(evaluate(&fx).is_empty());
     }
 
     #[test]
@@ -671,9 +679,7 @@ mod tests {
         let mut gw = dev("R", "192.168.1.1", DeviceKind::Router, &[]);
         gw.known = false;
         gw.private_mac = true;
-        let mut fx = facts(vec![gw.clone()]);
-        fx.gateway = Some(gw);
-        let f = evaluate(&fx);
+        let f = evaluate(&facts(vec![gw]));
         assert!(of_kind(&f, FindingKind::UnknownDevice).is_empty());
         assert!(of_kind(&f, FindingKind::PrivateDevices).is_empty());
     }
@@ -740,15 +746,6 @@ mod tests {
         // Still a device the owner hasn't approved, and still in the private group.
         assert_eq!(one(&f, FindingKind::UnknownDevice).target, "G");
         assert_eq!(one(&f, FindingKind::PrivateDevices).detail.macs, ["P"]);
-
-        // An offline router is not judged on its ports either.
-        let mut fx = facts(vec![dev("T", "192.168.1.2", DeviceKind::Tv, &[])]);
-        let mut gw = dev("R", "192.168.1.1", DeviceKind::Router, &[23]);
-        gw.online = false;
-        fx.gateway = Some(gw);
-        let f = evaluate(&fx);
-        assert!(of_kind(&f, FindingKind::PortTelnet).is_empty());
-        assert_eq!(one(&f, FindingKind::PortsOk).severity, Severity::Ok);
     }
 
     #[test]
@@ -767,8 +764,6 @@ mod tests {
     fn the_gateway_is_never_a_new_device() {
         let mut gw = dev("R", "192.168.1.1", DeviceKind::Router, &[]);
         gw.known = false;
-        let mut fx = facts(vec![gw.clone()]);
-        fx.gateway = Some(gw);
-        assert!(of_kind(&evaluate(&fx), FindingKind::UnknownDevice).is_empty());
+        assert!(of_kind(&evaluate(&facts(vec![gw])), FindingKind::UnknownDevice).is_empty());
     }
 }

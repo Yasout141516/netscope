@@ -212,13 +212,47 @@ pub struct WifiFacts {
 /// Everything the rules look at. Input only; never stored or sent to the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SecurityFacts {
-    /// Hidden devices already removed by the caller. Offline ones stay: the
-    /// port rules skip them, the unknown-device rules don't.
+    /// The network's stored devices, hidden and offline ones included. The
+    /// methods below pick which of them each rule looks at.
     pub devices: Vec<DeviceRow>,
-    pub gateway: Option<DeviceRow>,
     pub wifi: Option<WifiFacts>,
     /// `None` when there is no gateway, so no probe ran.
     pub upnp: Option<UpnpResult>,
+}
+
+impl SecurityFacts {
+    /// The devices the check's scan just saw. See [`present`].
+    pub fn present(&self) -> impl Iterator<Item = &DeviceRow> {
+        present(&self.devices)
+    }
+
+    /// The router, when it is present. See [`gateway`].
+    pub fn gateway(&self) -> Option<&DeviceRow> {
+        gateway(&self.devices)
+    }
+
+    /// Devices the owner hasn't marked known, offline ones included: a device
+    /// that isn't approved stays unapproved while it is away, and a phone that
+    /// drops off for one check must not reopen a Known group. Hidden devices
+    /// and the router are never "new".
+    pub fn unapproved(&self) -> impl Iterator<Item = &DeviceRow> {
+        self.devices
+            .iter()
+            .filter(|d| !d.known && !d.hidden && d.kind != DeviceKind::Router)
+    }
+}
+
+/// Online and not hidden. Only these are judged on their ports: an offline
+/// row keeps the ports it had when last seen, and a check's scan refreshes
+/// only the devices it finds.
+pub fn present(devices: &[DeviceRow]) -> impl Iterator<Item = &DeviceRow> {
+    devices.iter().filter(|d| d.online && !d.hidden)
+}
+
+/// The router, only when it is present: an offline router is neither probed
+/// nor judged on its stale ports.
+pub fn gateway(devices: &[DeviceRow]) -> Option<&DeviceRow> {
+    present(devices).find(|d| d.kind == DeviceKind::Router)
 }
 
 #[cfg(test)]

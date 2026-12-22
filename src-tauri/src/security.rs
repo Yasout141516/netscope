@@ -14,7 +14,7 @@ use netscope_core::security::rules::evaluate;
 use netscope_core::security::upnp::{probe, ProbeLimits};
 use netscope_core::security::words::copy;
 use netscope_core::security::{
-    FindingKind, FindingStatus, SecurityFacts, Severity, UpnpResult, WifiFacts,
+    gateway, present, FindingKind, FindingStatus, SecurityFacts, Severity, UpnpResult, WifiFacts,
 };
 use netscope_core::store::{DeviceRow, PortInfo, StoreError, StoredFinding, HOUR_MS};
 use serde::Serialize;
@@ -175,14 +175,14 @@ async fn build_view(state: &AppState, id: &str) -> Result<SecurityView, String> 
         Some(r) => (Some(r.checked_ms), r.findings),
         None => (None, Vec::new()),
     };
-    // Online only: an offline row's ports are as old as its last sighting.
-    let shown = || list.devices.iter().filter(|d| !d.hidden && d.online);
+    // The devices the rules judged on their ports, and the router among them.
+    let shown = || present(&list.devices);
     let has_kind = |k: FindingKind| stored.iter().any(|f| f.finding.kind == k);
     Ok(SecurityView {
         checked_ms,
         stale: checked_ms.is_none_or(|c| now - c > STALE_AFTER_MS),
         devices_checked: shown().count() as u32,
-        has_router: list.router().is_some(),
+        has_router: gateway(&list.devices).is_some(),
         // The rules emit a WPS finding exactly when they were given Wi-Fi
         // facts, so this says whether the Wi-Fi was read in the last check.
         wifi_checked: has_kind(FindingKind::WpsOn) || has_kind(FindingKind::WpsOff),
@@ -231,27 +231,25 @@ pub async fn run_security_check_impl(
     regate(state, &id)?;
 
     let list = read_devices(state, &id).await?;
-    let gateway = list.router().cloned();
-    let devices: Vec<DeviceRow> = list.devices.into_iter().filter(|d| !d.hidden).collect();
-    let upnp_result = match gateway.as_ref().and_then(|g| g.ip.parse::<Ipv4Addr>().ok()) {
+    let mut facts = SecurityFacts {
+        devices: list.devices,
+        wifi: None,
+        upnp: None,
+    };
+    // The router only when this check's scan saw it.
+    facts.upnp = match facts.gateway().and_then(|g| g.ip.parse::<Ipv4Addr>().ok()) {
         Some(ip) => upnp.probe(ip).await,
         None => None,
     };
-    let wifi = wifi_facts(state, &id).await;
+    facts.wifi = wifi_facts(state, &id).await;
     // The probe and the Wi-Fi read take time: still the same Home network?
     regate(state, &id)?;
 
-    let facts = SecurityFacts {
-        devices,
-        gateway,
-        wifi,
-        upnp: upnp_result,
-    };
     let findings = evaluate(&facts);
     tracing::info!(
-        devices = facts.devices.len(),
+        devices = facts.present().count(),
         findings = findings.len(),
-        router = facts.gateway.is_some(),
+        router = facts.gateway().is_some(),
         upnp = facts.upnp.is_some(),
         wifi = facts.wifi.is_some(),
         "security check finished"
@@ -594,6 +592,42 @@ mod tests {
             .findings
             .iter()
             .all(|f| !matches!(f.kind, FindingKind::UpnpOff | FindingKind::UpnpOn)));
+    }
+
+    #[tokio::test]
+    async fn an_offline_router_is_not_probed_or_judged_but_its_page_still_opens() {
+        let fx = home_fx();
+        run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        // The router is gone by the next check; its stored row still says port 80.
+        set_lan(
+            &fx.state,
+            FakeLan::default().answer(ip(20), mac(20)),
+            FakePorts::default().open(ip(20), 23),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let upnp = FakeUpnp::default();
+        let v = run_security_check_impl(&fx.state, &upnp).await.unwrap();
+        let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
+        assert!(list.router().is_some_and(|r| !r.online));
+        assert!(upnp.asked.lock().unwrap().is_empty());
+        assert!(!v.has_router);
+        assert_eq!(v.devices_checked, 1);
+        assert!(v.findings.iter().all(|f| !matches!(
+            f.kind,
+            FindingKind::UpnpOff
+                | FindingKind::UpnpOn
+                | FindingKind::AdminHttp
+                | FindingKind::AdminHttps
+        )));
+        // Still the router, so not a new device.
+        let router = format_mac(GW);
+        assert!(v.findings.iter().all(|f| f.target != router));
+        assert!(v.findings.iter().any(|f| f.kind == FindingKind::PortTelnet));
+        let opener = FakeOpener::default();
+        open_router_page_impl(&fx.state, &opener).await.unwrap();
+        assert_eq!(*opener.urls.lock().unwrap(), vec!["http://192.168.0.1"]);
     }
 
     #[tokio::test]
