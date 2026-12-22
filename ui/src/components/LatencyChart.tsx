@@ -6,9 +6,17 @@ type Series = { label: string; values: (number | null)[] };
 type Props = { first: Series; second: Series; fromMs: number; bucketMs: number };
 export type Pt = { x: number; y: number };
 
-const W = 600;
-const TOP = 8;
-const BASE = 136;
+/** The plot's viewBox geometry, shared with HourChart. */
+export const W = 600;
+export const TOP = 8;
+export const BASE = 136;
+export const VIEW_BOX = `0 0 ${W} 140`;
+
+/** The hover and tooltip styles, shared with HourChart. */
+export { styles as chartStyles };
+
+/** The y of `v` on a 0..`max` scale; values over `max` sit at the top. */
+export const yAt = (v: number, max: number): number => BASE - (Math.min(v, max) / max) * (BASE - TOP);
 
 /** Runs of consecutive readings; a timeout breaks the line. */
 export function runs(values: (number | null)[], x: (i: number) => number, y: (v: number) => number): Pt[][] {
@@ -24,37 +32,39 @@ export function runs(values: (number | null)[], x: (i: number) => number, y: (v:
   return out;
 }
 
+/** One series as polylines over `n` evenly spaced columns; a gap breaks the line. */
+export function seriesLines(values: (number | null)[], n: number, max: number, color: string, width: number) {
+  const x = (i: number) => ((i + 0.5) / n) * W;
+  return runs(values, x, (v) => yAt(v, max)).map((run, i) => {
+    // A lone reading still needs two coordinates to draw as a dot.
+    const pts = run.length === 1 ? [run[0], run[0]] : run;
+    return (
+      <polyline
+        key={`${color}${i}`}
+        points={pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
+        fill="none"
+        stroke={color}
+        strokeWidth={width}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        vectorEffect="non-scaling-stroke"
+      />
+    );
+  });
+}
+
 type PlotProps = { first: Series['values']; second: Series['values']; n: number; max: number };
 
 /** The grid and both lines. Memoised: a hover change re-renders only the cursor and tooltip. */
 const Plot = memo(function Plot({ first, second, n, max }: PlotProps) {
-  const x = (i: number) => ((i + 0.5) / n) * W;
-  const y = (v: number) => BASE - (Math.min(v, max) / max) * (BASE - TOP);
-  const line = (values: Series['values'], color: string, width: number) =>
-    runs(values, x, y).map((run, i) => {
-      // A lone reading still needs two coordinates to draw as a dot.
-      const pts = run.length === 1 ? [run[0], run[0]] : run;
-      return (
-        <polyline
-          key={`${color}${i}`}
-          points={pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
-          fill="none"
-          stroke={color}
-          strokeWidth={width}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      );
-    });
   return (
-    <svg className={styles.svg} viewBox={`0 0 ${W} 140`} preserveAspectRatio="none" aria-hidden="true">
+    <svg className={styles.svg} viewBox={VIEW_BOX} preserveAspectRatio="none" aria-hidden="true">
       {[8, 40, 72, 104].map((gy) => (
         <line key={gy} x1={0} y1={gy} x2={W} y2={gy} stroke="var(--line)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
       ))}
       <line x1={0} y1={BASE} x2={W} y2={BASE} stroke="var(--line2)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-      {line(first, 'var(--s1)', 1.5)}
-      {line(second, 'var(--s2)', 2)}
+      {seriesLines(first, n, max, 'var(--s1)', 1.5)}
+      {seriesLines(second, n, max, 'var(--s2)', 2)}
     </svg>
   );
 });
