@@ -91,6 +91,11 @@ pub(super) fn use_raw(
     Ok(false)
 }
 
+/// Every raw sample of `network_id` in `[from, to]`, in time order.
+///
+/// The rows' `network_id` is left empty: the caller already knows it, nothing
+/// that reads these rows looks at it, and a long incident has tens of
+/// thousands of rows, so a copy per row was most of the read's allocations.
 fn raw_samples(
     c: &Connection,
     network_id: &str,
@@ -106,7 +111,7 @@ fn raw_samples(
         for row in rows {
             let (ts_ms, value, ok) = row?;
             out.push(Sample {
-                network_id: network_id.to_string(),
+                network_id: String::new(),
                 kind,
                 ts_ms,
                 value,
@@ -1296,5 +1301,19 @@ mod tests {
         assert_eq!(samples.len(), 2);
         let peak = f.pool.peak_throughput_7d("n", t0 + 60_000).await;
         assert_eq!(peak, Some(5e6));
+    }
+
+    #[test]
+    fn raw_rows_allocate_no_network_id() {
+        let f = fixture();
+        let t0 = now() - 600_000;
+        f.w.send(WriteBatch {
+            samples: five_minutes("n", t0, &[]),
+            ..Default::default()
+        });
+        f.w.flush();
+        let rows = raw_samples(&f.conn, "n", t0, t0 + 300_000).unwrap();
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|s| s.network_id.capacity() == 0));
     }
 }

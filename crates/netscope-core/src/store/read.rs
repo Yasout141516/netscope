@@ -213,7 +213,8 @@ impl ReadPool {
         })
     }
 
-    /// The samples in `[to_ms - span_ms, to_ms]`.
+    /// The samples in `[to_ms - span_ms, to_ms]`, with `network_id` left empty
+    /// (it is the one asked for).
     pub async fn recent_window(&self, network_id: &str, to_ms: i64, span_ms: i64) -> Vec<Sample> {
         let id = network_id.to_string();
         let r = self
