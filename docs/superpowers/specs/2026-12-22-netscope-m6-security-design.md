@@ -194,7 +194,7 @@ As with M5's report, each finding's title, "What it is", "Why it matters" and "W
 Today every registered command is callable from every window. M6 declares the app's commands in `src-tauri/build.rs` with `tauri_build::AppManifest::commands` and grants them per window:
 
 - `capabilities/default.json` (window `main`): every app command.
-- `capabilities/print.json` (window `print`): `core:default` plus only `get_print_job` and `print_ready`.
+- `capabilities/print.json` (window `print`): only `get_print_job` and `print_ready`. It gets no core permissions, because the print page calls no core API. Rust opens, shows and closes the print window. (This narrows the earlier `core:default` grant, per M5 Ruling AD.)
 
 This closes the door before M7 adds a new way in. A test checks that the print capability lists exactly those two app commands.
 

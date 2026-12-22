@@ -10,7 +10,7 @@ IP addresses or MAC addresses here; say "yes" or "no" or describe the setting.
 - [ ] PENDING - USER: Start NetScope from the repo, then check the Security screen
   loads. Result: PENDING
 
-Start steps (run from `D:\netscope-m6`, the M6 worktree):
+Start steps (run from the repo folder):
 
 1. Open Git Bash in the repo folder and run `pnpm -C ui tauri dev`. This is the
    same dev command as in `m1-acceptance.md`.
@@ -23,6 +23,31 @@ Start steps (run from `D:\netscope-m6`, the M6 worktree):
    together with any `netscope.db-wal` and `netscope.db-shm` files beside it.
 
 For an installed copy, build as in `m4-acceptance.md` (`pnpm -C ui tauri build`).
+
+## Window permissions
+
+Each window can now call only its own commands. The main window can call all of
+them. The hidden print window, used for PDF exports, can only read its print job
+and say it is ready. A mistake here shows up as a screen that stays empty or shows
+an error with the words "not allowed" (or "ACL"), so walk through every screen once.
+
+Steps: start NetScope, then open each sidebar item in turn: Overview, Devices,
+Wi-Fi, Diagnose, Monitor, Reports, Security and Settings. On each one, use its
+main button once (for example Scan on Devices, "Run test now" on Diagnose and
+Re-check on Security). Then on Reports, export "ISP complaint" as a PDF, export
+"Network inventory" as a PDF, and save "Network inventory" as a CSV.
+
+- [ ] PENDING - USER: NetScope starts and the main window opens as usual. Result:
+  PENDING
+- [ ] PENDING - USER: Every screen loads its data and its main button works. No
+  screen shows "not allowed" or "ACL". The title bar's minimise and maximise buttons
+  work, close hides the window to the tray, and you can drag the window by its
+  title bar. Result: PENDING
+- [ ] PENDING - USER: Both PDF exports save a file, and each opens as a filled-in
+  report, not a blank page or "Nothing to print.". This shows the print window
+  could read its job and report back. The CSV saves too. Result: PENDING
+- [ ] PENDING - USER: If you built an installed copy, repeat the PDF export there
+  once. Result: PENDING
 
 ## Home network and first check
 
