@@ -113,19 +113,32 @@ enum Discovery {
     Found(String),
     /// The search went out and the gateway didn't answer in time.
     NotFound,
-    /// The search never went out: no socket, or every send failed.
+    /// The search never went out: no socket, or every send to every
+    /// target failed.
     CouldNotProbe,
 }
 
 fn discover(gateway: Ipv4Addr, deadline: Instant) -> Discovery {
     let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-    discover_via(any, SocketAddr::from(SSDP_GROUP), gateway, deadline)
+    discover_via(any, &ssdp_targets(gateway), gateway, deadline)
 }
 
-/// Search from a socket bound to `bind`, sending to `to`.
+/// Where the search goes: the SSDP group, and the gateway's SSDP port
+/// directly. With Hyper-V, VPN or VirtualBox adapters Windows may send the
+/// group copy out an adapter the router isn't on; the unicast copy follows
+/// the route to the gateway. Both are discovery only, not a change.
+fn ssdp_targets(gateway: Ipv4Addr) -> Vec<SocketAddr> {
+    vec![
+        SocketAddr::from(SSDP_GROUP),
+        SocketAddr::from((gateway, SSDP_GROUP.1)),
+    ]
+}
+
+/// Search from a socket bound to `bind`, sending to each of `to`. Only a
+/// reply from the gateway counts, whichever search it answers.
 fn discover_via(
     bind: SocketAddr,
-    to: SocketAddr,
+    to: &[SocketAddr],
     gateway: Ipv4Addr,
     deadline: Instant,
 ) -> Discovery {
@@ -139,14 +152,15 @@ fn discover_via(
     };
     let mut last_err = None;
     let mut sent = false;
-    for st in SSDP_TARGETS {
-        let msg = format!(
-            "M-SEARCH * HTTP/1.1\r\nHOST: {}:{}\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n",
-            SSDP_GROUP.0, SSDP_GROUP.1
-        );
-        match socket.send_to(msg.as_bytes(), to) {
-            Ok(_) => sent = true,
-            Err(e) => last_err = Some(e),
+    for &dest in to {
+        for st in SSDP_TARGETS {
+            let msg = format!(
+                "M-SEARCH * HTTP/1.1\r\nHOST: {dest}\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n"
+            );
+            match socket.send_to(msg.as_bytes(), dest) {
+                Ok(_) => sent = true,
+                Err(e) => last_err = Some(e),
+            }
         }
     }
     if !sent {
@@ -1061,19 +1075,20 @@ mod tests {
         let bind = SocketAddr::from(([192, 0, 2, 1], 0));
         let to = SocketAddr::from((LOCAL, 1900));
         assert_eq!(
-            discover_via(bind, to, LOCAL, soon(2_000)),
+            discover_via(bind, &[to], LOCAL, soon(2_000)),
             Discovery::CouldNotProbe
         );
     }
 
     #[test]
     fn discovery_that_cannot_send_cannot_probe_and_does_not_wait() {
-        // An IPv4 socket can't send to an IPv6 address: every send fails.
+        // An IPv4 socket can't send to an IPv6 address: every send, to
+        // every target, fails.
         let bind = SocketAddr::from((LOCAL, 0));
-        let to: SocketAddr = "[::1]:1900".parse().unwrap();
+        let to: [SocketAddr; 2] = ["[::1]:1900".parse().unwrap(), "[::1]:1901".parse().unwrap()];
         let started = Instant::now();
         assert_eq!(
-            discover_via(bind, to, LOCAL, soon(2_000)),
+            discover_via(bind, &to, LOCAL, soon(2_000)),
             Discovery::CouldNotProbe
         );
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -1086,7 +1101,7 @@ mod tests {
         let to = quiet.local_addr().unwrap();
         let bind = SocketAddr::from((LOCAL, 0));
         assert_eq!(
-            discover_via(bind, to, LOCAL, soon(200)),
+            discover_via(bind, &[to], LOCAL, soon(200)),
             Discovery::NotFound
         );
         let mut buf = [0u8; 512];
@@ -1113,10 +1128,63 @@ mod tests {
         });
         let bind = SocketAddr::from((LOCAL, 0));
         assert_eq!(
-            discover_via(bind, to, LOCAL, soon(2_000)),
+            discover_via(bind, &[to], LOCAL, soon(2_000)),
             Discovery::Found("http://127.0.0.1:5000/d.xml".into())
         );
         answer.join().unwrap();
+    }
+
+    #[test]
+    fn discovery_also_asks_the_gateway_directly() {
+        // The group copy may leave on a virtual adapter the router isn't on;
+        // the unicast copy goes where the routing table sends the gateway's
+        // traffic.
+        assert_eq!(
+            ssdp_targets(GW),
+            vec![SocketAddr::from(SSDP_GROUP), SocketAddr::from((GW, 1900))]
+        );
+    }
+
+    #[test]
+    fn discovery_finds_a_gateway_that_only_hears_the_unicast_search() {
+        // The group copy is lost: something listens but never answers.
+        let lost = UdpSocket::bind((LOCAL, 0)).unwrap();
+        // The gateway's SSDP port, standing in on localhost.
+        let gateway = UdpSocket::bind((LOCAL, 0)).unwrap();
+        let to = [lost.local_addr().unwrap(), gateway.local_addr().unwrap()];
+        let answer = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            gateway
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let (n, from) = gateway.recv_from(&mut buf).unwrap();
+            let search = String::from_utf8_lossy(&buf[..n]).to_string();
+            gateway
+                .send_to(&ssdp("http://127.0.0.1:5000/d.xml"), from)
+                .unwrap();
+            search
+        });
+        let bind = SocketAddr::from((LOCAL, 0));
+        assert_eq!(
+            discover_via(bind, &to, LOCAL, soon(2_000)),
+            Discovery::Found("http://127.0.0.1:5000/d.xml".into())
+        );
+        let search = answer.join().unwrap();
+        assert!(search.starts_with("M-SEARCH * HTTP/1.1\r\n"), "{search}");
+        assert!(search.contains("ssdp:discover"), "{search}");
+        assert!(search.contains("InternetGatewayDevice"), "{search}");
+    }
+
+    #[test]
+    fn one_failed_send_still_searches() {
+        // An IPv4 socket can't send to IPv6: that copy fails, the other goes.
+        let quiet = UdpSocket::bind((LOCAL, 0)).unwrap();
+        let to = ["[::1]:1900".parse().unwrap(), quiet.local_addr().unwrap()];
+        let bind = SocketAddr::from((LOCAL, 0));
+        assert_eq!(
+            discover_via(bind, &to, LOCAL, soon(200)),
+            Discovery::NotFound
+        );
     }
 
     #[test]
