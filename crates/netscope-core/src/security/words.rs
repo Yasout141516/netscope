@@ -8,6 +8,15 @@ use super::{Finding, FindingCopy, FindingKind, Severity};
 
 const NOTHING: &str = "Nothing to do.";
 
+/// `1 rule`, `3 rules`: the count and `noun`, with an `s` unless it is one.
+fn plural(n: u32, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
 pub fn security_name(s: Security) -> &'static str {
     match s {
         Security::Open => "Open (no password)",
@@ -46,8 +55,7 @@ pub fn copy(f: &Finding) -> FindingCopy {
             let rules = if d.upnp_read_failed {
                 s("NetScope couldn't read its rules.")
             } else {
-                let n = d.mappings.unwrap_or(0);
-                format!("Your router lists {n} open {}.", if n == 1 { "rule" } else { "rules" })
+                format!("Your router lists {}.", plural(d.mappings.unwrap_or(0), "open rule"))
             };
             (
                 s("UPnP is on"),
@@ -186,15 +194,17 @@ pub fn copy(f: &Finding) -> FindingCopy {
         ),
         FindingKind::PrivateDevices => {
             let n = d.count.unwrap_or(d.macs.len() as u32);
+            let devices = plural(n, "device");
+            // The verbs agree with the count too.
             let (uses, hides, them) = if n == 1 {
-                ("device uses a private address", "device hides its", "Name it on the Devices screen so it stays recognised.")
+                ("uses a private address", "hides its", "Name it on the Devices screen so it stays recognised.")
             } else {
-                ("devices use private addresses", "devices hide their", "Name them on the Devices screen so they stay recognised.")
+                ("use private addresses", "hide their", "Name them on the Devices screen so they stay recognised.")
             };
             (
-                format!("{n} {uses}"),
+                format!("{devices} {uses}"),
                 d.ips.join(", "),
-                format!("{n} {hides} real hardware address on purpose (a private address)."),
+                format!("{devices} {hides} real hardware address on purpose (a private address)."),
                 s("Phones and laptops often do this. It's normal, but it means NetScope can't tell their maker."),
                 s(them),
             )
@@ -212,7 +222,7 @@ pub fn copy(f: &Finding) -> FindingCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::security::{DeviceRef, FindingDetail, PortMapping};
+    use crate::security::{DeviceRef, FindingDetail, PortMapping, ALL_KINDS};
 
     fn dref(kind: DeviceKind) -> DeviceRef {
         DeviceRef {
@@ -515,24 +525,7 @@ mod tests {
 
     #[test]
     fn copy_never_says_at_risk() {
-        let kinds = [
-            FindingKind::UpnpOn,
-            FindingKind::UpnpOff,
-            FindingKind::UpnpMapping,
-            FindingKind::WpsOn,
-            FindingKind::WpsOff,
-            FindingKind::WifiSecurity,
-            FindingKind::AdminHttp,
-            FindingKind::AdminHttps,
-            FindingKind::PortTelnet,
-            FindingKind::PortSmb,
-            FindingKind::PortFtp,
-            FindingKind::PortRdp,
-            FindingKind::PortsOk,
-            FindingKind::UnknownDevice,
-            FindingKind::PrivateDevices,
-        ];
-        for k in kinds {
+        for k in ALL_KINDS {
             for sev in [Severity::Review, Severity::Info, Severity::Ok] {
                 let mut d = mapping_detail();
                 d.security = Some(Security::Wep);

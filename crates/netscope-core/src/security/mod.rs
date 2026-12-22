@@ -260,27 +260,29 @@ pub fn gateway(devices: &[DeviceRow]) -> Option<&DeviceRow> {
     present(devices).find(|d| d.kind == DeviceKind::Router)
 }
 
+/// Every finding kind, for tests that cover them all.
+#[cfg(test)]
+pub(crate) const ALL_KINDS: [FindingKind; 15] = [
+    FindingKind::UpnpOn,
+    FindingKind::UpnpOff,
+    FindingKind::UpnpMapping,
+    FindingKind::WpsOn,
+    FindingKind::WpsOff,
+    FindingKind::WifiSecurity,
+    FindingKind::AdminHttp,
+    FindingKind::AdminHttps,
+    FindingKind::PortTelnet,
+    FindingKind::PortSmb,
+    FindingKind::PortFtp,
+    FindingKind::PortRdp,
+    FindingKind::PortsOk,
+    FindingKind::UnknownDevice,
+    FindingKind::PrivateDevices,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ALL: [FindingKind; 15] = [
-        FindingKind::UpnpOn,
-        FindingKind::UpnpOff,
-        FindingKind::UpnpMapping,
-        FindingKind::WpsOn,
-        FindingKind::WpsOff,
-        FindingKind::WifiSecurity,
-        FindingKind::AdminHttp,
-        FindingKind::AdminHttps,
-        FindingKind::PortTelnet,
-        FindingKind::PortSmb,
-        FindingKind::PortFtp,
-        FindingKind::PortRdp,
-        FindingKind::PortsOk,
-        FindingKind::UnknownDevice,
-        FindingKind::PrivateDevices,
-    ];
 
     /// `as_str` gives the serde name, and `parse` reads it back.
     fn names_round_trip<T>(all: &[T], as_str: fn(T) -> &'static str, parse: fn(&str) -> Option<T>)
@@ -298,7 +300,7 @@ mod tests {
 
     #[test]
     fn finding_kind_names_round_trip() {
-        names_round_trip(&ALL, FindingKind::as_str, FindingKind::parse);
+        names_round_trip(&ALL_KINDS, FindingKind::as_str, FindingKind::parse);
         names_round_trip(
             &[Severity::Ok, Severity::Info, Severity::Review],
             Severity::as_str,
