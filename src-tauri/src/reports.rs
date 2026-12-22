@@ -3,12 +3,13 @@
 //! Logs carry counts, durations and error codes only, never the provider name,
 //! device names or file paths.
 
-use netscope_core::model::Profile;
 use netscope_core::monitor::system_clock;
 use netscope_core::report::{IspReport, ReportRequest};
 use netscope_core::store::{DeviceList, StoreError};
 
-use crate::commands::{clamp_tz, get_settings_impl, require_network, COULDNT_READ, NO_NETWORK_YET};
+use crate::commands::{
+    clamp_tz, get_settings_impl, require_home, require_network, COULDNT_READ, NO_NETWORK_YET,
+};
 use crate::state::AppState;
 
 const COULDNT_READ_DEVICES: &str = "Couldn't read devices.";
@@ -40,14 +41,7 @@ pub async fn get_isp_report_impl(
 
 /// The device list for the current network, only while it is marked Home.
 pub async fn get_inventory_impl(state: &AppState) -> Result<DeviceList, String> {
-    let id = require_network(state)?;
-    // The same status the devices gate reads.
-    let home = state.network_status().is_some_and(|n| {
-        n.network_id.as_deref() == Some(id.as_str()) && n.profile == Profile::Home
-    });
-    if !home {
-        return Err(INVENTORY_NOT_HOME.to_string());
-    }
+    let id = require_home(state, INVENTORY_NOT_HOME)?;
     // The gated id, not whatever is current by now.
     state
         .reads
@@ -76,6 +70,7 @@ pub async fn get_inventory(state: tauri::State<'_, AppState>) -> Result<DeviceLi
 mod tests {
     use std::sync::Arc;
 
+    use netscope_core::model::Profile;
     use netscope_core::store::{open_store, ReadPool};
 
     use super::*;

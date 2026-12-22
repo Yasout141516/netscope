@@ -135,6 +135,21 @@ pub(crate) fn require_network(state: &AppState) -> Result<String, String> {
         .ok_or_else(|| NO_NETWORK_YET.to_string())
 }
 
+/// The current network's id, only while its last status marks it Home;
+/// `not_home` otherwise. Unlike the device scan gate, a VPN or a missing
+/// router id doesn't refuse: this is for reads of what is already stored.
+pub(crate) fn require_home(state: &AppState, not_home: &'static str) -> Result<String, String> {
+    let id = require_network(state)?;
+    let home = state.network_status().is_some_and(|n| {
+        n.network_id.as_deref() == Some(id.as_str()) && n.profile == Profile::Home
+    });
+    if home {
+        Ok(id)
+    } else {
+        Err(not_home.to_string())
+    }
+}
+
 /// Logs why the right-now test could not run and gives the UI's text for it.
 fn couldnt_run(e: impl std::fmt::Display, what: &str) -> String {
     tracing::warn!(error = %e, "{what}");

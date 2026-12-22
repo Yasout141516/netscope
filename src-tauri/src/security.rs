@@ -10,7 +10,6 @@ use std::pin::Pin;
 
 use netscope_core::discover::kind::DeviceKind;
 use netscope_core::discover::SweepScope;
-use netscope_core::model::Profile;
 use netscope_core::monitor::system_clock;
 use netscope_core::security::rules::evaluate;
 use netscope_core::security::upnp::{probe, ProbeLimits};
@@ -22,7 +21,7 @@ use netscope_core::store::{DeviceRow, PortInfo, StoreError, StoredFinding, HOUR_
 use serde::Serialize;
 use specta::Type;
 
-use crate::commands::{require_network, write_through};
+use crate::commands::{require_home, write_through};
 use crate::devices::{gate, regate, scan_devices_impl, set_device_known_impl};
 use crate::state::AppState;
 
@@ -126,15 +125,7 @@ fn read_failed(e: StoreError) -> String {
 
 /// The current network's id, only while it is marked Home.
 fn home_network(state: &AppState) -> Result<String, String> {
-    let id = require_network(state)?;
-    let home = state.network_status().is_some_and(|n| {
-        n.network_id.as_deref() == Some(id.as_str()) && n.profile == Profile::Home
-    });
-    if home {
-        Ok(id)
-    } else {
-        Err(SECURITY_NOT_HOME.to_string())
-    }
+    require_home(state, SECURITY_NOT_HOME)
 }
 
 fn finding_view(s: &StoredFinding) -> FindingView {
@@ -380,6 +371,7 @@ mod tests {
     use netscope_core::discover::fake::{ip, mac, FakeLan, FakeNames, FakePorts, GW};
     use netscope_core::discover::mac::format_mac;
     use netscope_core::discover::scan::ScanDeps;
+    use netscope_core::model::Profile;
     use netscope_core::security::{Finding, FindingDetail};
     use netscope_core::store::{open_store, ReadPool};
     use netscope_core::wifi::FakeWifi;
