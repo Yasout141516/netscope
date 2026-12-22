@@ -200,3 +200,105 @@ test('a network change or a device scan re-reads the view', async () => {
   emitEvent('devices-changed', {});
   await vi.waitFor(() => expect(calls('get_security').length).toBeGreaterThan(before));
 });
+
+const net = (id: string | null) => ({ network_id: id, label: 'HomeNet', profile: 'Home', vpn: false, identity_fallback: false });
+const REFUSAL = 'Security checks run on networks you\u2019ve marked as home.';
+
+test('a refusal after data was cached replaces the tables and the badge', async () => {
+  await open(securityViewFixture({ open_review: 3 }));
+  expect(screen.getByRole('link', { name: /^Security/ })).toHaveTextContent('3');
+  await listening('network-changed');
+  mockInvoke('get_security', new Error(REFUSAL));
+  emitEvent('network-changed', net('other'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(REFUSAL);
+  expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Security' })).not.toHaveTextContent('3');
+});
+
+test('network-changed re-reads the security view', async () => {
+  await open();
+  await listening('network-changed');
+  const before = calls('get_security').length;
+  emitEvent('network-changed', net('b'));
+  await vi.waitFor(() => expect(calls('get_security').length).toBeGreaterThan(before));
+});
+
+test('after a network change a stale view runs exactly one new check', async () => {
+  mockInvoke('run_security_check', () => securityViewFixture({ stale: false }));
+  await open(securityViewFixture({ stale: true }));
+  await vi.waitFor(() => expect(calls('run_security_check')).toHaveLength(1));
+  await listening('network-changed');
+  mockInvoke('get_security', () => securityViewFixture({ stale: true }));
+  emitEvent('network-changed', net('b'));
+  await vi.waitFor(() => expect(calls('run_security_check')).toHaveLength(2));
+  await new Promise((r) => setTimeout(r, 100));
+  expect(calls('run_security_check')).toHaveLength(2);
+});
+
+test('a fresh view after a network change runs no check', async () => {
+  await open();
+  await listening('network-changed');
+  const before = calls('get_security').length;
+  emitEvent('network-changed', net('b'));
+  await vi.waitFor(() => expect(calls('get_security').length).toBeGreaterThan(before));
+  await new Promise((r) => setTimeout(r, 100));
+  expect(calls('run_security_check')).toHaveLength(0);
+});
+
+test('a refused first load then a Home network with a stale view runs exactly one check', async () => {
+  vi.useRealTimers();
+  mockInvoke('get_security', new Error(REFUSAL));
+  mockInvoke('run_security_check', () => securityViewFixture());
+  render(<App initialPath="/security" />);
+  expect(await screen.findByRole('alert')).toHaveTextContent(REFUSAL);
+  expect(calls('run_security_check')).toHaveLength(0);
+  await listening('network-changed');
+  mockInvoke('get_security', () => securityViewFixture({ stale: true }));
+  emitEvent('network-changed', net('home'));
+  await vi.waitFor(() => expect(calls('run_security_check')).toHaveLength(1));
+  await new Promise((r) => setTimeout(r, 100));
+  expect(calls('run_security_check')).toHaveLength(1);
+});
+
+test('pressing I twice on the default selection ignores and then reopens the same finding', async () => {
+  const view = mixed();
+  let current = view;
+  mockInvoke('set_finding_status', (a: Record<string, unknown> | undefined) => {
+    const { kind, target, status } = a as { kind: string; target: string; status: 'open' | 'known' | 'ignored' };
+    current = { ...current, findings: current.findings.map((f) => (f.kind === kind && f.target === target ? { ...f, status } : f)) };
+    return current;
+  });
+  await open(view);
+  // The default selection is the first row, Telnet (the ignored File sharing sorts last).
+  await userEvent.keyboard('i');
+  await vi.waitFor(() => expect(calls('set_finding_status')).toHaveLength(1));
+  await screen.findByRole('button', { name: /^Ignored/ });
+  await userEvent.keyboard('i');
+  await vi.waitFor(() => expect(calls('set_finding_status')).toHaveLength(2));
+  expect(calls('set_finding_status')[0][1]).toEqual({ kind: 'port_telnet', target: 'AA:BB:CC:00:00:20', status: 'ignored' });
+  expect(calls('set_finding_status')[1][1]).toEqual({ kind: 'port_telnet', target: 'AA:BB:CC:00:00:20', status: 'open' });
+});
+
+test('the header says Checking… with no trailing period', async () => {
+  vi.useRealTimers();
+  mockInvoke('get_security', () => securityViewFixture({ stale: true }));
+  mockInvoke('run_security_check', () => new Promise((r) => setTimeout(() => r(securityViewFixture()), 300)));
+  render(<App initialPath="/security" />);
+  const line = await screen.findByText(/Checking…/);
+  expect(line.textContent).toBe('Checked 12 devices and your router, Checking…');
+});
+
+test('the badge has a name with context', async () => {
+  await open(securityViewFixture({ open_review: 3 }));
+  expect(screen.getByRole('link', { name: 'Security 3 to review' })).toBeInTheDocument();
+});
+
+test('a mark and a check both update the sidebar badge', async () => {
+  await open(securityViewFixture({ open_review: 3 }));
+  mockInvoke('set_finding_status', () => securityViewFixture({ open_review: 2 }));
+  await userEvent.click(within(inspector()).getByRole('button', { name: /^Mark as known/ }));
+  expect(await screen.findByRole('link', { name: 'Security 2 to review' })).toBeInTheDocument();
+  mockInvoke('run_security_check', () => securityViewFixture({ open_review: 0 }));
+  await userEvent.keyboard('r');
+  await vi.waitFor(() => expect(screen.getByRole('link', { name: 'Security' })).toBeInTheDocument());
+});

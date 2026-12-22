@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { commands } from './bindings';
+import { useNetwork } from './client';
 import type { ExposureRow_Serialize, FindingKind, FindingStatus, FindingView, SecurityView_Serialize } from './bindings';
 
 export type SecurityView = SecurityView_Serialize;
@@ -20,17 +21,20 @@ export function useRunSecurityCheck() {
   });
 }
 
-/** The Security screen's view. Runs a check once on mount when the stored one is missing or stale. */
+/** The Security screen's view. Runs a check once per network, on mount, when the stored one is missing or stale. */
 export function useSecurity() {
   const query = useSecurityView();
   const run = useRunSecurityCheck();
-  const started = useRef(false);
+  const networkId = useNetwork()?.network_id ?? null;
+  // The network a check was last started for; `undefined` before any.
+  const startedFor = useRef<string | null | undefined>(undefined);
   const stale = query.data?.stale;
+  const { mutate } = run;
   useEffect(() => {
-    if (!stale || started.current) return;
-    started.current = true;
-    run.mutate();
-  }, [stale]);
+    if (!stale || startedFor.current === networkId) return;
+    startedFor.current = networkId;
+    mutate();
+  }, [stale, networkId, mutate]);
   return { query, run };
 }
 

@@ -50,6 +50,8 @@ export function Security() {
   // A mark is undone by marking the same way again.
   const mark = (to: Exclude<FindingStatus, 'open'>) => {
     if (!selected || !canMark || setStatus.isPending) return;
+    // A re-sort must not move the selection to another finding.
+    setPicked(findingKey(selected));
     setStatus.mutate({ kind: selected.kind, target: selected.target, status: selected.status === to ? 'open' : to });
   };
   const openRouterPage = () => {
@@ -58,7 +60,8 @@ export function Security() {
   useHotkeys({ r: recheck, m: () => mark('known'), i: () => mark('ignored'), o: openRouterPage });
 
   const heading = <h1 className={styles.h1}>Security</h1>;
-  if (!view) {
+  // A failed refetch keeps the old data, but a refusal means it no longer applies.
+  if (!view || query.isError) {
     return (
       <div className={styles.content}>
         {heading}
@@ -101,7 +104,7 @@ export function Security() {
           <span className={styles.sep} aria-hidden="true">·</span>
           <span>
             {checkedPrefix(view.devices_checked, view.has_router)}
-            {checking ? 'Checking…' : view.checked_ms == null ? 'not yet' : ago(view.checked_ms, Date.now())}.
+            {checking ? 'Checking…' : `${view.checked_ms == null ? 'not yet' : ago(view.checked_ms, Date.now())}.`}
           </span>
         </p>
         {!view.has_router && <p className={styles.note}>{NO_ROUTER}</p>}

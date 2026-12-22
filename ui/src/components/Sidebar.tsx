@@ -11,7 +11,8 @@ const GROUPS: { heading: string; paths: string[] }[] = [
 
 export function Sidebar() {
   // Open Review findings; no badge off a Home network, where the view is refused.
-  const openReview = useSecurityView().data?.open_review ?? 0;
+  const security = useSecurityView();
+  const openReview = security.isError ? 0 : (security.data?.open_review ?? 0);
   const link = (path: string, pinned = false) => {
     const item = NAV.find((n) => n.path === path)!;
     return (
@@ -22,7 +23,12 @@ export function Sidebar() {
         className={({ isActive }) => [styles.link, isActive ? styles.on : '', pinned ? styles.pinned : ''].join(' ').trim()}
       >
         {item.label}
-        {path === '/security' && openReview > 0 && <span className={`${styles.badge} mono`}>{openReview}</span>}
+        {path === '/security' && openReview > 0 && (
+          <>
+            <span className={`${styles.badge} mono`} aria-hidden="true">{openReview}</span>
+            <span className={styles.srOnly}>{openReview} to review</span>
+          </>
+        )}
       </NavLink>
     );
   };
