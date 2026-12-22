@@ -1299,6 +1299,37 @@ mod tests {
     }
 
     #[test]
+    fn a_body_that_drips_in_is_cut_off_by_the_http_timeout() {
+        // Headers at once, then one byte every 100 ms, so the body takes 10 s.
+        // No single read waits long: only the request's overall timeout
+        // (ureq's global one) can end it sooner.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            let mut head = [0u8; 1024];
+            let _ = s.read(&mut head);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+            while s.write_all(b" ").and_then(|()| s.flush()).is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let short = ProbeLimits {
+            http_timeout: Duration::from_millis(500),
+            ..limits()
+        };
+        let started = Instant::now();
+        assert_eq!(rg(LOCAL, &router(port), &short), failed_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn default_limits_match_the_constraints() {
         let l = ProbeLimits::default();
         assert_eq!(l.ssdp_wait, Duration::from_secs(3));
