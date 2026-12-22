@@ -20,6 +20,26 @@ pub enum Severity {
     Review,
 }
 
+impl Severity {
+    /// The snake_case name, as stored in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Ok => "ok",
+            Severity::Info => "info",
+            Severity::Review => "review",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "ok" => Severity::Ok,
+            "info" => Severity::Info,
+            "review" => Severity::Review,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +47,26 @@ pub enum FindingStatus {
     Open,
     Known,
     Ignored,
+}
+
+impl FindingStatus {
+    /// The snake_case name, as stored in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FindingStatus::Open => "open",
+            FindingStatus::Known => "known",
+            FindingStatus::Ignored => "ignored",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "open" => FindingStatus::Open,
+            "known" => FindingStatus::Known,
+            "ignored" => FindingStatus::Ignored,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +110,27 @@ impl FindingKind {
             FindingKind::UnknownDevice => "unknown_device",
             FindingKind::PrivateDevices => "private_devices",
         }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "upnp_on" => FindingKind::UpnpOn,
+            "upnp_off" => FindingKind::UpnpOff,
+            "upnp_mapping" => FindingKind::UpnpMapping,
+            "wps_on" => FindingKind::WpsOn,
+            "wps_off" => FindingKind::WpsOff,
+            "wifi_security" => FindingKind::WifiSecurity,
+            "admin_http" => FindingKind::AdminHttp,
+            "admin_https" => FindingKind::AdminHttps,
+            "port_telnet" => FindingKind::PortTelnet,
+            "port_smb" => FindingKind::PortSmb,
+            "port_ftp" => FindingKind::PortFtp,
+            "port_rdp" => FindingKind::PortRdp,
+            "ports_ok" => FindingKind::PortsOk,
+            "unknown_device" => FindingKind::UnknownDevice,
+            "private_devices" => FindingKind::PrivateDevices,
+            _ => return None,
+        })
     }
 }
 
@@ -182,13 +243,37 @@ mod tests {
         FindingKind::PrivateDevices,
     ];
 
+    /// `as_str` gives the serde name, and `parse` reads it back.
+    fn names_round_trip<T>(all: &[T], as_str: fn(T) -> &'static str, parse: fn(&str) -> Option<T>)
+    where
+        T: Copy + PartialEq + std::fmt::Debug + Serialize + serde::de::DeserializeOwned,
+    {
+        for &v in all {
+            let json = serde_json::to_string(&v).unwrap();
+            assert_eq!(json, format!("\"{}\"", as_str(v)));
+            assert_eq!(serde_json::from_str::<T>(&json).unwrap(), v);
+            assert_eq!(parse(as_str(v)), Some(v));
+        }
+        assert_eq!(parse("nope"), None);
+    }
+
     #[test]
     fn finding_kind_names_round_trip() {
-        for k in ALL {
-            let json = serde_json::to_string(&k).unwrap();
-            assert_eq!(json, format!("\"{}\"", k.as_str()));
-            assert_eq!(serde_json::from_str::<FindingKind>(&json).unwrap(), k);
-        }
+        names_round_trip(&ALL, FindingKind::as_str, FindingKind::parse);
+        names_round_trip(
+            &[Severity::Ok, Severity::Info, Severity::Review],
+            Severity::as_str,
+            Severity::parse,
+        );
+        names_round_trip(
+            &[
+                FindingStatus::Open,
+                FindingStatus::Known,
+                FindingStatus::Ignored,
+            ],
+            FindingStatus::as_str,
+            FindingStatus::parse,
+        );
     }
 
     #[test]

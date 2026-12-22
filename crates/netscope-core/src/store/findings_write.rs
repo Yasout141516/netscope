@@ -5,7 +5,7 @@ use std::fmt;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::security::{Finding, FindingDetail, FindingKind, FindingStatus, Severity};
+use crate::security::{Finding, FindingDetail, FindingKind, FindingStatus};
 
 /// Work on the findings tables. `Debug` prints the variant name only, so a
 /// job that fails never puts device or router details in the log.
@@ -33,22 +33,6 @@ impl fmt::Debug for SecurityJob {
     }
 }
 
-pub(crate) fn severity_str(s: Severity) -> &'static str {
-    match s {
-        Severity::Review => "review",
-        Severity::Info => "info",
-        Severity::Ok => "ok",
-    }
-}
-
-pub(crate) fn status_str(s: FindingStatus) -> &'static str {
-    match s {
-        FindingStatus::Open => "open",
-        FindingStatus::Known => "known",
-        FindingStatus::Ignored => "ignored",
-    }
-}
-
 pub(crate) fn apply(conn: &mut Connection, job: &SecurityJob) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     match job {
@@ -65,7 +49,7 @@ pub(crate) fn apply(conn: &mut Connection, job: &SecurityJob) -> rusqlite::Resul
         } => {
             tx.execute(
                 "UPDATE findings SET status = ?4 WHERE network_id = ?1 AND kind = ?2 AND target = ?3",
-                params![network_id, kind.as_str(), target, status_str(*status)],
+                params![network_id, kind.as_str(), target, status.as_str()],
             )?;
         }
     }
@@ -113,7 +97,7 @@ fn record(
             network_id,
             f.kind.as_str(),
             f.target,
-            severity_str(f.severity),
+            f.severity.as_str(),
             detail,
             checked_ms,
             status,
@@ -139,6 +123,7 @@ fn has_new_mac(old_json: &str, new: &FindingDetail) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::Severity;
 
     #[test]
     fn security_job_debug_redacts_details() {

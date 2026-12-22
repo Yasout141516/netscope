@@ -33,28 +33,6 @@ impl ReadPool {
     }
 }
 
-fn parse_severity(s: &str) -> Option<Severity> {
-    match s {
-        "review" => Some(Severity::Review),
-        "info" => Some(Severity::Info),
-        "ok" => Some(Severity::Ok),
-        _ => None,
-    }
-}
-
-fn parse_status(s: &str) -> Option<FindingStatus> {
-    match s {
-        "open" => Some(FindingStatus::Open),
-        "known" => Some(FindingStatus::Known),
-        "ignored" => Some(FindingStatus::Ignored),
-        _ => None,
-    }
-}
-
-fn parse_kind(s: &str) -> Option<FindingKind> {
-    serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
-}
-
 fn record_sync(c: &Connection, network_id: &str) -> Result<Option<SecurityRecord>, StoreError> {
     let checked: Option<i64> = c
         .prepare_cached("SELECT checked_ms FROM security_checks WHERE network_id = ?1")?
@@ -63,6 +41,7 @@ fn record_sync(c: &Connection, network_id: &str) -> Result<Option<SecurityRecord
     let Some(checked_ms) = checked else {
         return Ok(None);
     };
+    // The severity names in the ORDER BY must match `Severity::as_str`.
     let mut stmt = c.prepare_cached(
         "SELECT kind, target, severity, status, detail, first_seen FROM findings \
          WHERE network_id = ?1 AND last_seen = ?2 \
@@ -83,9 +62,9 @@ fn record_sync(c: &Connection, network_id: &str) -> Result<Option<SecurityRecord
         let (kind, target, severity, status, detail, first_seen_ms) = row?;
         // A row this build can't read (a newer kind, say) is skipped.
         let (Some(kind), Some(severity), Some(status), Ok(detail)) = (
-            parse_kind(&kind),
-            parse_severity(&severity),
-            parse_status(&status),
+            FindingKind::parse(&kind),
+            Severity::parse(&severity),
+            FindingStatus::parse(&status),
             serde_json::from_str::<FindingDetail>(&detail),
         ) else {
             continue;
