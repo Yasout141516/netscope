@@ -183,7 +183,10 @@ pub(crate) fn parse_ssdp_reply(from: Ipv4Addr, bytes: &[u8], gateway: Ipv4Addr) 
     }
     let text = std::str::from_utf8(bytes).ok()?;
     let mut lines = text.lines();
-    if !lines.next()?.starts_with("HTTP/1.1 200") {
+    // `HTTP/1.1 200 OK`, or `HTTP/1.0 200` from older stacks.
+    let mut status = lines.next()?.split_whitespace();
+    let (version, code) = (status.next()?, status.next()?);
+    if !version.starts_with("HTTP/1.") || code != "200" {
         return None;
     }
     let (mut location, mut is_igd) = (None, false);
@@ -1020,6 +1023,30 @@ mod tests {
             parse_ssdp_reply(GW, reply, GW).as_deref(),
             Some("http://192.168.1.1:5000/d.xml")
         );
+    }
+
+    #[test]
+    fn ssdp_replies_may_be_http_1_0_but_must_be_200() {
+        let reply = |status: &str| {
+            format!("{status}\r\nLOCATION: http://192.168.1.1/d.xml\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n")
+        };
+        for ok in ["HTTP/1.1 200 OK", "HTTP/1.0 200 OK", "HTTP/1.1 200"] {
+            assert!(
+                parse_ssdp_reply(GW, reply(ok).as_bytes(), GW).is_some(),
+                "{ok}"
+            );
+        }
+        for bad in [
+            "HTTP/1.1 404 Not Found",
+            "HTTP/1.1 2000 OK",
+            "HTTP/2 200 OK",
+            "NOTIFY * HTTP/1.1",
+        ] {
+            assert!(
+                parse_ssdp_reply(GW, reply(bad).as_bytes(), GW).is_none(),
+                "{bad}"
+            );
+        }
     }
 
     /// A deadline `ms` from now.
