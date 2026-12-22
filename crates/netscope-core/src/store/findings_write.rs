@@ -89,10 +89,18 @@ fn record(
         let status = match existing.get(&(f.kind.as_str().to_string(), f.target.clone())) {
             None => open,
             Some((status, old_detail)) => {
-                if f.kind == FindingKind::PrivateDevices
-                    && status.as_str() != open
-                    && has_new_mac(old_detail.as_deref().unwrap_or_default(), &f.detail)
-                {
+                let reopen = match f.kind {
+                    FindingKind::PrivateDevices => {
+                        status.as_str() != open
+                            && has_new_mac(old_detail.as_deref().unwrap_or_default(), &f.detail)
+                    }
+                    // Made only for a device that isn't approved, so a stored
+                    // Known is stale: the approval was taken back elsewhere.
+                    // Ignored is a choice about the finding and stays.
+                    FindingKind::UnknownDevice => status.as_str() == FindingStatus::Known.as_str(),
+                    _ => false,
+                };
+                if reopen {
                     open
                 } else {
                     status.as_str()

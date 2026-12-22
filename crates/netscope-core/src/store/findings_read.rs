@@ -221,14 +221,34 @@ mod tests {
                 }),
                 ..FindingDetail::default()
             },
-            ..finding(FindingKind::UnknownDevice, MAC, Severity::Info)
+            ..finding(FindingKind::PortTelnet, MAC, Severity::Review)
         };
         record(&f, NET, 100, vec![at("192.168.1.5")]);
-        set(&f, FindingKind::UnknownDevice, MAC, FindingStatus::Known);
+        set(&f, FindingKind::PortTelnet, MAC, FindingStatus::Known);
         record(&f, NET, 200, vec![at("192.168.1.9")]);
-        let s = one(&get(&f).await, FindingKind::UnknownDevice, MAC);
+        let s = one(&get(&f).await, FindingKind::PortTelnet, MAC);
         assert_eq!(s.status, FindingStatus::Known);
         assert_eq!(s.finding.detail.device.unwrap().ip, "192.168.1.9");
+    }
+
+    #[tokio::test]
+    async fn a_new_device_found_again_is_open_unless_ignored() {
+        // A new-device finding is only made for a device that isn't approved,
+        // so a stored Known on it is stale: the owner took the approval back
+        // on the Devices screen.
+        let f = fx();
+        let new = || finding(FindingKind::UnknownDevice, MAC, Severity::Info);
+        record(&f, NET, 100, vec![new()]);
+        set(&f, FindingKind::UnknownDevice, MAC, FindingStatus::Known);
+        record(&f, NET, 200, vec![new()]);
+        let s = one(&get(&f).await, FindingKind::UnknownDevice, MAC);
+        assert_eq!(s.status, FindingStatus::Open);
+        assert_eq!(s.first_seen_ms, 100);
+        // Ignored is the owner's choice about the finding: it stays.
+        set(&f, FindingKind::UnknownDevice, MAC, FindingStatus::Ignored);
+        record(&f, NET, 300, vec![new()]);
+        let s = one(&get(&f).await, FindingKind::UnknownDevice, MAC);
+        assert_eq!(s.status, FindingStatus::Ignored);
     }
 
     #[tokio::test]
