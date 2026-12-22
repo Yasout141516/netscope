@@ -1,4 +1,5 @@
 import type { DeviceList } from '../ipc/bindings';
+import { localTzOffsetMin } from '../ipc/client';
 import { KIND_LABEL } from '../screens/devicesFormat';
 import { reportClock, reportDate, reportDay } from './format';
 import styles from './Report.module.css';
@@ -12,7 +13,7 @@ type Props = {
 };
 
 /** Every device seen on the network on an A4 page, always in Paper. Hidden devices are left out. */
-export function InventoryReport({ list, generatedMs, label, tzOffsetMin = -new Date().getTimezoneOffset() }: Props) {
+export function InventoryReport({ list, generatedMs, label, tzOffsetMin = localTzOffsetMin() }: Props) {
   const devices = list.devices.filter((d) => !d.hidden);
   return (
     <article className={styles.paper} data-theme="paper" data-preview="paper">

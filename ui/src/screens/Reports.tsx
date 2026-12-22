@@ -6,7 +6,7 @@ import { Inspector } from '../components/Inspector';
 import { Kbd } from '../components/Kbd';
 import { Segmented } from '../components/Segmented';
 import { useHotkeys } from '../components/useHotkeys';
-import { errorText, NO_NETWORK_TEXT, useNetwork } from '../ipc/client';
+import { errorText, localTzOffsetMin, NO_NETWORK_TEXT, useNetwork } from '../ipc/client';
 import {
   INVENTORY_NOT_HOME,
   useExportInventoryCsv,
@@ -157,7 +157,7 @@ export function Reports() {
               {kind === 'isp' && report
                 ? reportDate(report.meta.generated_ms, report.meta.tz_offset_min)
                 : kind === 'inventory' && list
-                  ? reportDate(inventory.dataUpdatedAt, -new Date().getTimezoneOffset())
+                  ? reportDate(inventory.dataUpdatedAt, localTzOffsetMin())
                   : '\u2014'}
             </dd>
           </dl>

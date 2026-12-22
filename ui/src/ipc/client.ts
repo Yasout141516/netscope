@@ -53,6 +53,9 @@ const NO_NETWORK = 'No network yet';
 /** How the screens word `NO_NETWORK`. */
 export const NO_NETWORK_TEXT = 'No network yet. Connect and try again.';
 
+/** This PC's current offset from UTC in minutes east, as the backend takes it. */
+export const localTzOffsetMin = (): number => -new Date().getTimezoneOffset();
+
 /** The message of whatever a command rejected with (Tauri rejects with a plain string). */
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

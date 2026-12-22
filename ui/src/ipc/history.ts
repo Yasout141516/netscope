@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { commands } from './bindings';
 import type { MonitorWeek_Serialize } from './bindings';
-import { noNetworkAs, useNetwork } from './client';
+import { localTzOffsetMin, noNetworkAs, useNetwork } from './client';
 
 export type MonitorWeek = MonitorWeek_Serialize;
 
@@ -21,7 +21,7 @@ export function useMonitorWeek() {
   return useQuery({
     queryKey: [...HISTORY_KEYS.week, networkId],
     queryFn: () =>
-      noNetworkAs<MonitorWeek | null>(null, () => commands.getMonitorWeek(weekStart(), -new Date().getTimezoneOffset())),
+      noNetworkAs<MonitorWeek | null>(null, () => commands.getMonitorWeek(weekStart(), localTzOffsetMin())),
     refetchInterval: () => (document.visibilityState === 'hidden' ? false : 60_000),
   });
 }
