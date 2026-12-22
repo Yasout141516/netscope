@@ -46,7 +46,8 @@ pub fn copy(f: &Finding) -> FindingCopy {
             let rules = if d.upnp_read_failed {
                 s("NetScope couldn't read its rules.")
             } else {
-                format!("Your router lists {} open rules.", d.mappings.unwrap_or(0))
+                let n = d.mappings.unwrap_or(0);
+                format!("Your router lists {n} open {}.", if n == 1 { "rule" } else { "rules" })
             };
             (
                 s("UPnP is on"),
@@ -185,12 +186,17 @@ pub fn copy(f: &Finding) -> FindingCopy {
         ),
         FindingKind::PrivateDevices => {
             let n = d.count.unwrap_or(d.macs.len() as u32);
+            let (uses, hides, them) = if n == 1 {
+                ("device uses a private address", "device hides its", "Name it on the Devices screen so it stays recognised.")
+            } else {
+                ("devices use private addresses", "devices hide their", "Name them on the Devices screen so they stay recognised.")
+            };
             (
-                format!("{n} devices use private addresses"),
+                format!("{n} {uses}"),
                 d.ips.join(", "),
-                format!("{n} devices hide their real hardware address on purpose (a private address)."),
+                format!("{n} {hides} real hardware address on purpose (a private address)."),
                 s("Phones and laptops often do this. It's normal, but it means NetScope can't tell their maker."),
-                s("Name them on the Devices screen so they stay recognised."),
+                s(them),
             )
         }
     };
@@ -465,6 +471,39 @@ mod tests {
             "Phones and laptops often do this. It's normal, but it means NetScope can't tell their maker.",
             "Name them on the Devices screen so they stay recognised.",
         );
+    }
+
+    #[test]
+    fn counts_of_one_read_in_the_singular() {
+        let router = FindingDetail {
+            device: mapping_detail().device,
+            mappings: Some(1),
+            ..FindingDetail::default()
+        };
+        assert!(copy(&f(FindingKind::UpnpOn, Severity::Review, router))
+            .what
+            .ends_with("on their own. Your router lists 1 open rule."));
+        let one = FindingDetail {
+            count: Some(1),
+            macs: vec!["A".into()],
+            ips: vec!["192.168.1.20".into()],
+            ..FindingDetail::default()
+        };
+        check(
+            copy(&f(FindingKind::PrivateDevices, Severity::Info, one)),
+            "1 device uses a private address",
+            "192.168.1.20",
+            "1 device hides its real hardware address on purpose (a private address).",
+            "Phones and laptops often do this. It's normal, but it means NetScope can't tell their maker.",
+            "Name it on the Devices screen so it stays recognised.",
+        );
+        let none = FindingDetail {
+            mappings: Some(0),
+            ..FindingDetail::default()
+        };
+        assert!(copy(&f(FindingKind::UpnpOn, Severity::Review, none))
+            .what
+            .ends_with("Your router lists 0 open rules."));
     }
 
     #[test]
