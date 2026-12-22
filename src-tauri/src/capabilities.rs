@@ -120,3 +120,20 @@ fn the_main_window_gets_every_command() {
         main.other
     );
 }
+
+#[test]
+fn the_capabilities_folder_holds_only_the_two_checked_files() {
+    // Tauri loads every file in the folder, so a third one would grant
+    // permissions these tests never read.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+    let files: BTreeSet<String> = std::fs::read_dir(&dir)
+        .expect("read the capabilities folder")
+        .map(|e| {
+            e.expect("a folder entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(files, names(&["default.json", "print.json"]));
+}
