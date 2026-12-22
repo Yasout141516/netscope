@@ -54,15 +54,15 @@ step passes. If a step fails, write down what you saw next to it.
 
 Use a test folder for exported files. Do not use `%APPDATA%\NetScope`.
 
-1. - [ ] With a real incident in the database, open Monitor. The grid, events and chart match what happened.
-2. - [ ] On Reports, export the ISP PDF. Open it in Edge and in one other PDF reader. It is one A4 page and reads well.
-3. - [ ] For each incident in the PDF, open its diagnosis. Check by hand that the verdict and the measured figures are right. Do this before you send any report (design §2).
-4. - [ ] Copy the summary into an email draft. It reads as plain text.
-5. - [ ] Export the inventory CSV and open it in Excel. The columns line up, and names with accents show correctly. Export the inventory PDF.
-6. - [ ] Force the fallback once if you can. For example, save to a read-only folder to cause a write error. Note what happened.
-7. - [ ] Set `NETSCOPE_RECORD=1` and record over the coming days. This closes the verdict-trust gap the handoff flagged.
-8. - [ ] Save dialog: click Export on Reports. The real Save dialog opens. Click Cancel. Nothing is saved, and the app stays as it was. Then export again and click Save. The file is saved.
-9. - [ ] Overwrite: create an empty 0-byte PDF file in your test folder. Export the report to that same file name and confirm the overwrite. The export succeeds. Open the file. It shows the report, not a broken file.
-10. - [ ] Print fallback: trigger the print-dialog fallback. Its window opens. The print preview shows only the report, not the app's sidebar, title bar or status bar. Cancel the print dialog or print, as you like.
-11. - [ ] Close while saving: open a Save dialog from Reports. While it is still open, close the app. The app closes. It does not crash, hang or show an error.
-12. - [ ] Margins: export a report PDF and open it in Edge. The margins are about 16 mm (about 45 pt) on every side. They are not doubled to about 32 mm.
+1. [ ] With a real incident in the database, open Monitor. The grid, events and chart match what happened.
+2. [ ] On Reports, export the ISP PDF. Open it in Edge and in one other PDF reader. It is one A4 page and reads well.
+3. [ ] For each incident in the PDF, open its diagnosis. Check by hand that the verdict and the measured figures are right. Do this before you send any report (see section 2 of `docs/superpowers/specs/2026-12-21-netscope-m5-monitor-reports-design.md`).
+4. [ ] Copy the summary into an email draft. It reads as plain text.
+5. [ ] Export the inventory CSV and open it in Excel. The columns line up, and names with accents show correctly. Export the inventory PDF.
+6. [ ] Force a write error by saving to a read-only folder. Note the message you get. Expected: a "Couldn't save the PDF" message and no crash.
+7. [ ] Record real incidents over several days. Quit the app. In PowerShell, run `$env:NETSCOPE_RECORD = "1"; D:\NetScope-test\NetScope.exe`. Leave the app running. Each closed incident is saved as a file in `%APPDATA%\NetScope\records`, named by its start time in milliseconds (for example `1234567.json`). Check those verdicts by hand. This closes the gap where verdicts were never checked against real data.
+8. [ ] Save dialog: click Export on Reports. The real Save dialog opens. Click Cancel. Nothing is saved, and the app stays as it was. Then export again and click Save. The file is saved.
+9. [ ] Overwrite: make an empty PDF in your test folder. Open Notepad, save an empty file as `test.pdf` with the type set to "All files". Or right-click in the folder, choose New, then Text Document, and rename it to `test.pdf`. Windows may ask you to confirm the new extension. Say Yes. Export the report to that same file name and confirm the overwrite. The export succeeds. Open the file. It shows the report, not a broken file.
+10. [ ] Print fallback: you usually cannot force this by hand. It runs only when the PDF cannot be rendered, or when the print page is not ready within 15 seconds. If it ever appears, check that the print dialog shows only the report and not the app's screens. Otherwise, write "not forced" here. Automated tests cover this path.
+11. [ ] Close while saving: open a Save dialog from Reports. While it is still open, close the app. The app closes. It does not crash, hang or show an error.
+12. [ ] Margins: export a report PDF and open it in Edge. The margins are about 16 mm (about 45 pt) on every side. They are not doubled to about 32 mm.
