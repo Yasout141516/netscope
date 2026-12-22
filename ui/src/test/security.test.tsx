@@ -3,10 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { App } from '../App';
 import { FIXTURE_NOW_MS, securityViewFixture } from './fixtures';
-import { emitEvent, invoke, listening, mockInvoke } from './tauriMock';
+import { callArgs, calls, emitEvent, inspector, invoke, listening, mockInvoke } from './tauriMock';
 
-const calls = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd);
-const inspector = () => screen.getByRole('complementary', { name: 'Inspector' });
 const rowButton = (title: string) => screen.getByRole('button', { name: title });
 
 const TELNET = 'Telnet is open on Living room TV';
@@ -117,12 +115,12 @@ test('Mark as known and Ignore call set_finding_status and OK rows cannot be mar
   await userEvent.click(panel.getByRole('button', { name: /^Ignore/ }));
   expect(invoke).toHaveBeenCalledWith('set_finding_status', { kind: 'port_telnet', target: 'AA:BB:CC:00:00:20', status: 'ignored' });
   await userEvent.keyboard('m');
-  await vi.waitFor(() => expect(calls('set_finding_status')).toHaveLength(3));
+  await vi.waitFor(() => expect(calls('set_finding_status')).toBe(3));
   await userEvent.click(rowButton(UPNP));
   expect(panel.queryByRole('button', { name: /^Mark as known/ })).not.toBeInTheDocument();
   expect(panel.queryByRole('button', { name: /^Ignore/ })).not.toBeInTheDocument();
   await userEvent.keyboard('i');
-  expect(calls('set_finding_status')).toHaveLength(3);
+  expect(calls('set_finding_status')).toBe(3);
 });
 
 test('a marked finding shows Known or Ignored and a second press sets it back to open', async () => {
@@ -142,15 +140,15 @@ test('a marked finding shows Known or Ignored and a second press sets it back to
 test('Open router page calls open_router_page with no arguments', async () => {
   await open();
   await userEvent.click(screen.getByRole('button', { name: /^Open router page/ }));
-  await vi.waitFor(() => expect(calls('open_router_page')).toHaveLength(1));
-  expect(calls('open_router_page')[0][1]).toBeUndefined();
+  await vi.waitFor(() => expect(calls('open_router_page')).toBe(1));
+  expect(callArgs('open_router_page')[0]).toBeUndefined();
   await userEvent.keyboard('o');
-  await vi.waitFor(() => expect(calls('open_router_page')).toHaveLength(2));
+  await vi.waitFor(() => expect(calls('open_router_page')).toBe(2));
 });
 
 test('a stale view runs a check on open, a fresh one does not', async () => {
   await open();
-  expect(calls('run_security_check')).toHaveLength(0);
+  expect(calls('run_security_check')).toBe(0);
   cleanup();
   vi.useRealTimers();
   const stale = securityViewFixture({ stale: true });
@@ -159,15 +157,15 @@ test('a stale view runs a check on open, a fresh one does not', async () => {
   render(<App initialPath="/security" />);
   expect(await screen.findByText(/Checking…/)).toBeInTheDocument();
   expect(await screen.findByText(/Checked 7 devices and your router/)).toBeInTheDocument();
-  expect(calls('run_security_check')).toHaveLength(1);
+  expect(calls('run_security_check')).toBe(1);
 });
 
 test('Re-check runs a check, and R does too', async () => {
   await open();
   await userEvent.click(screen.getAllByRole('button', { name: /^Re-check/ })[0]);
-  await vi.waitFor(() => expect(calls('run_security_check')).toHaveLength(1));
+  await vi.waitFor(() => expect(calls('run_security_check')).toBe(1));
   await userEvent.keyboard('r');
-  await vi.waitFor(() => expect(calls('run_security_check')).toHaveLength(2));
+  await vi.waitFor(() => expect(calls('run_security_check')).toBe(2));
 });
 
 test('not home shows the refusal and no tables', async () => {
@@ -175,7 +173,7 @@ test('not home shows the refusal and no tables', async () => {
   render(<App initialPath="/security" />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Security checks run on networks you\u2019ve marked as home.');
   expect(screen.queryByRole('table')).not.toBeInTheDocument();
-  expect(calls('run_security_check')).toHaveLength(0);
+  expect(calls('run_security_check')).toBe(0);
 });
 
 test('no Wi-Fi facts shows the Wi-Fi line', async () => {
@@ -196,9 +194,9 @@ test('no badge when nothing is open to review', async () => {
 test('a network change or a device scan re-reads the view', async () => {
   await open();
   await listening('devices-changed');
-  const before = calls('get_security').length;
+  const before = calls('get_security');
   emitEvent('devices-changed', {});
-  await vi.waitFor(() => expect(calls('get_security').length).toBeGreaterThan(before));
+  await vi.waitFor(() => expect(calls('get_security')).toBeGreaterThan(before));
 });
 
 const net = (id: string | null) => ({ network_id: id, label: 'HomeNet', profile: 'Home', vpn: false, identity_fallback: false });
@@ -218,31 +216,31 @@ test('a refusal after data was cached replaces the tables and the badge', async 
 test('network-changed re-reads the security view', async () => {
   await open();
   await listening('network-changed');
-  const before = calls('get_security').length;
+  const before = calls('get_security');
   emitEvent('network-changed', net('b'));
-  await vi.waitFor(() => expect(calls('get_security').length).toBeGreaterThan(before));
+  await vi.waitFor(() => expect(calls('get_security')).toBeGreaterThan(before));
 });
 
 test('after a network change a stale view runs exactly one new check', async () => {
   mockInvoke('run_security_check', () => securityViewFixture({ stale: false }));
   await open(securityViewFixture({ stale: true }));
-  await vi.waitFor(() => expect(calls('run_security_check')).toHaveLength(1));
+  await vi.waitFor(() => expect(calls('run_security_check')).toBe(1));
   await listening('network-changed');
   mockInvoke('get_security', () => securityViewFixture({ stale: true }));
   emitEvent('network-changed', net('b'));
-  await vi.waitFor(() => expect(calls('run_security_check')).toHaveLength(2));
+  await vi.waitFor(() => expect(calls('run_security_check')).toBe(2));
   await new Promise((r) => setTimeout(r, 100));
-  expect(calls('run_security_check')).toHaveLength(2);
+  expect(calls('run_security_check')).toBe(2);
 });
 
 test('a fresh view after a network change runs no check', async () => {
   await open();
   await listening('network-changed');
-  const before = calls('get_security').length;
+  const before = calls('get_security');
   emitEvent('network-changed', net('b'));
-  await vi.waitFor(() => expect(calls('get_security').length).toBeGreaterThan(before));
+  await vi.waitFor(() => expect(calls('get_security')).toBeGreaterThan(before));
   await new Promise((r) => setTimeout(r, 100));
-  expect(calls('run_security_check')).toHaveLength(0);
+  expect(calls('run_security_check')).toBe(0);
 });
 
 test('a refused first load then a Home network with a stale view runs exactly one check', async () => {
@@ -251,13 +249,13 @@ test('a refused first load then a Home network with a stale view runs exactly on
   mockInvoke('run_security_check', () => securityViewFixture());
   render(<App initialPath="/security" />);
   expect(await screen.findByRole('alert')).toHaveTextContent(REFUSAL);
-  expect(calls('run_security_check')).toHaveLength(0);
+  expect(calls('run_security_check')).toBe(0);
   await listening('network-changed');
   mockInvoke('get_security', () => securityViewFixture({ stale: true }));
   emitEvent('network-changed', net('home'));
-  await vi.waitFor(() => expect(calls('run_security_check')).toHaveLength(1));
+  await vi.waitFor(() => expect(calls('run_security_check')).toBe(1));
   await new Promise((r) => setTimeout(r, 100));
-  expect(calls('run_security_check')).toHaveLength(1);
+  expect(calls('run_security_check')).toBe(1);
 });
 
 test('pressing I twice on the default selection ignores and then reopens the same finding', async () => {
@@ -271,12 +269,12 @@ test('pressing I twice on the default selection ignores and then reopens the sam
   await open(view);
   // The default selection is the first row, Telnet (the ignored File sharing sorts last).
   await userEvent.keyboard('i');
-  await vi.waitFor(() => expect(calls('set_finding_status')).toHaveLength(1));
+  await vi.waitFor(() => expect(calls('set_finding_status')).toBe(1));
   await screen.findByRole('button', { name: /^Ignored/ });
   await userEvent.keyboard('i');
-  await vi.waitFor(() => expect(calls('set_finding_status')).toHaveLength(2));
-  expect(calls('set_finding_status')[0][1]).toEqual({ kind: 'port_telnet', target: 'AA:BB:CC:00:00:20', status: 'ignored' });
-  expect(calls('set_finding_status')[1][1]).toEqual({ kind: 'port_telnet', target: 'AA:BB:CC:00:00:20', status: 'open' });
+  await vi.waitFor(() => expect(calls('set_finding_status')).toBe(2));
+  expect(callArgs('set_finding_status')[0]).toEqual({ kind: 'port_telnet', target: 'AA:BB:CC:00:00:20', status: 'ignored' });
+  expect(callArgs('set_finding_status')[1]).toEqual({ kind: 'port_telnet', target: 'AA:BB:CC:00:00:20', status: 'open' });
 });
 
 test('the header says Checking… with no trailing period', async () => {

@@ -1,6 +1,7 @@
 import type { FindingStatus, FindingView } from '../ipc/security';
 import type { Severity } from '../ipc/bindings';
 import type { Tone } from '../components/StatusLabel';
+import { plural } from './overviewFormat';
 
 export const SEVERITY_WORD: Record<Severity, string> = { review: 'Review', info: 'Info', ok: 'OK' };
 export const SEVERITY_TONE: Record<Severity, Tone> = { review: 'warn', info: 'dim', ok: 'ok' };
@@ -34,8 +35,6 @@ export function ago(ms: number, now: number): string {
   if (min < 1440) return `${Math.floor(min / 60)} h ago`;
   return `${Math.floor(min / 1440)} d ago`;
 }
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** The header line; `when` is the time, or `Checking…` while a check runs. */
 export const checkedPrefix = (devices: number, hasRouter: boolean): string =>

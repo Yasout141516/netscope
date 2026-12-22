@@ -18,7 +18,7 @@ use netscope_core::security::words::copy;
 use netscope_core::security::{
     FindingKind, FindingStatus, SecurityFacts, Severity, UpnpResult, WifiFacts,
 };
-use netscope_core::store::{DeviceRow, PortInfo, StoreError, StoredFinding};
+use netscope_core::store::{DeviceRow, PortInfo, StoreError, StoredFinding, HOUR_MS};
 use serde::Serialize;
 use specta::Type;
 
@@ -32,7 +32,7 @@ const CANT_MARK: &str = "This finding can't be marked.";
 const COULDNT_READ: &str = "Couldn't read security results.";
 const COULDNT_OPEN: &str = "Couldn't open your router's page.";
 /// A check older than this is stale: the screen runs a new one on open.
-const STALE_AFTER_MS: i64 = 3_600_000;
+const STALE_AFTER_MS: i64 = HOUR_MS;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 pub struct FindingView {
