@@ -1,4 +1,4 @@
-import type { Band, IspReport_Serialize, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, MonitorWeek_Serialize, Overview_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
+import type { Band, IspReport_Serialize, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, MonitorWeek_Serialize, Overview_Serialize, SecurityView_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
 import type { Status } from '../ipc/client';
 
 /** Fixed clock for fixtures: 2026-12-14 15:00:00 UTC. */
@@ -435,3 +435,51 @@ export function ispReportFixture(overrides: Partial<IspReport_Serialize> = {}): 
 
 /** The inventory is the device list; the report leaves hidden devices out. */
 export const inventoryFixture = (overrides: Partial<DeviceList_Serialize> = {}): DeviceList_Serialize => devicesFixture(overrides);
+
+export function securityViewFixture(overrides: Partial<SecurityView_Serialize> = {}): SecurityView_Serialize {
+  return {
+    checked_ms: FIXTURE_NOW_MS - 5 * 60_000,
+    stale: false,
+    devices_checked: 12,
+    has_router: true,
+    wifi_checked: true,
+    open_review: 1,
+    findings: [
+      {
+        kind: 'port_telnet',
+        target: 'AA:BB:CC:00:00:20',
+        severity: 'review',
+        status: 'open',
+        title: 'Telnet is open on Living room TV',
+        place: 'Living room TV',
+        what: 'Telnet is an old way to log in to a device that sends everything, including passwords, as plain text.',
+        why: 'Anyone on your network could read it.',
+        todo: 'Turn Telnet off in the device\u2019s settings if you can.',
+        first_seen_ms: FIXTURE_NOW_MS - 86_400_000,
+      },
+      {
+        kind: 'upnp_off',
+        target: 'router',
+        severity: 'ok',
+        status: 'open',
+        title: 'UPnP is off',
+        place: 'Router',
+        what: 'UPnP lets devices open ports on your router by themselves.',
+        why: 'With it off, nothing can do that.',
+        todo: 'Nothing to do.',
+        first_seen_ms: FIXTURE_NOW_MS - 86_400_000,
+      },
+    ],
+    exposure: [
+      {
+        name: 'Living room TV',
+        ip: '192.168.0.20',
+        mac: 'AA:BB:CC:00:00:20',
+        private_mac: false,
+        ports: [{ port: 23, label: 'Telnet' }],
+        worst: 'review',
+      },
+    ],
+    ...overrides,
+  };
+}

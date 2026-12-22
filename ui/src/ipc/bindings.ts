@@ -37,6 +37,10 @@ export const commands = {
 	getWifi: (options?: InvokeOptions) => __TAURI_INVOKE<WifiView_Serialize>("get_wifi", undefined, options),
 	scanWifi: (options?: InvokeOptions) => __TAURI_INVOKE<WifiView_Serialize>("scan_wifi", undefined, options),
 	openLocationSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_location_settings", undefined, options),
+	getSecurity: (options?: InvokeOptions) => __TAURI_INVOKE<SecurityView_Serialize>("get_security", undefined, options),
+	runSecurityCheck: (options?: InvokeOptions) => __TAURI_INVOKE<SecurityView_Serialize>("run_security_check", undefined, options),
+	setFindingStatus: (kind: FindingKind, target: string, status: FindingStatus, options?: InvokeOptions) => __TAURI_INVOKE<SecurityView_Serialize>("set_finding_status", { kind, target, status }, options),
+	openRouterPage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_router_page", undefined, options),
 	/** Debug builds only: the next probe call panics, to exercise the supervisor. */
 	debugPanicMonitor: (options?: InvokeOptions) => __TAURI_INVOKE<null>("debug_panic_monitor", undefined, options),
 };
@@ -374,6 +378,43 @@ export type Exclusion = "YourSide" | "DnsOnly" | "NothingMeasured" | "Ongoing" |
  *  system print dialog instead.
  */
 export type ExportOutcome = "Saved" | "Cancelled" | "PrintDialog";
+
+export type ExposureRow = ExposureRow_Serialize | ExposureRow_Deserialize;
+
+export type ExposureRow_Deserialize = {
+	name: string,
+	ip: string,
+	mac: string,
+	private_mac: boolean,
+	ports: PortInfo[],
+	worst?: Severity | null,
+};
+
+export type ExposureRow_Serialize = {
+	name: string,
+	ip: string,
+	mac: string,
+	private_mac: boolean,
+	ports: PortInfo[],
+	worst: Severity | null,
+};
+
+export type FindingKind = "upnp_on" | "upnp_off" | "upnp_mapping" | "wps_on" | "wps_off" | "wifi_security" | "admin_http" | "admin_https" | "port_telnet" | "port_smb" | "port_ftp" | "port_rdp" | "ports_ok" | "unknown_device" | "private_devices";
+
+export type FindingStatus = "open" | "known" | "ignored";
+
+export type FindingView = {
+	kind: FindingKind,
+	target: string,
+	severity: Severity,
+	status: FindingStatus,
+	title: string,
+	place: string,
+	what: string,
+	why: string,
+	todo: string,
+	first_seen_ms: number,
+};
 
 export type HopRole = "Router" | "Lan" | 
 /**  The discovered ISP hop. */
@@ -822,12 +863,39 @@ export type ScanSummary = {
 
 export type Security = "Open" | "Owe" | "Wep" | "Wpa" | "Wpa2" | "Wpa3" | "Wpa2Wpa3" | "Enterprise";
 
+export type SecurityView = SecurityView_Serialize | SecurityView_Deserialize;
+
+export type SecurityView_Deserialize = {
+	checked_ms?: number | null,
+	stale: boolean,
+	devices_checked: number,
+	has_router: boolean,
+	wifi_checked: boolean,
+	open_review: number,
+	findings: FindingView[],
+	exposure: ExposureRow_Deserialize[],
+};
+
+export type SecurityView_Serialize = {
+	checked_ms: number | null,
+	stale: boolean,
+	devices_checked: number,
+	has_router: boolean,
+	wifi_checked: boolean,
+	open_review: number,
+	findings: FindingView[],
+	exposure: ExposureRow_Serialize[],
+};
+
 export type Settings = {
 	theme: ThemeChoice,
 	density: Density,
 	/**  The provider's name for the ISP report; empty when unset. */
 	isp_name: string,
 };
+
+/**  How much a finding matters. Ordered `Review > Info > Ok` for "worst". */
+export type Severity = "ok" | "info" | "review";
 
 export type SignalQuality = "Excellent" | "Good" | "Fair" | "Weak";
 

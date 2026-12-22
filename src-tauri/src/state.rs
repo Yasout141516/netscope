@@ -95,6 +95,8 @@ pub struct AppState {
     pub wifi: WifiService,
     /// PDF and CSV exports.
     pub reports: ReportsState,
+    /// One security check at a time.
+    pub security_busy: tokio::sync::Mutex<()>,
     /// Taken on quit so the monitor can shut down cleanly.
     pub supervisor: tokio::sync::Mutex<Option<SupervisorHandle>>,
     /// Set by the first Quit; later Quits are ignored.
@@ -118,6 +120,7 @@ impl AppState {
             devices: DeviceService::new(real_deps()),
             wifi: WifiService::new(real_wifi_deps()),
             reports: ReportsState::default(),
+            security_busy: tokio::sync::Mutex::new(()),
             supervisor: tokio::sync::Mutex::new(None),
             quitting: AtomicBool::new(false),
             #[cfg(debug_assertions)]

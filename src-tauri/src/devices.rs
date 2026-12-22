@@ -335,14 +335,14 @@ fn gate_matches(gate: Result<&str, String>, network_id: &str) -> Result<(), Stri
 }
 
 /// The gate for the current network; on success, its id.
-fn gate(state: &AppState) -> Result<String, String> {
+pub(crate) fn gate(state: &AppState) -> Result<String, String> {
     under_gate(&state.current_network, &state.network_status_cell(), |g| {
         g.map(str::to_string)
     })
 }
 
 /// The gate again, when a run that may have waited for another one starts.
-fn regate(state: &AppState, network_id: &str) -> Result<(), String> {
+pub(crate) fn regate(state: &AppState, network_id: &str) -> Result<(), String> {
     under_gate(&state.current_network, &state.network_status_cell(), |g| {
         gate_matches(g, network_id)
     })

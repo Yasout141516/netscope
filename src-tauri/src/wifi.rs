@@ -61,7 +61,7 @@ impl WifiService {
         *lock(&self.deps) = deps;
     }
 
-    fn deps(&self) -> WifiDeps {
+    pub(crate) fn deps(&self) -> WifiDeps {
         lock(&self.deps).clone()
     }
 }

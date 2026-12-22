@@ -7,6 +7,7 @@ pub mod monitor;
 pub mod pdf;
 pub mod print_window;
 pub mod reports;
+pub mod security;
 pub mod single_flight;
 pub mod state;
 #[cfg(test)]
@@ -72,6 +73,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
         wifi::get_wifi,
         wifi::scan_wifi,
         wifi::open_location_settings,
+        security::get_security,
+        security::run_security_check,
+        security::set_finding_status,
+        security::open_router_page,
         commands::debug_panic_monitor,
     ]);
     #[cfg(not(debug_assertions))]
@@ -103,6 +108,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
         wifi::get_wifi,
         wifi::scan_wifi,
         wifi::open_location_settings,
+        security::get_security,
+        security::run_security_check,
+        security::set_finding_status,
+        security::open_router_page,
     ]);
     builder
 }
@@ -203,6 +212,8 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         // The Save dialog is opened from Rust only; no window may open it.
         .plugin(tauri_plugin_dialog::init())
+        // Opens the router page from Rust only; no capability grants it to a window.
+        .plugin(tauri_plugin_opener::init())
         // Registered but never enabled here: autostart stays off until the user opts in.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
