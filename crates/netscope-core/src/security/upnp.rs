@@ -13,7 +13,7 @@ use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 
-use super::{PortMapping, UpnpResult};
+use super::{PortMapping, UpnpOutcome};
 
 /// The only SOAP action this module may ever send.
 const ACTIONS: [&str; 1] = ["GetGenericPortMappingEntry"];
@@ -83,9 +83,9 @@ fn deadline_after(d: Duration) -> Instant {
 }
 
 /// Look for a UPnP gateway at `gateway` and read its port mappings.
-/// Blocking: call from `spawn_blocking`. `None` when the probe couldn't run
+/// Blocking: call from `spawn_blocking`. `Failed` when the probe couldn't run
 /// (no socket, or no search went out), which says nothing about the router.
-pub fn probe(gateway: Ipv4Addr, limits: &ProbeLimits) -> Option<UpnpResult> {
+pub fn probe(gateway: Ipv4Addr, limits: &ProbeLimits) -> UpnpOutcome {
     let total = deadline_after(limits.total);
     let ssdp_deadline = deadline_after(limits.ssdp_wait).min(total);
     probe_from(discover(gateway, ssdp_deadline), gateway, limits, total)
@@ -96,11 +96,11 @@ fn probe_from(
     gateway: Ipv4Addr,
     limits: &ProbeLimits,
     total: Instant,
-) -> Option<UpnpResult> {
+) -> UpnpOutcome {
     match discovery {
-        Discovery::Found(location) => Some(read_gateway(gateway, &location, limits, total)),
-        Discovery::NotFound => Some(UpnpResult::NotFound),
-        Discovery::CouldNotProbe => None,
+        Discovery::Found(location) => read_gateway(gateway, &location, limits, total),
+        Discovery::NotFound => UpnpOutcome::NotFound,
+        Discovery::CouldNotProbe => UpnpOutcome::Failed,
     }
 }
 
@@ -480,14 +480,15 @@ fn post_action(agent: &ureq::Agent, ctl: &Control, index: u32, cap: usize) -> Op
     read_capped(resp, cap)
 }
 
-/// Describe the gateway at `location`, then read its mappings.
+/// Describe the gateway at `location`, then read its mappings. Always
+/// `Found`: the gateway answered discovery, whatever happens next.
 fn read_gateway(
     gateway: Ipv4Addr,
     location: &str,
     limits: &ProbeLimits,
     deadline: Instant,
-) -> UpnpResult {
-    let failed = |mappings| UpnpResult::Found {
+) -> UpnpOutcome {
+    let failed = |mappings| UpnpOutcome::Found {
         mappings,
         read_failed: true,
     };
@@ -522,7 +523,7 @@ fn read_gateway(
             Err(MappingEnd::Fault(_) | MappingEnd::Malformed) => return failed(mappings),
         }
     }
-    UpnpResult::Found {
+    UpnpOutcome::Found {
         mappings,
         read_failed: false,
     }
@@ -689,7 +690,7 @@ mod tests {
         rest.split('<').next().unwrap().parse().unwrap()
     }
 
-    fn rg(gateway: Ipv4Addr, location: &str, limits: &ProbeLimits) -> UpnpResult {
+    fn rg(gateway: Ipv4Addr, location: &str, limits: &ProbeLimits) -> UpnpOutcome {
         read_gateway(gateway, location, limits, deadline_after(limits.total))
     }
 
@@ -823,7 +824,7 @@ mod tests {
             })
         });
         let r = rg(LOCAL, &router(port), &limits());
-        let UpnpResult::Found {
+        let UpnpOutcome::Found {
             mappings,
             read_failed,
         } = r
@@ -837,16 +838,16 @@ mod tests {
         );
     }
 
-    fn failed_empty() -> UpnpResult {
-        UpnpResult::Found {
+    fn failed_empty() -> UpnpOutcome {
+        UpnpOutcome::Found {
             mappings: vec![],
             read_failed: true,
         }
     }
 
     /// `(external ports, read_failed)` of a `Found` result.
-    fn ports(r: UpnpResult) -> (Vec<u16>, bool) {
-        let UpnpResult::Found {
+    fn ports(r: UpnpOutcome) -> (Vec<u16>, bool) {
+        let UpnpOutcome::Found {
             mappings,
             read_failed,
         } = r
@@ -1127,10 +1128,13 @@ mod tests {
     fn a_probe_that_could_not_run_makes_no_claim() {
         let l = limits();
         let at = soon(1_000);
-        assert_eq!(probe_from(Discovery::CouldNotProbe, LOCAL, &l, at), None);
+        assert_eq!(
+            probe_from(Discovery::CouldNotProbe, LOCAL, &l, at),
+            UpnpOutcome::Failed
+        );
         assert_eq!(
             probe_from(Discovery::NotFound, LOCAL, &l, at),
-            Some(UpnpResult::NotFound)
+            UpnpOutcome::NotFound
         );
     }
 
@@ -1211,7 +1215,7 @@ mod tests {
             ..limits()
         };
         let r = rg(LOCAL, &router(port), &capped);
-        let UpnpResult::Found {
+        let UpnpOutcome::Found {
             mappings,
             read_failed,
         } = r
@@ -1266,7 +1270,7 @@ mod tests {
         let (port, _) = fake_router(|_| None);
         assert_eq!(
             rg(LOCAL, &router(port), &limits()),
-            UpnpResult::Found {
+            UpnpOutcome::Found {
                 mappings: vec![],
                 read_failed: true
             }
@@ -1274,7 +1278,7 @@ mod tests {
         // A location on another host is refused before any request.
         assert_eq!(
             rg(GW, &router(port), &limits()),
-            UpnpResult::Found {
+            UpnpOutcome::Found {
                 mappings: vec![],
                 read_failed: true
             }

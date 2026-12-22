@@ -154,9 +154,15 @@ pub struct PortMapping {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-pub enum UpnpResult {
+/// What a check learnt about UPnP. Only `NotFound` and `Found` say anything
+/// about the router.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpnpOutcome {
+    /// No gateway, so no probe ran.
+    Skipped,
+    /// The probe couldn't run (no socket, no search sent, a panicked task).
+    Failed,
+    /// The search went out and the gateway didn't answer.
     NotFound,
     Found {
         mappings: Vec<PortMapping>,
@@ -216,8 +222,7 @@ pub struct SecurityFacts {
     /// methods below pick which of them each rule looks at.
     pub devices: Vec<DeviceRow>,
     pub wifi: Option<WifiFacts>,
-    /// `None` when there is no gateway, so no probe ran.
-    pub upnp: Option<UpnpResult>,
+    pub upnp: UpnpOutcome,
 }
 
 impl SecurityFacts {

@@ -14,7 +14,7 @@ use netscope_core::security::rules::evaluate;
 use netscope_core::security::upnp::{probe, ProbeLimits};
 use netscope_core::security::words::copy;
 use netscope_core::security::{
-    gateway, present, FindingKind, FindingStatus, SecurityFacts, Severity, UpnpResult, WifiFacts,
+    gateway, present, FindingKind, FindingStatus, SecurityFacts, Severity, UpnpOutcome, WifiFacts,
 };
 use netscope_core::store::{DeviceRow, PortInfo, StoreError, StoredFinding, HOUR_MS};
 use serde::Serialize;
@@ -69,14 +69,11 @@ pub struct SecurityView {
 }
 
 /// Looks for a UPnP gateway at the router. The real one sends packets; tests
-/// inject a fake so they never touch the network. `None` means the probe
+/// inject a fake so they never touch the network. `Failed` means the probe
 /// itself failed to run (no socket, no search sent, a panicked task), which
 /// says nothing about the router.
 pub trait UpnpProbe: Send + Sync {
-    fn probe(
-        &self,
-        gateway: Ipv4Addr,
-    ) -> Pin<Box<dyn Future<Output = Option<UpnpResult>> + Send + '_>>;
+    fn probe(&self, gateway: Ipv4Addr) -> Pin<Box<dyn Future<Output = UpnpOutcome> + Send + '_>>;
 }
 
 /// Opens a URL in the default browser.
@@ -88,18 +85,14 @@ pub trait UrlOpener: Send + Sync {
 pub struct RealUpnp;
 
 impl UpnpProbe for RealUpnp {
-    fn probe(
-        &self,
-        gateway: Ipv4Addr,
-    ) -> Pin<Box<dyn Future<Output = Option<UpnpResult>> + Send + '_>> {
+    fn probe(&self, gateway: Ipv4Addr) -> Pin<Box<dyn Future<Output = UpnpOutcome> + Send + '_>> {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || probe(gateway, &ProbeLimits::default()))
                 .await
-                .inspect_err(|e| {
+                .unwrap_or_else(|e| {
                     tracing::warn!(panicked = e.is_panic(), "upnp probe task failed");
+                    UpnpOutcome::Failed
                 })
-                .ok()
-                .flatten()
         })
     }
 }
@@ -234,13 +227,12 @@ pub async fn run_security_check_impl(
     let mut facts = SecurityFacts {
         devices: list.devices,
         wifi: None,
-        upnp: None,
+        upnp: UpnpOutcome::Skipped,
     };
     // The router only when this check's scan saw it.
-    facts.upnp = match facts.gateway().and_then(|g| g.ip.parse::<Ipv4Addr>().ok()) {
-        Some(ip) => upnp.probe(ip).await,
-        None => None,
-    };
+    if let Some(ip) = facts.gateway().and_then(|g| g.ip.parse::<Ipv4Addr>().ok()) {
+        facts.upnp = upnp.probe(ip).await;
+    }
     facts.wifi = wifi_facts(state, &id).await;
     // The probe and the Wi-Fi read take time: still the same Home network?
     regate(state, &id)?;
@@ -250,7 +242,10 @@ pub async fn run_security_check_impl(
         devices = facts.present().count(),
         findings = findings.len(),
         router = facts.gateway().is_some(),
-        upnp = facts.upnp.is_some(),
+        upnp_read = matches!(
+            facts.upnp,
+            UpnpOutcome::NotFound | UpnpOutcome::Found { .. }
+        ),
         wifi = facts.wifi.is_some(),
         "security check finished"
     );
@@ -346,7 +341,6 @@ pub async fn open_router_page(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use netscope_core::discover::fake::{ip, mac, FakeLan, FakeNames, FakePorts, GW};
@@ -367,26 +361,40 @@ mod tests {
     const NETWORK_CHANGED: &str =
         "The network changed during the scan, so its results were not saved.";
 
-    #[derive(Default)]
     struct FakeUpnp {
-        calls: AtomicUsize,
         asked: Mutex<Vec<Ipv4Addr>>,
-        result: Option<UpnpResult>,
-        /// The probe task itself fails.
-        fails: bool,
+        result: UpnpOutcome,
         /// Runs while the probe is "on the network".
         during: Option<Box<dyn Fn() + Send + Sync>>,
         entered: Notify,
         release: Option<Arc<Notify>>,
     }
 
+    impl Default for FakeUpnp {
+        /// A router that doesn't answer UPnP discovery.
+        fn default() -> Self {
+            Self {
+                asked: Mutex::default(),
+                result: UpnpOutcome::NotFound,
+                during: None,
+                entered: Notify::new(),
+                release: None,
+            }
+        }
+    }
+
+    impl FakeUpnp {
+        fn calls(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+    }
+
     impl UpnpProbe for FakeUpnp {
         fn probe(
             &self,
             gateway: Ipv4Addr,
-        ) -> Pin<Box<dyn Future<Output = Option<UpnpResult>> + Send + '_>> {
+        ) -> Pin<Box<dyn Future<Output = UpnpOutcome> + Send + '_>> {
             Box::pin(async move {
-                self.calls.fetch_add(1, Ordering::SeqCst);
                 self.asked.lock().unwrap().push(gateway);
                 self.entered.notify_one();
                 if let Some(during) = &self.during {
@@ -395,10 +403,7 @@ mod tests {
                 if let Some(release) = &self.release {
                     release.notified().await;
                 }
-                if self.fails {
-                    return None;
-                }
-                Some(self.result.clone().unwrap_or(UpnpResult::NotFound))
+                self.result.clone()
             })
         }
     }
@@ -486,7 +491,6 @@ mod tests {
         assert!(v.checked_ms.is_some() && !v.stale);
         assert!(v.has_router);
         assert_eq!(v.devices_checked, 2);
-        assert_eq!(upnp.calls.load(Ordering::SeqCst), 1);
         assert_eq!(*upnp.asked.lock().unwrap(), vec![ip(1)]);
         let kinds: Vec<_> = v.findings.iter().map(|f| f.kind).collect();
         assert!(kinds.contains(&FindingKind::UpnpOff));
@@ -526,9 +530,9 @@ mod tests {
         // Nothing stored yet when the second asked: the unchanged view.
         assert_eq!(second.checked_ms, None);
         assert!(second.findings.is_empty());
-        assert_eq!(other.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(other.calls(), 0);
         assert!(first.unwrap().checked_ms.is_some());
-        assert_eq!(slow.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(slow.calls(), 1);
     }
 
     #[tokio::test]
@@ -574,7 +578,7 @@ mod tests {
                 Err(SECURITY_NOT_HOME.to_string())
             );
         }
-        assert_eq!(upnp.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(upnp.calls(), 0);
         assert_eq!(fx.lan.resolve_calls(), 0);
     }
 
@@ -587,7 +591,7 @@ mod tests {
         let upnp = FakeUpnp::default();
         let v = run_security_check_impl(&fx.state, &upnp).await.unwrap();
         assert!(!v.has_router);
-        assert_eq!(upnp.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(upnp.calls(), 0);
         assert!(v
             .findings
             .iter()
@@ -634,11 +638,11 @@ mod tests {
     async fn a_failed_probe_makes_no_claim_about_upnp() {
         let fx = home_fx();
         let upnp = FakeUpnp {
-            fails: true,
+            result: UpnpOutcome::Failed,
             ..FakeUpnp::default()
         };
         let v = run_security_check_impl(&fx.state, &upnp).await.unwrap();
-        assert_eq!(upnp.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(upnp.calls(), 1);
         assert!(v.checked_ms.is_some());
         assert!(v
             .findings

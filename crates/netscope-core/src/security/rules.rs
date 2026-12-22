@@ -7,7 +7,7 @@ use crate::wifi::Security;
 
 use super::{
     DeviceRef, Finding, FindingDetail, FindingKind, PortMapping, SecurityFacts, Severity,
-    UpnpResult,
+    UpnpOutcome,
 };
 
 const RISKY_MAPPING_PORTS: [u16; 3] = [23, 445, 3389];
@@ -80,10 +80,11 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
     let mut out = Vec::new();
     let gateway = facts.gateway();
 
-    // 5.1 UPnP: only when there is a gateway and a probe result.
-    if let (Some(gw), Some(upnp)) = (gateway, facts.upnp.as_ref()) {
-        match upnp {
-            UpnpResult::NotFound => out.push(finding(
+    // 5.1 UPnP. Skipped and Failed make no claim.
+    if let Some(gw) = gateway {
+        match &facts.upnp {
+            UpnpOutcome::Skipped | UpnpOutcome::Failed => {}
+            UpnpOutcome::NotFound => out.push(finding(
                 FindingKind::UpnpOff,
                 "router",
                 Severity::Ok,
@@ -92,7 +93,7 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                     ..FindingDetail::default()
                 },
             )),
-            UpnpResult::Found {
+            UpnpOutcome::Found {
                 mappings,
                 read_failed,
             } => {
@@ -325,7 +326,7 @@ mod tests {
         SecurityFacts {
             devices,
             wifi: None,
-            upnp: None,
+            upnp: UpnpOutcome::Skipped,
         }
     }
 
@@ -502,7 +503,7 @@ mod tests {
         assert_eq!(one(&f, FindingKind::WpsOff).severity, Severity::Ok);
     }
 
-    fn with_gateway(upnp: Option<UpnpResult>) -> SecurityFacts {
+    fn with_gateway(upnp: UpnpOutcome) -> SecurityFacts {
         SecurityFacts {
             devices: vec![dev("R", "192.168.1.1", DeviceKind::Router, &[])],
             wifi: None,
@@ -512,21 +513,21 @@ mod tests {
 
     #[test]
     fn upnp_on_lists_the_rule_count_and_a_read_failure() {
-        let f = evaluate(&with_gateway(Some(UpnpResult::Found {
+        let f = evaluate(&with_gateway(UpnpOutcome::Found {
             mappings: vec![mapping("192.168.1.9", 80), mapping("192.168.1.9", 81)],
             read_failed: true,
-        })));
+        }));
         let u = one(&f, FindingKind::UpnpOn);
         assert_eq!(u.severity, Severity::Review);
         assert_eq!(u.detail.mappings, Some(2));
         assert!(u.detail.upnp_read_failed);
-        let f = evaluate(&with_gateway(Some(UpnpResult::NotFound)));
+        let f = evaluate(&with_gateway(UpnpOutcome::NotFound));
         assert_eq!(one(&f, FindingKind::UpnpOff).severity, Severity::Ok);
     }
 
     #[test]
     fn a_mapping_to_the_router_or_a_risky_port_is_review() {
-        let f = evaluate(&with_gateway(Some(UpnpResult::Found {
+        let f = evaluate(&with_gateway(UpnpOutcome::Found {
             mappings: vec![
                 mapping_on(1001, "192.168.1.1", 80),
                 mapping_on(1002, "192.168.1.9", 3389),
@@ -535,7 +536,7 @@ mod tests {
                 mapping_on(1005, "192.168.1.9", 8080),
             ],
             read_failed: false,
-        })));
+        }));
         let m = of_kind(&f, FindingKind::UpnpMapping);
         assert_eq!(m.len(), 4);
         assert!(m.iter().all(|x| x.severity == Severity::Review));
@@ -545,9 +546,23 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_or_failed_probe_makes_no_upnp_claim() {
+        for outcome in [UpnpOutcome::Skipped, UpnpOutcome::Failed] {
+            let f = evaluate(&with_gateway(outcome.clone()));
+            for k in [
+                FindingKind::UpnpOn,
+                FindingKind::UpnpOff,
+                FindingKind::UpnpMapping,
+            ] {
+                assert!(of_kind(&f, k).is_empty(), "{outcome:?}: {k:?}");
+            }
+        }
+    }
+
+    #[test]
     fn no_gateway_means_no_router_or_upnp_findings() {
         let mut fx = facts(vec![]);
-        fx.upnp = Some(UpnpResult::NotFound);
+        fx.upnp = UpnpOutcome::NotFound;
         let f = evaluate(&fx);
         for k in [
             FindingKind::UpnpOn,
@@ -640,7 +655,7 @@ mod tests {
         gw.known = false;
         let mut fx = facts(vec![gw, dev("T", "192.168.1.2", DeviceKind::Tv, &[])]);
         assert_eq!(fx.gateway(), None);
-        fx.upnp = Some(UpnpResult::NotFound);
+        fx.upnp = UpnpOutcome::NotFound;
         let f = evaluate(&fx);
         for k in [
             FindingKind::UpnpOn,
@@ -751,10 +766,10 @@ mod tests {
         let mut off = mapping_on(2323, "192.168.1.9", 23);
         off.enabled = false;
         let on = mapping_on(3389, "192.168.1.9", 3389);
-        let f = evaluate(&with_gateway(Some(UpnpResult::Found {
+        let f = evaluate(&with_gateway(UpnpOutcome::Found {
             mappings: vec![off, on],
             read_failed: false,
-        })));
+        }));
         assert_eq!(one(&f, FindingKind::UpnpMapping).target, "tcp:3389");
         // Nor is it counted as an open rule.
         assert_eq!(one(&f, FindingKind::UpnpOn).detail.mappings, Some(1));
