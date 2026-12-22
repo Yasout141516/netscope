@@ -923,16 +923,6 @@ mod tests {
     }
 
     #[test]
-    fn no_window_is_granted_the_opener_plugin() {
-        for caps in [
-            include_str!("../capabilities/default.json"),
-            include_str!("../capabilities/print.json"),
-        ] {
-            assert!(!caps.contains("opener"));
-        }
-    }
-
-    #[test]
     fn findings_keep_the_detail_the_view_needs() {
         // The view reads the device off the finding: a grouped finding lists its MACs.
         let f = Finding {

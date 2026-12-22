@@ -7,12 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 use tauri_specta::{BuilderConfiguration, LanguageExt};
 
-use crate::app_commands::APP_COMMANDS;
-
-/// Registered in debug builds only. It is still declared and granted to `main`
-/// in every build: a release capability can't name a permission its manifest
-/// lacks, and a permission for a command that isn't registered opens nothing.
-const DEBUG_ONLY_COMMANDS: &[&str] = &["debug_panic_monitor"];
+use crate::app_commands::{APP_COMMANDS, DEBUG_ONLY_COMMANDS};
 
 const PRINT_COMMANDS: &[&str] = &["get_print_job", "print_ready"];
 
@@ -39,6 +34,20 @@ fn registered_commands() -> BTreeSet<String> {
 
 fn names(list: &[&str]) -> BTreeSet<String> {
     list.iter().map(|s| s.to_string()).collect()
+}
+
+/// Every command `build.rs` declares.
+fn declared_commands() -> BTreeSet<String> {
+    let declared = names(APP_COMMANDS)
+        .union(&names(DEBUG_ONLY_COMMANDS))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        declared.len(),
+        APP_COMMANDS.len() + DEBUG_ONLY_COMMANDS.len(),
+        "a command is declared twice"
+    );
+    declared
 }
 
 struct Capability {
@@ -85,18 +94,11 @@ fn capability(json: &str) -> Capability {
 
 #[test]
 fn every_registered_command_is_declared_in_the_manifest() {
-    let declared = names(APP_COMMANDS);
-    assert_eq!(
-        declared.len(),
-        APP_COMMANDS.len(),
-        "a command is declared twice"
-    );
-    let mut expected = declared;
-    if !cfg!(debug_assertions) {
-        for c in DEBUG_ONLY_COMMANDS {
-            expected.remove(*c);
-        }
-    }
+    let expected = if cfg!(debug_assertions) {
+        declared_commands()
+    } else {
+        names(APP_COMMANDS)
+    };
     assert_eq!(registered_commands(), expected);
 }
 
@@ -113,10 +115,16 @@ fn the_print_window_gets_only_the_two_print_commands() {
 fn the_main_window_gets_every_command() {
     let main = capability(include_str!("../capabilities/default.json"));
     assert_eq!(main.windows, ["main"]);
-    assert_eq!(main.app_commands, names(APP_COMMANDS));
+    assert_eq!(main.app_commands, declared_commands());
     assert!(
         main.other.iter().all(|p| !p.starts_with("deny-")),
         "main is denied an app command: {:?}",
+        main.other
+    );
+    // The router page is opened from Rust only, so no window calls the plugin.
+    assert!(
+        main.other.iter().all(|p| !p.starts_with("opener:")),
+        "main is granted the opener plugin: {:?}",
         main.other
     );
 }

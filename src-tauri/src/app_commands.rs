@@ -1,4 +1,4 @@
-// `build.rs` includes this file, so it holds nothing but the list.
+// `build.rs` includes this file, so it holds nothing but the lists.
 
 /// Every app command, by its Rust name. `build.rs` declares each one in the
 /// app's ACL manifest, which makes Tauri generate `allow-<command>` and
@@ -36,6 +36,9 @@ pub const APP_COMMANDS: &[&str] = &[
     "run_security_check",
     "set_finding_status",
     "open_router_page",
-    // Registered in debug builds only.
-    "debug_panic_monitor",
 ];
+
+/// Registered in debug builds only. Still declared and granted to `main` in
+/// every build: a release capability can't name a permission its manifest
+/// lacks, and a permission for a command that isn't registered opens nothing.
+pub const DEBUG_ONLY_COMMANDS: &[&str] = &["debug_panic_monitor"];
