@@ -308,17 +308,13 @@ pub async fn set_finding_status_impl(
         })
         .filter(|f| f.finding.severity != Severity::Ok)
         .ok_or_else(|| CANT_MARK.to_string())?;
-    // Known on a new device approves the device; undoing it takes that back,
-    // or the next check would skip the device for good.
+    // A new device is approved exactly when its finding is Known. Leaving
+    // Known, to Open or Ignored, takes the approval back, or the next check
+    // would skip the device for good and the row would vanish with no undo.
     if kind == FindingKind::UnknownDevice {
-        match (finding.status, status) {
-            (_, FindingStatus::Known) => {
-                set_device_known_impl(state, &finding.finding.target, true).await?;
-            }
-            (FindingStatus::Known, FindingStatus::Open) => {
-                set_device_known_impl(state, &finding.finding.target, false).await?;
-            }
-            _ => {}
+        let known = status == FindingStatus::Known;
+        if known || finding.status == FindingStatus::Known {
+            set_device_known_impl(state, &finding.finding.target, known).await?;
         }
     }
     write_through(state, |s| {
@@ -841,6 +837,38 @@ mod tests {
         assert_eq!(f.status, FindingStatus::Known);
         let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
         assert!(list.devices.iter().find(|d| d.mac == target).unwrap().known);
+    }
+
+    #[tokio::test]
+    async fn known_then_ignored_takes_the_approval_back_and_the_row_stays_ignored() {
+        let fx = home_fx();
+        run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        let dev = format_mac(mac(20));
+        let set = |status| {
+            set_finding_status_impl(&fx.state, FindingKind::UnknownDevice, dev.clone(), status)
+        };
+        let device_known = || async {
+            let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
+            list.devices.iter().find(|d| d.mac == dev).unwrap().known
+        };
+        let status_of = |v: &SecurityView| {
+            v.findings
+                .iter()
+                .find(|f| f.kind == FindingKind::UnknownDevice && f.target == dev)
+                .map(|f| f.status)
+        };
+        set(FindingStatus::Known).await.unwrap();
+        assert!(device_known().await);
+        let v = set(FindingStatus::Ignored).await.unwrap();
+        assert_eq!(status_of(&v), Some(FindingStatus::Ignored));
+        assert!(!device_known().await, "Ignored is not approved");
+        // The next check still lists the device, as Ignored: it didn't vanish.
+        let v = run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        assert_eq!(status_of(&v), Some(FindingStatus::Ignored));
     }
 
     #[tokio::test]
