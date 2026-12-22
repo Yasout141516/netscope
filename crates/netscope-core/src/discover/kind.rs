@@ -194,6 +194,28 @@ pub fn explain(f: &KindFacts, kind: DeviceKind) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_kind_round_trips_through_json() {
+        for k in [
+            DeviceKind::Router,
+            DeviceKind::ThisPc,
+            DeviceKind::Computer,
+            DeviceKind::Phone,
+            DeviceKind::Tv,
+            DeviceKind::Printer,
+            DeviceKind::Camera,
+            DeviceKind::Nas,
+            DeviceKind::Unknown,
+        ] {
+            let json = serde_json::to_string(&k).unwrap();
+            assert_eq!(serde_json::from_str::<DeviceKind>(&json).unwrap(), k);
+        }
+        assert_eq!(
+            serde_json::to_string(&DeviceKind::ThisPc).unwrap(),
+            "\"ThisPc\""
+        );
+    }
+
     use super::*;
 
     fn facts<'a>(services: &'a [String], ports: &'a [u16]) -> KindFacts<'a> {

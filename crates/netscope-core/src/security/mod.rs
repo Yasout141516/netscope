@@ -1,0 +1,228 @@
+//! Shared types for the read-only security checks.
+
+pub mod rules;
+pub mod upnp;
+pub mod words;
+
+use serde::{Deserialize, Serialize};
+
+use crate::discover::kind::DeviceKind;
+use crate::store::DeviceRow;
+use crate::wifi::{Bss, Security};
+
+/// How much a finding matters. Ordered `Review > Info > Ok` for "worst".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Ok,
+    Info,
+    Review,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum FindingStatus {
+    Open,
+    Known,
+    Ignored,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum FindingKind {
+    UpnpOn,
+    UpnpOff,
+    UpnpMapping,
+    WpsOn,
+    WpsOff,
+    WifiSecurity,
+    AdminHttp,
+    AdminHttps,
+    PortTelnet,
+    PortSmb,
+    PortFtp,
+    PortRdp,
+    PortsOk,
+    UnknownDevice,
+    PrivateDevices,
+}
+
+impl FindingKind {
+    /// The snake_case name, as stored in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FindingKind::UpnpOn => "upnp_on",
+            FindingKind::UpnpOff => "upnp_off",
+            FindingKind::UpnpMapping => "upnp_mapping",
+            FindingKind::WpsOn => "wps_on",
+            FindingKind::WpsOff => "wps_off",
+            FindingKind::WifiSecurity => "wifi_security",
+            FindingKind::AdminHttp => "admin_http",
+            FindingKind::AdminHttps => "admin_https",
+            FindingKind::PortTelnet => "port_telnet",
+            FindingKind::PortSmb => "port_smb",
+            FindingKind::PortFtp => "port_ftp",
+            FindingKind::PortRdp => "port_rdp",
+            FindingKind::PortsOk => "ports_ok",
+            FindingKind::UnknownDevice => "unknown_device",
+            FindingKind::PrivateDevices => "private_devices",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct DeviceRef {
+    pub name: String,
+    pub ip: String,
+    pub mac: String,
+    pub kind: DeviceKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct PortMapping {
+    pub protocol: String,
+    pub external_port: u16,
+    pub internal_client: String,
+    pub internal_port: u16,
+    pub description: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub enum UpnpResult {
+    NotFound,
+    Found {
+        mappings: Vec<PortMapping>,
+        read_failed: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct FindingDetail {
+    pub device: Option<DeviceRef>,
+    pub port: Option<u16>,
+    pub mapping: Option<PortMapping>,
+    pub mappings: Option<u32>,
+    pub upnp_read_failed: bool,
+    pub security: Option<Security>,
+    pub macs: Vec<String>,
+    pub count: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct Finding {
+    pub kind: FindingKind,
+    pub target: String,
+    pub severity: Severity,
+    pub detail: FindingDetail,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct FindingCopy {
+    pub title: String,
+    pub place: String,
+    pub what: String,
+    pub why: String,
+    pub todo: String,
+}
+
+/// The BSSes of the network we're on. Input to the rules; never stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WifiFacts {
+    pub ssid: String,
+    pub bss: Vec<Bss>,
+}
+
+/// Everything the rules look at. Input only; never stored or sent to the UI.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SecurityFacts {
+    /// Hidden devices already removed by the caller.
+    pub devices: Vec<DeviceRow>,
+    pub gateway: Option<DeviceRow>,
+    pub wifi: Option<WifiFacts>,
+    /// `None` when there is no gateway, so no probe ran.
+    pub upnp: Option<UpnpResult>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [FindingKind; 15] = [
+        FindingKind::UpnpOn,
+        FindingKind::UpnpOff,
+        FindingKind::UpnpMapping,
+        FindingKind::WpsOn,
+        FindingKind::WpsOff,
+        FindingKind::WifiSecurity,
+        FindingKind::AdminHttp,
+        FindingKind::AdminHttps,
+        FindingKind::PortTelnet,
+        FindingKind::PortSmb,
+        FindingKind::PortFtp,
+        FindingKind::PortRdp,
+        FindingKind::PortsOk,
+        FindingKind::UnknownDevice,
+        FindingKind::PrivateDevices,
+    ];
+
+    #[test]
+    fn finding_kind_names_round_trip() {
+        for k in ALL {
+            let json = serde_json::to_string(&k).unwrap();
+            assert_eq!(json, format!("\"{}\"", k.as_str()));
+            assert_eq!(serde_json::from_str::<FindingKind>(&json).unwrap(), k);
+        }
+    }
+
+    #[test]
+    fn severity_orders_review_above_info_above_ok() {
+        assert!(Severity::Review > Severity::Info && Severity::Info > Severity::Ok);
+        assert_eq!(
+            serde_json::to_string(&Severity::Review).unwrap(),
+            "\"review\""
+        );
+        assert_eq!(
+            serde_json::to_string(&FindingStatus::Known).unwrap(),
+            "\"known\""
+        );
+    }
+
+    #[test]
+    fn finding_detail_round_trips_through_json() {
+        let d = FindingDetail {
+            device: Some(DeviceRef {
+                name: "TV".into(),
+                ip: "192.168.1.9".into(),
+                mac: "AA:BB:CC:DD:EE:FF".into(),
+                kind: DeviceKind::Tv,
+            }),
+            port: Some(23),
+            mapping: Some(PortMapping {
+                protocol: "TCP".into(),
+                external_port: 8080,
+                internal_client: "192.168.1.9".into(),
+                internal_port: 80,
+                description: "x".into(),
+                enabled: true,
+            }),
+            security: Some(Security::Wpa2Wpa3),
+            macs: vec!["AA:BB:CC:DD:EE:FF".into()],
+            count: Some(1),
+            ..FindingDetail::default()
+        };
+        let back: FindingDetail =
+            serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back, d);
+        assert_eq!(FindingDetail::default().macs, Vec::<String>::new());
+    }
+}

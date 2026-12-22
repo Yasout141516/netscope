@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-pub const PORTS: [u16; 13] = [
-    22, 80, 443, 445, 554, 1900, 3389, 5000, 7000, 8001, 8008, 8080, 9100,
+pub const PORTS: [u16; 15] = [
+    21, 22, 23, 80, 443, 445, 554, 1900, 3389, 5000, 7000, 8001, 8008, 8080, 9100,
 ];
 
 /// Most simultaneous connections, whatever the caller asks for.
@@ -14,7 +14,9 @@ const MAX_CONCURRENCY: usize = 32;
 
 pub fn port_label(p: u16) -> &'static str {
     match p {
+        21 => "FTP",
         22 => "SSH",
+        23 => "Telnet",
         80 => "web page",
         443 => "secure web page",
         445 => "Windows file sharing",
@@ -107,8 +109,14 @@ mod tests {
     fn port_list_is_the_spec_list() {
         assert_eq!(
             PORTS,
-            [22, 80, 443, 445, 554, 1900, 3389, 5000, 7000, 8001, 8008, 8080, 9100]
+            [21, 22, 23, 80, 443, 445, 554, 1900, 3389, 5000, 7000, 8001, 8008, 8080, 9100]
         );
+    }
+
+    #[test]
+    fn ftp_and_telnet_have_labels() {
+        assert_eq!(port_label(21), "FTP");
+        assert_eq!(port_label(23), "Telnet");
     }
 
     #[test]
@@ -125,7 +133,7 @@ mod tests {
         let ips: Vec<Ipv4Addr> = (1..=10).map(|i| Ipv4Addr::new(192, 168, 1, i)).collect();
         probe_ports(&fake, &ips, 64, Duration::from_millis(500));
         assert!(fake.max_in_flight() <= 32, "{}", fake.max_in_flight());
-        assert_eq!(fake.calls(), 130);
+        assert_eq!(fake.calls(), 10 * PORTS.len());
     }
 
     #[test]

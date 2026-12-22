@@ -6,5 +6,6 @@ pub mod monitor;
 pub mod net;
 pub mod probe;
 pub mod report;
+pub mod security;
 pub mod store;
 pub mod wifi;

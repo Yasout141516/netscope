@@ -399,6 +399,6 @@ mod tests {
         let t: Vec<EnrichTarget> = (2..42).map(target).collect();
         run(&FakeNames::default(), &ports, &t, &[]);
         assert!(ports.max_in_flight() <= 32, "{}", ports.max_in_flight());
-        assert_eq!(ports.calls(), 40 * 13);
+        assert_eq!(ports.calls(), 40 * crate::discover::ports::PORTS.len());
     }
 }

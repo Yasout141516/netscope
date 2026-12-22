@@ -8,7 +8,7 @@ mod win;
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::net::link::WifiUnavailable;
 
@@ -59,7 +59,7 @@ impl Band {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Security {
     Open,
     Owe,
@@ -228,6 +228,24 @@ pub trait WifiApi: Send + Sync + 'static {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn security_round_trips_through_json() {
+        for s in [
+            Security::Open,
+            Security::Owe,
+            Security::Wep,
+            Security::Wpa,
+            Security::Wpa2,
+            Security::Wpa3,
+            Security::Wpa2Wpa3,
+            Security::Enterprise,
+        ] {
+            let json = serde_json::to_string(&s).unwrap();
+            assert_eq!(serde_json::from_str::<Security>(&json).unwrap(), s);
+        }
+        assert_eq!(serde_json::to_string(&Security::Wpa2).unwrap(), "\"Wpa2\"");
+    }
+
     use super::*;
 
     #[test]
