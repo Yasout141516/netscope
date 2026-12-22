@@ -347,10 +347,6 @@ mod tests {
         v[0]
     }
 
-    fn mapping(client: &str, internal: u16) -> PortMapping {
-        mapping_on(8080, client, internal)
-    }
-
     fn mapping_on(external: u16, client: &str, internal: u16) -> PortMapping {
         PortMapping {
             protocol: "TCP".into(),
@@ -363,15 +359,42 @@ mod tests {
     }
 
     #[test]
-    fn a_nas_sharing_files_is_not_flagged() {
+    fn smb_severity_follows_the_device_kind() {
+        // `None`: file sharing is normal on it, so no finding.
+        for (kind, want) in [
+            (DeviceKind::Nas, None),
+            (DeviceKind::Computer, None),
+            (DeviceKind::ThisPc, None),
+            (DeviceKind::Unknown, Some(Severity::Info)),
+            (DeviceKind::Camera, Some(Severity::Review)),
+            (DeviceKind::Phone, Some(Severity::Review)),
+            (DeviceKind::Tv, Some(Severity::Review)),
+            (DeviceKind::Printer, Some(Severity::Review)),
+            (DeviceKind::Router, Some(Severity::Review)),
+        ] {
+            let f = evaluate(&facts(vec![dev("D", "192.168.1.5", kind, &[445])]));
+            let smb: Vec<_> = of_kind(&f, FindingKind::PortSmb)
+                .iter()
+                .map(|s| s.severity)
+                .collect();
+            assert_eq!(smb, want.into_iter().collect::<Vec<_>>(), "{kind:?}");
+            // Only a Review rules out "nothing risky".
+            assert_eq!(
+                of_kind(&f, FindingKind::PortsOk).is_empty(),
+                want == Some(Severity::Review),
+                "{kind:?}"
+            );
+        }
+        // An unrecognised device may be a PC or NAS, and the copy says so.
         let f = evaluate(&facts(vec![dev(
-            "N",
-            "192.168.1.5",
-            DeviceKind::Nas,
+            "U",
+            "192.168.1.4",
+            DeviceKind::Unknown,
             &[445],
         )]));
-        assert!(of_kind(&f, FindingKind::PortSmb).is_empty());
-        assert!(!of_kind(&f, FindingKind::PortsOk).is_empty());
+        assert!(crate::security::words::copy(one(&f, FindingKind::PortSmb))
+            .why
+            .contains("may be a PC or NAS"));
     }
 
     #[test]
@@ -398,34 +421,6 @@ mod tests {
         )]));
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].kind, FindingKind::PortsOk);
-    }
-
-    #[test]
-    fn smb_on_an_unrecognised_device_is_info_with_the_may_be_a_pc_note() {
-        let f = evaluate(&facts(vec![dev(
-            "U",
-            "192.168.1.4",
-            DeviceKind::Unknown,
-            &[445],
-        )]));
-        let s = one(&f, FindingKind::PortSmb);
-        assert_eq!(s.severity, Severity::Info);
-        assert!(crate::security::words::copy(s)
-            .why
-            .contains("may be a PC or NAS"));
-        assert!(!of_kind(&f, FindingKind::PortsOk).is_empty());
-    }
-
-    #[test]
-    fn smb_on_a_camera_is_review() {
-        let f = evaluate(&facts(vec![dev(
-            "C",
-            "192.168.1.6",
-            DeviceKind::Camera,
-            &[445],
-        )]));
-        assert_eq!(one(&f, FindingKind::PortSmb).severity, Severity::Review);
-        assert!(of_kind(&f, FindingKind::PortsOk).is_empty());
     }
 
     #[test]
@@ -514,7 +509,10 @@ mod tests {
     #[test]
     fn upnp_on_lists_the_rule_count_and_a_read_failure() {
         let f = evaluate(&with_gateway(UpnpOutcome::Found {
-            mappings: vec![mapping("192.168.1.9", 80), mapping("192.168.1.9", 81)],
+            mappings: vec![
+                mapping_on(8080, "192.168.1.9", 80),
+                mapping_on(8081, "192.168.1.9", 81),
+            ],
             read_failed: true,
         }));
         let u = one(&f, FindingKind::UpnpOn);

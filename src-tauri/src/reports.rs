@@ -61,35 +61,14 @@ pub async fn get_inventory(state: tauri::State<'_, AppState>) -> Result<DeviceLi
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use netscope_core::model::Profile;
-    use netscope_core::store::{open_store, ReadPool};
 
     use super::*;
-    use crate::events::NetworkChanged;
-
-    fn state() -> (tempfile::TempDir, AppState) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("netscope.db");
-        let (writer, _) = open_store(&path, 0).unwrap();
-        let state = AppState::new(ReadPool::open(&path).unwrap(), Arc::new(writer));
-        (dir, state)
-    }
-
-    fn status(id: &str, profile: Profile) -> NetworkChanged {
-        NetworkChanged {
-            network_id: Some(id.into()),
-            label: "Home Wi-Fi".into(),
-            profile,
-            vpn: false,
-            identity_fallback: false,
-        }
-    }
+    use crate::test_support::{home_status, temp_state};
 
     #[tokio::test]
     async fn inventory_is_refused_on_a_network_that_is_not_home() {
-        let (_dir, state) = state();
+        let (_dir, state) = temp_state();
         assert_eq!(
             get_inventory_impl(&state).await.unwrap_err(),
             NO_NETWORK_YET
@@ -100,13 +79,13 @@ mod tests {
             get_inventory_impl(&state).await.unwrap_err(),
             INVENTORY_NOT_HOME
         );
-        state.set_network_status(status("b", Profile::Home));
+        state.set_network_status(home_status("b", Profile::Home));
         assert_eq!(
             get_inventory_impl(&state).await.unwrap_err(),
             INVENTORY_NOT_HOME
         );
         for p in [Profile::Unknown, Profile::NotMine] {
-            state.set_network_status(status("a", p));
+            state.set_network_status(home_status("a", p));
             assert_eq!(
                 get_inventory_impl(&state).await.unwrap_err(),
                 INVENTORY_NOT_HOME
@@ -116,7 +95,7 @@ mod tests {
             INVENTORY_NOT_HOME,
             "Inventory is available on networks you've marked as home."
         );
-        state.set_network_status(status("a", Profile::Home));
+        state.set_network_status(home_status("a", Profile::Home));
         assert!(get_inventory_impl(&state).await.unwrap().devices.is_empty());
     }
 }

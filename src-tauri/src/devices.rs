@@ -700,13 +700,12 @@ mod tests {
     use netscope_core::discover::scan::{NewDevice, ScanDeps, ScanProgress};
     use netscope_core::discover::{ScanError, ScanKind, SweepScope};
     use netscope_core::model::Profile;
-    use netscope_core::store::{open_store, ReadPool};
 
     use super::*;
     use crate::commands::{HOME_NEEDS_ROUTER_ID, NO_NETWORK_YET};
     use crate::events::NetworkChanged;
     use crate::state::AppState;
-    use crate::test_support::HomeIface;
+    use crate::test_support::{home_status, temp_state, HomeIface};
 
     const NET: &str = "net-a";
 
@@ -787,20 +786,14 @@ mod tests {
 
     fn status(profile: Profile, vpn: bool, fallback: bool) -> NetworkChanged {
         NetworkChanged {
-            network_id: Some(NET.into()),
-            label: "Home Wi-Fi".into(),
-            profile,
             vpn,
             identity_fallback: fallback,
+            ..home_status(NET, profile)
         }
     }
 
     fn fx(lan: FakeLan) -> Fx {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("netscope.db");
-        let (writer, _) = open_store(&path, 0).unwrap();
-        let reads = ReadPool::open(&path).unwrap();
-        let state = AppState::new(reads, Arc::new(writer));
+        let (dir, state) = temp_state();
         let lan = Arc::new(lan);
         let events = Arc::new(RecordingEvents::default());
         use_lan(&state, &lan);
@@ -918,10 +911,7 @@ mod tests {
                     async {
                         sweeping(&fx.lan).await;
                         fx.state.set_current_network(Some("net-b".into()));
-                        fx.state.set_network_status(NetworkChanged {
-                            network_id: Some("net-b".into()),
-                            ..status(Profile::Home, false, false)
-                        });
+                        fx.state.set_network_status(home_status("net-b", Profile::Home));
                         fx.state.devices.wake();
                     },
                 );
@@ -1043,10 +1033,8 @@ mod tests {
             async {
                 sweeping(&fx.lan).await;
                 fx.state.set_current_network(Some("net-b".into()));
-                fx.state.set_network_status(NetworkChanged {
-                    network_id: Some("net-b".into()),
-                    ..status(Profile::Home, false, false)
-                });
+                fx.state
+                    .set_network_status(home_status("net-b", Profile::Home));
             },
         );
         assert_eq!(manual, Err(ScanError::NetworkChanged.to_string()));

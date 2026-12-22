@@ -390,13 +390,11 @@ mod tests {
     use netscope_core::discover::scan::ScanDeps;
     use netscope_core::model::Profile;
     use netscope_core::security::{Finding, FindingDetail};
-    use netscope_core::store::{open_store, ReadPool};
     use netscope_core::wifi::FakeWifi;
     use tokio::sync::Notify;
 
     use super::*;
-    use crate::events::NetworkChanged;
-    use crate::test_support::HomeIface;
+    use crate::test_support::{home_status, temp_state, HomeIface};
     use crate::wifi::WifiDeps;
 
     const NET: &str = "net-a";
@@ -468,31 +466,17 @@ mod tests {
         lan: Arc<FakeLan>,
     }
 
-    fn status(profile: Profile) -> NetworkChanged {
-        NetworkChanged {
-            network_id: Some(NET.into()),
-            label: "Home Wi-Fi".into(),
-            profile,
-            vpn: false,
-            identity_fallback: false,
-        }
-    }
-
     /// A home network: the router at .1 with `router_ports` open, an unknown
     /// device at .20 with Telnet open.
     fn fx_with(lan: FakeLan, ports: FakePorts) -> Fx {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("netscope.db");
-        let (writer, _) = open_store(&path, 0).unwrap();
-        let reads = ReadPool::open(&path).unwrap();
-        let state = AppState::new(reads, Arc::new(writer));
+        let (dir, state) = temp_state();
         let lan = set_lan(&state, lan, ports);
         state.wifi.set_deps(WifiDeps {
             api: Arc::new(FakeWifi::new()),
             iface: Arc::new(|| None),
         });
         state.set_current_network(Some(NET.into()));
-        state.set_network_status(status(Profile::Home));
+        state.set_network_status(home_status(NET, Profile::Home));
         Fx {
             _dir: dir,
             state,
@@ -567,7 +551,7 @@ mod tests {
         assert!(v.open_review >= 2, "router admin and Telnet");
         assert_eq!(get_security_badge_impl(&fx.state).await, Ok(v.open_review));
         for profile in [Profile::Unknown, Profile::NotMine] {
-            fx.state.set_network_status(status(profile));
+            fx.state.set_network_status(home_status(NET, profile));
             assert_eq!(get_security_badge_impl(&fx.state).await, Ok(0));
         }
         fx.state.set_current_network(None);
@@ -608,10 +592,7 @@ mod tests {
         let upnp = FakeUpnp {
             during: Some(Box::new(move || {
                 *cell.lock().unwrap() = Some("net-b".into());
-                *status_cell.lock().unwrap() = Some(NetworkChanged {
-                    network_id: Some("net-b".into()),
-                    ..status(Profile::Home)
-                });
+                *status_cell.lock().unwrap() = Some(home_status("net-b", Profile::Home));
             })),
             ..FakeUpnp::default()
         };
@@ -627,7 +608,7 @@ mod tests {
         let fx = home_fx();
         let upnp = FakeUpnp::default();
         for profile in [Profile::Unknown, Profile::NotMine] {
-            fx.state.set_network_status(status(profile));
+            fx.state.set_network_status(home_status(NET, profile));
             assert_eq!(
                 get_security_impl(&fx.state).await,
                 Err("Security checks run on networks you've marked as home.".to_string())

@@ -398,24 +398,20 @@ mod tests {
     use netscope_core::discover::SweepScope;
     use netscope_core::model::Profile;
     use netscope_core::report::ReportPeriod;
-    use netscope_core::store::{open_store, ReadPool, WriteBatch};
+    use netscope_core::store::WriteBatch;
     use tokio::sync::Notify;
 
     use super::*;
     use crate::commands::MAX_TZ_OFFSET_MIN;
-    use crate::events::NetworkChanged;
     use crate::reports::INVENTORY_NOT_HOME;
-    use crate::test_support::HomeIface;
+    use crate::test_support::{home_status, temp_state, HomeIface};
 
     const NET: &str = "a";
     const LABEL: &str = "Home Wi-Fi";
 
     /// A state whose current network `a` ("Home Wi-Fi") is marked Home.
     fn home_state() -> (tempfile::TempDir, AppState) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("netscope.db");
-        let (writer, _) = open_store(&path, 0).unwrap();
-        let state = AppState::new(ReadPool::open(&path).unwrap(), Arc::new(writer));
+        let (dir, state) = temp_state();
         state.writer.send(WriteBatch {
             samples: Vec::new(),
             state: None,
@@ -424,18 +420,8 @@ mod tests {
         });
         state.writer.flush();
         state.set_current_network(Some(NET.into()));
-        state.set_network_status(status(Profile::Home));
+        state.set_network_status(home_status(NET, Profile::Home));
         (dir, state)
-    }
-
-    fn status(profile: Profile) -> NetworkChanged {
-        NetworkChanged {
-            network_id: Some(NET.into()),
-            label: LABEL.into(),
-            profile,
-            vpn: false,
-            identity_fallback: false,
-        }
     }
 
     /// Answers every Save dialog with `answer` and records what it was asked.
@@ -849,7 +835,7 @@ mod tests {
     #[tokio::test]
     async fn a_pdf_export_off_home_networks_is_refused_before_asking() {
         let (_dir, state) = home_state();
-        state.set_network_status(status(Profile::NotMine));
+        state.set_network_status(home_status(NET, Profile::NotMine));
         let dialog = FakeDialog::answering(None);
         let r = export_inventory(&state, dialog.clone(), &FakePrinter::ok()).await;
         assert_eq!(r, Err(INVENTORY_NOT_HOME.to_string()));
@@ -893,7 +879,7 @@ mod tests {
     #[tokio::test]
     async fn csv_export_is_refused_off_home_networks_before_asking() {
         let (_dir, state) = home_state();
-        state.set_network_status(status(Profile::NotMine));
+        state.set_network_status(home_status(NET, Profile::NotMine));
         let dialog = FakeDialog::answering(None);
         let r = export_csv_impl(&state, dialog.clone(), 0).await;
         assert_eq!(r, Err(INVENTORY_NOT_HOME.to_string()));
