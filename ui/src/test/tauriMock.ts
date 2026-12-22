@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { vi } from 'vitest';
-import { devicesFixture, monitorWeekFixture, overviewFixture, settingsFixture, statusFixture, wifiFixture } from './fixtures';
+import { devicesFixture, inventoryFixture, ispReportFixture, monitorWeekFixture, overviewFixture, settingsFixture, statusFixture, wifiFixture } from './fixtures';
 
 type Handler = unknown | ((args: Record<string, unknown> | undefined) => unknown);
 
@@ -62,4 +62,10 @@ export function resetTauriMock(): void {
   mockInvoke('scan_wifi', () => wifiFixture());
   mockInvoke('open_location_settings', null);
   mockInvoke('get_monitor_week', () => monitorWeekFixture());
+  mockInvoke('get_isp_report', () => ispReportFixture({ plain_text: 'NetScope summary for Acme Broadband.' }));
+  mockInvoke('get_inventory', () => inventoryFixture());
+  mockInvoke('set_isp_name', (a: Record<string, unknown> | undefined) => String(a?.name ?? '').trim());
+  mockInvoke('export_isp_pdf', 'Saved');
+  mockInvoke('export_inventory_pdf', 'Saved');
+  mockInvoke('export_inventory_csv', 'Saved');
 }

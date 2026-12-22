@@ -4,6 +4,7 @@ import { getStatus, KEYS } from './client';
 import type { Network } from './client';
 import { DEVICE_KEYS } from './devices';
 import { HISTORY_KEYS } from './history';
+import { REPORT_KEYS } from './reports';
 import { WIFI_KEYS } from './wifi';
 
 /** Keeps the TanStack cache current from backend events. Returns the unsubscribe. */
@@ -47,12 +48,14 @@ export function startIpcSync(qc: QueryClient): () => void {
       void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
       void qc.invalidateQueries({ queryKey: WIFI_KEYS.view });
       void qc.invalidateQueries({ queryKey: HISTORY_KEYS.week });
+      void qc.invalidateQueries({ queryKey: REPORT_KEYS.all });
       refreshOverview();
     }),
     events.incident.listen(() => {
       refreshOverview();
       void qc.invalidateQueries({ queryKey: ['incidents'] });
       void qc.invalidateQueries({ queryKey: HISTORY_KEYS.week });
+      void qc.invalidateQueries({ queryKey: REPORT_KEYS.all });
     }),
     events.diagnoseProgress.listen((e) => qc.setQueryData(KEYS.diagnoseProgress, e.payload)),
     events.devicesChanged.listen(() => void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list })),

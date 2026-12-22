@@ -427,3 +427,6 @@ export function ispReportFixture(overrides: Partial<IspReport_Serialize> = {}): 
     ...overrides,
   };
 }
+
+/** The inventory is the device list; the report leaves hidden devices out. */
+export const inventoryFixture = (overrides: Partial<DeviceList_Serialize> = {}): DeviceList_Serialize => devicesFixture(overrides);

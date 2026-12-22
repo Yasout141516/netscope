@@ -1,0 +1,44 @@
+.layout { display: flex; align-items: flex-start; gap: 20px; }
+.content { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+.h1 { margin: 0; font-size: 20px; font-weight: 600; }
+.h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.intro { margin: 0; font-size: 14px; color: var(--text2); }
+.body { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+
+.list { flex: 1 1 220px; max-width: 250px; display: flex; flex-direction: column; gap: 10px; }
+.items { border: 1px solid var(--line); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+.item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%; box-sizing: border-box;
+  padding: 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.item:hover { background: var(--hover); }
+.item[aria-pressed='true'] { background: var(--sel); }
+.itemName { font-weight: 500; }
+.itemSub { font-size: 11px; color: var(--muted); }
+.hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--muted); }
+
+.preview { flex: 999 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.previewHead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+/* The A4 page shrunk to fit beside the list; `zoom` keeps the layout box in step with what is drawn. */
+.page { zoom: 0.62; width: 210mm; max-width: none; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.note { margin: 0; font-size: 13px; color: var(--text2); }
+
+.inspector { flex: 0 0 300px; position: sticky; top: 0; }
+.inspector > aside { width: auto; border: 1px solid var(--line); border-radius: 8px; }
+.name { margin: 0; font-size: 15px; font-weight: 600; }
+.facts { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: 12px; }
+.facts dt { color: var(--dim); }
+.facts dd { margin: 0; }
+.field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text2); }
+.input {
+  min-height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line2);
+  background: var(--bg); color: var(--text); font: inherit; font-size: 13px;
+}
+.error { margin: 0; color: var(--bad); font-size: 12px; }
+.actions { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.actions > button { justify-content: space-between; }
+.copyRow { display: flex; align-items: center; gap: 10px; }
+.copyRow > button { flex: 1 1 auto; justify-content: space-between; }
+.copied { font-size: 12px; color: var(--ok); min-width: 48px; }
+.leftOut { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 18px; color: var(--muted); }
+.foot { margin: 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; line-height: 18px; color: var(--muted); }

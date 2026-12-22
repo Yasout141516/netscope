@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { ispReportFixture } from '../src/test/fixtures';
 import { installMockIpc } from './mock-ipc';
 
 const routes = ['/', '/devices', '/wifi', '/diagnose', '/monitor', '/reports', '/security', '/settings'];
@@ -37,6 +38,9 @@ for (const theme of themes) {
       } else if (route === '/monitor') {
         await page.getByRole('heading', { name: 'Monitor', exact: true }).waitFor();
         await page.getByRole('button', { name: /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w* \d\d:00, / }).first().waitFor();
+      } else if (route === '/reports') {
+        await page.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
+        await page.getByRole('heading', { name: /^Internet service complaint: / }).waitFor();
       } else if (route === '/diagnose') {
         await page.getByText('It was your provider. Your Wi-Fi and router were fine.').waitFor();
       } else {
@@ -77,3 +81,17 @@ for (const theme of themes) {
     });
   }
 }
+
+// The hidden print window loads `/?print=1` and renders one Paper report from its job.
+test('/?print=1 renders the Paper report: no console errors, no serious axe violations', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('pageerror', (e) => errors.push(e.message));
+  await installMockIpc(page, 'paper', { get_print_job: { Isp: ispReportFixture() }, print_ready: null });
+  await page.goto('/?print=1');
+  await page.getByRole('heading', { name: /^Internet service complaint: / }).waitFor();
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('paper');
+  const r = await new AxeBuilder({ page }).analyze();
+  expect(r.violations.filter((v) => ['serious', 'critical'].includes(v.impact ?? ''))).toEqual([]);
+  expect(errors).toEqual([]);
+});
