@@ -8,31 +8,40 @@ import { IspReport } from './IspReport';
  * path focuses the window, and StrictMode mounts twice, so the read and the
  * print_ready call live at module level where no remount can repeat them.
  */
-let job: Promise<PrintJob | null> | null = null;
-let announced = false;
+let printJobRead: Promise<PrintJob | null> | null = null;
+let printReadySent = false;
 
-/** Tests only: forgets the cached job so each test starts like a fresh window. */
+/** Test-only: clears the module state above so each test starts like a fresh window. Production never calls this. */
 export function resetPrintJobForTests(): void {
-  job = null;
-  announced = false;
+  printJobRead = null;
+  printReadySent = false;
 }
 
-const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+/** A hidden WebView2 window can pause requestAnimationFrame, so a 250 ms timer is the backstop. */
+const PAINT_FALLBACK_MS = 250;
 
-async function settled(): Promise<void> {
-  await document.fonts?.ready;
-  await frame();
-  await frame();
+/** Resolves after two animation frames, or after PAINT_FALLBACK_MS if frames are paused, whichever comes first. */
+function painted(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(done, PAINT_FALLBACK_MS);
+    function done() {
+      clearTimeout(timer);
+      resolve();
+    }
+    requestAnimationFrame(() => requestAnimationFrame(done));
+  });
 }
 
 function readJob(): Promise<PrintJob | null> {
-  return (job ??= commands.getPrintJob().catch(() => null));
+  return (printJobRead ??= commands.getPrintJob().catch(() => null));
 }
 
+/** Runs only after the report (or "Nothing to print.") has committed; sends print_ready exactly once. */
 async function announce(): Promise<void> {
-  if (announced) return;
-  announced = true;
-  await settled();
+  if (printReadySent) return;
+  printReadySent = true;
+  await document.fonts?.ready;
+  await painted();
   await commands.printReady().catch(() => undefined);
 }
 
@@ -45,12 +54,15 @@ export function PrintApp() {
     let live = true;
     void readJob().then((j) => {
       if (live) setState({ done: true, job: j });
-      void announce();
     });
     return () => {
       live = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (state.done) void announce();
+  }, [state.done]);
 
   if (!state.done) return null;
   const j = state.job;

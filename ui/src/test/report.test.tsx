@@ -1,11 +1,13 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { beforeEach } from 'vitest';
+import { beforeEach, vi } from 'vitest';
 import { InventoryReport } from '../report/InventoryReport';
 import { PrintApp, resetPrintJobForTests } from '../report/PrintApp';
 import { IspReport } from '../report/IspReport';
 import { devicesFixture, ispReportFixture } from './fixtures';
 import { invoke, mockInvoke } from './tauriMock';
+
+beforeEach(resetPrintJobForTests);
 
 const stat = (label: string) => screen.getByText(label).parentElement!;
 
@@ -92,9 +94,6 @@ test('InventoryReport skips hidden devices', () => {
   expect(screen.getByText('53 DNS, 80 web admin, 1900 UPnP')).toBeInTheDocument();
 });
 
-
-
-beforeEach(resetPrintJobForTests);
 const calls = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd).length;
 
 test('PrintApp renders the job in Paper and then calls print_ready', async () => {
@@ -144,4 +143,19 @@ test('PrintApp reads the job once across StrictMode and a second mount', async (
   expect(await screen.findByText('Not determined')).toBeInTheDocument();
   expect(calls('get_print_job')).toBe(1);
   expect(calls('print_ready')).toBe(1);
+});
+
+test('PrintApp still calls print_ready once when animation frames never fire', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 0);
+  try {
+    mockInvoke('get_print_job', () => ({ Isp: ispReportFixture() }));
+    mockInvoke('print_ready', null);
+    render(<PrintApp />);
+    expect(await screen.findByText('Not determined')).toBeInTheDocument();
+    await waitFor(() => expect(calls('print_ready')).toBe(1), { timeout: 1000 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(calls('print_ready')).toBe(1);
+  } finally {
+    frames.mockRestore();
+  }
 });
