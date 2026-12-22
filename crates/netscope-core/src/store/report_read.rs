@@ -10,37 +10,33 @@ use crate::report::{
 };
 
 use super::diag_read::incident_verdict_sync;
-use super::history_read::{incident_minute_span, INTERNET_P95_SQL};
+use super::history_read::{incident_minute_span, internet_p95s, measured_rows};
 use super::read::{incident_row, IncidentRow, ReadPool, INCIDENT_COLS};
 use super::rollup::DAY_MS;
 use super::StoreError;
 
-/// Hours (local clock hours at the request's offset) with at least one router,
-/// internet or DNS minute that measured something. The ISP hop alone does not
-/// count.
-const RECORDED_HOURS_SQL: &str =
+/// Hours (local clock hours at the request's offset) with at least one
+/// minute that measured something.
+const RECORDED_HOURS_SQL: &str = concat!(
     "SELECT COUNT(DISTINCT (minute_ms + ?4) / 3600000) FROM rollup_1m \
-     WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
-     AND minute_ms >= ?2 AND minute_ms <= ?3";
-/// Per kind, over one incident's window. The ISP hop is never selected.
-const LAYER_FIGURES_SQL: &str =
-    "SELECT kind, SUM(lost), SUM(n), MAX(p95), COUNT(*) FROM rollup_1m \
-     WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
-     AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY kind";
-/// The worst minute on the internet target alone.
-const INTERNET_WORST_SQL: &str = "SELECT MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
-     WHERE network_id = ?1 AND kind = 'internet' AND n > 0 \
-     AND minute_ms >= ?2 AND minute_ms <= ?3";
+     WHERE network_id = ?1 AND ",
+    measured_rows!(),
+    " AND minute_ms >= ?2 AND minute_ms <= ?3"
+);
+/// Per kind, over one incident's window, with the kind's worst minute. The
+/// ISP hop is never selected.
+const LAYER_FIGURES_SQL: &str = concat!(
+    "SELECT kind, SUM(lost), SUM(n), MAX(p95), COUNT(*), MAX(CAST(lost AS REAL) / n) \
+     FROM rollup_1m WHERE network_id = ?1 AND ",
+    measured_rows!(),
+    " AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY kind"
+);
 
 /// One kind's figures: `Σlost / Σn × 100`, the highest p95 and the minute
 /// count. No minutes measured gives zeros and no p95, never a division.
 fn figures(lost: i64, n: i64, p95: Option<f64>, minutes: i64) -> LayerFigures {
     if n <= 0 {
-        return LayerFigures {
-            loss_pct: 0.0,
-            peak_p95_ms: None,
-            minutes: 0,
-        };
+        return LayerFigures::unmeasured();
     }
     LayerFigures {
         loss_pct: lost as f64 / n as f64 * 100.0,
@@ -58,41 +54,41 @@ fn incident_evidence(
     // An ongoing incident is left out as Ongoing before anything else is
     // looked at, so none of its figures or its verdict are read.
     if incident.end_ms.is_none() {
-        let none = || figures(0, 0, None, 0);
         return Ok(IncidentEvidence {
             incident,
             vpn: false,
             verdict: None,
-            router: none(),
-            internet: none(),
-            dns: none(),
+            router: LayerFigures::unmeasured(),
+            internet: LayerFigures::unmeasured(),
+            dns: LayerFigures::unmeasured(),
             internet_worst_minute_loss: None,
         });
     }
     let (start, end) = incident_minute_span(&incident, now_ms);
     let (mut router, mut internet, mut dns) = Default::default();
+    let mut internet_worst_minute_loss = None;
     {
         let mut st = c.prepare_cached(LAYER_FIGURES_SQL)?;
         let rows = st.query_map(params![network_id, start, end], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 figures(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                r.get::<_, Option<f64>>(5)?,
             ))
         })?;
         for row in rows {
-            let (kind, f) = row?;
+            let (kind, f, worst) = row?;
             match kind.as_str() {
                 "router" => router = Some(f),
-                "internet" => internet = Some(f),
+                "internet" => {
+                    internet = Some(f);
+                    internet_worst_minute_loss = worst;
+                }
                 "dns" => dns = Some(f),
                 _ => {}
             }
         }
     }
-    let none = || figures(0, 0, None, 0);
-    let internet_worst_minute_loss = c
-        .prepare_cached(INTERNET_WORST_SQL)?
-        .query_row(params![network_id, start, end], |r| r.get(0))?;
     // A verdict that cannot be had leaves the incident out of the report; the
     // error is logged, never the incident's content.
     let (vpn, verdict) = match incident_verdict_sync(c, network_id, incident.id, now_ms) {
@@ -106,9 +102,9 @@ fn incident_evidence(
         incident,
         vpn,
         verdict,
-        router: router.unwrap_or_else(none),
-        internet: internet.unwrap_or_else(none),
-        dns: dns.unwrap_or_else(none),
+        router: router.unwrap_or_else(LayerFigures::unmeasured),
+        internet: internet.unwrap_or_else(LayerFigures::unmeasured),
+        dns: dns.unwrap_or_else(LayerFigures::unmeasured),
         internet_worst_minute_loss,
     })
 }
@@ -150,12 +146,7 @@ fn isp_report_sync(
     let recorded_hours: i64 = tx
         .prepare_cached(RECORDED_HOURS_SQL)?
         .query_row(params![network_id, from_ms, now_ms, tz_ms], |r| r.get(0))?;
-    let p95s: Vec<(i64, f64)> = tx
-        .prepare_cached(INTERNET_P95_SQL)?
-        .query_map(params![network_id, from_ms, now_ms + 1], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let p95s = internet_p95s(&tx, network_id, from_ms, now_ms + 1)?;
     tx.commit()?;
 
     let meta = ReportMeta {

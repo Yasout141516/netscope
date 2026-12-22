@@ -17,20 +17,48 @@ use super::StoreError;
 const WEEK_HOURS: usize = 168;
 const MAX_EVENTS: usize = 100;
 
-/// Minutes where the router, internet or DNS answered (or failed to) count as
-/// recorded; the ISP hop alone does not.
-const RECORDED_MINUTES_SQL: &str = "SELECT (minute_ms - ?2) / 3600000, COUNT(DISTINCT minute_ms) \
-     FROM rollup_1m WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
-     AND minute_ms >= ?2 AND minute_ms < ?3 GROUP BY 1";
-/// Worst `lost / n` per minute over the router, internet and DNS roll-ups.
-/// The ISP hop is left out: a hop that drops probes aimed at it says nothing
-/// about the connection.
-const MINUTE_LOSS_SQL: &str = "SELECT minute_ms, MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
-     WHERE network_id = ?1 AND kind IN ('router', 'internet', 'dns') AND n > 0 \
-     AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY minute_ms ORDER BY minute_ms";
-pub(super) const INTERNET_P95_SQL: &str = "SELECT minute_ms, p95 FROM rollup_1m \
+/// The roll-up rows that measured something: router, internet or DNS minutes
+/// with at least one probe. The ISP hop never counts: a hop that drops probes
+/// aimed at it says nothing about the connection.
+macro_rules! measured_rows {
+    () => {
+        "kind IN ('router', 'internet', 'dns') AND n > 0"
+    };
+}
+pub(super) use measured_rows;
+
+/// Recorded minutes per hour of the week.
+const RECORDED_MINUTES_SQL: &str = concat!(
+    "SELECT (minute_ms - ?2) / 3600000, COUNT(DISTINCT minute_ms) \
+     FROM rollup_1m WHERE network_id = ?1 AND ",
+    measured_rows!(),
+    " AND minute_ms >= ?2 AND minute_ms < ?3 GROUP BY 1"
+);
+/// Worst `lost / n` per minute.
+const MINUTE_LOSS_SQL: &str = concat!(
+    "SELECT minute_ms, MAX(CAST(lost AS REAL) / n) FROM rollup_1m \
+     WHERE network_id = ?1 AND ",
+    measured_rows!(),
+    " AND minute_ms >= ?2 AND minute_ms <= ?3 GROUP BY minute_ms ORDER BY minute_ms"
+);
+const INTERNET_P95_SQL: &str = "SELECT minute_ms, p95 FROM rollup_1m \
      WHERE network_id = ?1 AND kind = 'internet' AND p95 IS NOT NULL \
      AND minute_ms >= ?2 AND minute_ms < ?3 ORDER BY minute_ms";
+
+/// `(minute_ms, p95)` of the internet target's minutes in `[from_ms, to_ms)`,
+/// oldest first.
+pub(super) fn internet_p95s(
+    c: &Connection,
+    network_id: &str,
+    from_ms: i64,
+    to_ms: i64,
+) -> rusqlite::Result<Vec<(i64, f64)>> {
+    c.prepare_cached(INTERNET_P95_SQL)?
+        .query_map(params![network_id, from_ms, to_ms], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect()
+}
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -209,12 +237,7 @@ fn monitor_week_sync(
         })
         .collect();
 
-    let p95s: Vec<(i64, f64)> = tx
-        .prepare_cached(INTERNET_P95_SQL)?
-        .query_map(params![network_id, from_ms, to_ms], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let p95s = internet_p95s(&tx, network_id, from_ms, to_ms)?;
     let hours = hour_profile(&p95s, tz_offset_min);
     let evening_p95_ms = band_p95(&p95s, tz_offset_min, EVENING);
     let daytime_p95_ms = band_p95(&p95s, tz_offset_min, DAYTIME);

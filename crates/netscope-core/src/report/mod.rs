@@ -65,6 +65,15 @@ pub struct LayerFigures {
 }
 
 impl LayerFigures {
+    /// No roll-up minutes: zeros and no p95.
+    pub fn unmeasured() -> Self {
+        Self {
+            loss_pct: 0.0,
+            peak_p95_ms: None,
+            minutes: 0,
+        }
+    }
+
     /// Loss of 3% or more, or a peak p95 over the layer's threshold.
     pub fn bad(&self, threshold_ms: f64) -> bool {
         self.loss_pct >= BAD_LOSS_PCT || self.peak_p95_ms.is_some_and(|p| p > threshold_ms)
