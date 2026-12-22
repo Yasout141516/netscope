@@ -50,7 +50,9 @@ fn init_in(dir: &Path) -> Option<WorkerGuard> {
         }
     };
     let (writer, guard) = tracing_appender::non_blocking(SizeCapped::new(appender));
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = quiet_noisy_targets(
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+    );
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false);
@@ -64,6 +66,17 @@ fn init_in(dir: &Path) -> Option<WorkerGuard> {
     }
     install_panic_hook();
     Some(guard)
+}
+
+/// Targets capped at `warn` whatever `RUST_LOG` says. ureq logs each
+/// request's URL at debug through the `log` bridge, and that URL holds the
+/// router's IP; the log file never carries an IP.
+const QUIET_TARGETS: [&str; 2] = ["ureq", "ureq_proto"];
+
+fn quiet_noisy_targets(filter: EnvFilter) -> EnvFilter {
+    QUIET_TARGETS.iter().fold(filter, |f, target| {
+        f.add_directive(format!("{target}=warn").parse().expect("a valid directive"))
+    })
 }
 
 fn install_panic_hook() {
@@ -110,5 +123,55 @@ impl<W: std::io::Write> std::io::Write for SizeCapped<W> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What `spec` (as `RUST_LOG`) lets through, for ureq's debug lines and ours.
+    fn logged_with(spec: &str) -> String {
+        let buf = Buf::default();
+        let out = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(quiet_noisy_targets(EnvFilter::new(spec)))
+            .with_ansi(false)
+            .with_writer(move || out.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // The `log` bridge keeps the record's target, the crate's module path.
+            tracing::debug!(target: "ureq::run", "GET http://192.168.1.1:5000/desc.xml");
+            tracing::debug!(target: "ureq_proto::client", "POST http://192.168.1.1:5000/ctl");
+            tracing::warn!(target: "ureq::run", "ureq warning");
+            tracing::debug!(target: "netscope_app::security", "our own debug line");
+        });
+        let bytes = buf.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn ureq_never_logs_request_urls_whatever_rust_log_says() {
+        for spec in ["debug", "trace", "debug,ureq=trace,ureq_proto=debug"] {
+            let text = logged_with(spec);
+            assert!(!text.contains("192.168.1.1"), "{spec}: {text}");
+            assert!(text.contains("ureq warning"), "{spec}: {text}");
+            assert!(text.contains("our own debug line"), "{spec}: {text}");
+        }
     }
 }
