@@ -5,7 +5,7 @@
 //! follows redirects, every read is size-capped, and no DTD is ever processed.
 //! The client can send exactly one SOAP action, `GetGenericPortMappingEntry`.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,13 @@ pub struct ProbeLimits {
     pub http_timeout: Duration,
     pub max_description: usize,
     pub max_soap: usize,
+    /// Most mappings to read. Reaching it is a full reading, not a failure:
+    /// 128 rules is more than a home router holds.
     pub max_mappings: u32,
+    /// The whole probe, SSDP included. Past it the mapping loop stops with
+    /// `read_failed`. A request already in flight may overrun by up to
+    /// `http_timeout`.
+    pub total: Duration,
 }
 
 impl Default for ProbeLimits {
@@ -50,6 +56,7 @@ impl Default for ProbeLimits {
             max_description: 64 * 1024,
             max_soap: 16 * 1024,
             max_mappings: 128,
+            total: Duration::from_secs(15),
         }
     }
 }
@@ -57,26 +64,38 @@ impl Default for ProbeLimits {
 /// Why the mapping list ended before the cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MappingEnd {
-    /// Fault 713 (`SpecifiedArrayIndexInvalid`): the normal end of the list.
-    Finished,
-    /// Any other SOAP fault: also treated as the end of the list.
-    Fault,
+    /// A SOAP fault with its UPnP error code (0 when it has none).
+    Fault(u32),
     /// The response was not a usable mapping entry.
     Malformed,
+}
+
+/// Whether a fault at `index` is the router's way of saying "no more
+/// entries": 713 anywhere, and 714 or 402 once at least one entry was read.
+fn fault_ends_list(code: u32, index: u32) -> bool {
+    code == 713 || (index > 0 && matches!(code, 714 | 402))
+}
+
+/// `Instant::now() + d`, falling back to a minute when that overflows.
+fn deadline_after(d: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(d).unwrap_or(now + Duration::from_secs(60))
 }
 
 /// Look for a UPnP gateway at `gateway` and read its port mappings.
 /// Blocking: call from `spawn_blocking`.
 pub fn probe(gateway: Ipv4Addr, limits: &ProbeLimits) -> UpnpResult {
-    match discover(gateway, limits.ssdp_wait) {
-        Some(location) => read_gateway(gateway, &location, limits),
+    let total = deadline_after(limits.total);
+    let ssdp_deadline = deadline_after(limits.ssdp_wait).min(total);
+    match discover(gateway, ssdp_deadline) {
+        Some(location) => read_gateway(gateway, &location, limits, total),
         None => UpnpResult::NotFound,
     }
 }
 
 // ---------------------------------------------------------------- SSDP
 
-fn discover(gateway: Ipv4Addr, wait: Duration) -> Option<String> {
+fn discover(gateway: Ipv4Addr, deadline: Instant) -> Option<String> {
     let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
     for st in SSDP_TARGETS {
         let msg = format!(
@@ -85,7 +104,6 @@ fn discover(gateway: Ipv4Addr, wait: Duration) -> Option<String> {
         );
         let _ = socket.send_to(msg.as_bytes(), SSDP_GROUP);
     }
-    let deadline = Instant::now() + wait;
     let mut buf = [0u8; 2048];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -100,28 +118,43 @@ fn discover(gateway: Ipv4Addr, wait: Duration) -> Option<String> {
                 }
             }
             Ok(_) => {}
-            Err(_) => return None,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return None
+            }
+            // Anything else (an oversized datagram, a reset) is one bad
+            // packet; the deadline still bounds the loop.
+            Err(_) => {}
         }
     }
 }
 
 /// The `LOCATION` of an SSDP reply, accepted only when the sender and the
-/// URL host are both the gateway.
+/// URL host are both the gateway and the reply names an
+/// `InternetGatewayDevice` in its `ST` or `USN`.
 pub(crate) fn parse_ssdp_reply(from: Ipv4Addr, bytes: &[u8], gateway: Ipv4Addr) -> Option<String> {
     if from != gateway {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
-    let mut lines = text.split("\r\n");
+    let mut lines = text.lines();
     if !lines.next()?.starts_with("HTTP/1.1 200") {
         return None;
     }
-    let location = lines.find_map(|l| {
-        let (name, value) = l.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case("location")
-            .then(|| value.trim())
-    })?;
+    let (mut location, mut is_igd) = (None, false);
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("location") {
+            location = location.or(Some(value.trim()));
+        } else if (name.eq_ignore_ascii_case("st") || name.eq_ignore_ascii_case("usn"))
+            && value.contains("InternetGatewayDevice")
+        {
+            is_igd = true;
+        }
+    }
+    let location = location.filter(|_| is_igd)?;
     (http_host(location)? == gateway).then(|| location.to_string())
 }
 
@@ -250,30 +283,49 @@ struct Control {
 fn find_control(description: &[u8], base: &str, gateway: Ipv4Addr) -> Option<Control> {
     let toks = tokens(description)?;
     let mut best: Option<(usize, Control)> = None;
+    // A type and a URL only pair up inside one `<service>`.
     let (mut ty, mut ctl): (Option<String>, Option<String>) = (None, None);
-    for (name, text) in leaves(&toks) {
-        match name {
-            "serviceType" => ty = Some(text),
-            "controlURL" => ctl = Some(text),
-            _ => {}
-        }
-        if let (Some(t), Some(c)) = (&ty, &ctl) {
-            if let Some(rank) = SERVICES.iter().position(|s| s == t) {
-                let url = resolve_url(base, c).filter(|u| http_host(u) == Some(gateway));
-                if let Some(url) = url {
-                    if best.as_ref().is_none_or(|(r, _)| rank < *r) {
-                        best = Some((
-                            rank,
-                            Control {
-                                url,
-                                service: SERVICES[rank],
-                            },
-                        ));
-                    }
+    let mut open: Option<(&str, String)> = None;
+    for t in &toks {
+        match t {
+            Tok::Open(n) => {
+                if n == "service" {
+                    ty = None;
+                    ctl = None;
+                }
+                open = Some((n, String::new()));
+            }
+            Tok::Text(s) => {
+                if let Some((_, buf)) = open.as_mut() {
+                    buf.push_str(s);
                 }
             }
-            ty = None;
-            ctl = None;
+            Tok::Close => {
+                match open.take() {
+                    Some(("serviceType", buf)) => ty = Some(buf.trim().to_string()),
+                    Some(("controlURL", buf)) => ctl = Some(buf.trim().to_string()),
+                    _ => continue,
+                }
+                let (Some(t), Some(c)) = (&ty, &ctl) else {
+                    continue;
+                };
+                if let Some(rank) = SERVICES.iter().position(|s| s == t) {
+                    let url = resolve_url(base, c).filter(|u| http_host(u) == Some(gateway));
+                    if let Some(url) = url {
+                        if best.as_ref().is_none_or(|(r, _)| rank < *r) {
+                            best = Some((
+                                rank,
+                                Control {
+                                    url,
+                                    service: SERVICES[rank],
+                                },
+                            ));
+                        }
+                    }
+                }
+                ty = None;
+                ctl = None;
+            }
         }
     }
     best.map(|(_, c)| c)
@@ -300,11 +352,9 @@ pub(crate) fn parse_mapping(soap: &[u8]) -> Result<PortMapping, MappingEnd> {
         .iter()
         .any(|t| matches!(t, Tok::Open(n) if n == "Fault"))
     {
-        return Err(if get("errorCode") == Some("713") {
-            MappingEnd::Finished
-        } else {
-            MappingEnd::Fault
-        });
+        return Err(MappingEnd::Fault(
+            get("errorCode").and_then(|c| c.parse().ok()).unwrap_or(0),
+        ));
     }
     let bad = MappingEnd::Malformed;
     Ok(PortMapping {
@@ -344,7 +394,7 @@ fn read_capped(resp: ureq::http::Response<ureq::Body>, cap: usize) -> Option<Fet
     let mut body = Vec::new();
     resp.into_body()
         .into_reader()
-        .take(cap as u64 + 1)
+        .take(u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut body)
         .ok()?;
     (body.len() <= cap).then_some(Fetched { status, body })
@@ -377,7 +427,12 @@ fn post_action(agent: &ureq::Agent, ctl: &Control, index: u32, cap: usize) -> Op
 }
 
 /// Describe the gateway at `location`, then read its mappings.
-fn read_gateway(gateway: Ipv4Addr, location: &str, limits: &ProbeLimits) -> UpnpResult {
+fn read_gateway(
+    gateway: Ipv4Addr,
+    location: &str,
+    limits: &ProbeLimits,
+    deadline: Instant,
+) -> UpnpResult {
     let failed = |mappings| UpnpResult::Found {
         mappings,
         read_failed: true,
@@ -386,7 +441,9 @@ fn read_gateway(gateway: Ipv4Addr, location: &str, limits: &ProbeLimits) -> Upnp
         return failed(Vec::new());
     }
     let agent = agent(limits.http_timeout);
-    let ctl = get(&agent, location, limits.max_description)
+    let ctl = (Instant::now() < deadline)
+        .then(|| get(&agent, location, limits.max_description))
+        .flatten()
         .filter(|r| r.status == 200)
         .and_then(|r| find_control(&r.body, location, gateway));
     let Some(ctl) = ctl else {
@@ -395,6 +452,9 @@ fn read_gateway(gateway: Ipv4Addr, location: &str, limits: &ProbeLimits) -> Upnp
 
     let mut mappings = Vec::new();
     for index in 0..limits.max_mappings {
+        if Instant::now() >= deadline {
+            return failed(mappings);
+        }
         let Some(resp) = post_action(&agent, &ctl, index, limits.max_soap) else {
             return failed(mappings);
         };
@@ -404,8 +464,8 @@ fn read_gateway(gateway: Ipv4Addr, location: &str, limits: &ProbeLimits) -> Upnp
         }
         match parse_mapping(&resp.body) {
             Ok(m) => mappings.push(m),
-            Err(MappingEnd::Finished | MappingEnd::Fault) => break,
-            Err(MappingEnd::Malformed) => return failed(mappings),
+            Err(MappingEnd::Fault(code)) if fault_ends_list(code, index) => break,
+            Err(MappingEnd::Fault(_) | MappingEnd::Malformed) => return failed(mappings),
         }
     }
     UpnpResult::Found {
@@ -555,9 +615,9 @@ mod tests {
 
     /// Description at `/desc.xml`, control at `/ctl`, SOAP answered by `soap`.
     fn fake_router(
-        soap: impl Fn(usize) -> Option<Vec<u8>> + Send + 'static,
+        soap: impl Fn(u32) -> Option<Vec<u8>> + Send + 'static,
     ) -> (u16, Arc<Mutex<Vec<Req>>>) {
-        serve(move |req, n| {
+        serve(move |req, _| {
             if req.method == "GET" {
                 Some(http(
                     "200 OK",
@@ -565,9 +625,18 @@ mod tests {
                     description(SERVICES[1], "/ctl").as_bytes(),
                 ))
             } else {
-                soap(n)
+                soap(soap_index(req))
             }
         })
+    }
+
+    fn soap_index(req: &Req) -> u32 {
+        let (_, rest) = req.body.split_once("<NewPortMappingIndex>").unwrap();
+        rest.split('<').next().unwrap().parse().unwrap()
+    }
+
+    fn rg(gateway: Ipv4Addr, location: &str, limits: &ProbeLimits) -> UpnpResult {
+        read_gateway(gateway, location, limits, deadline_after(limits.total))
     }
 
     #[test]
@@ -685,18 +754,21 @@ mod tests {
     fn fault_713_ends_the_list() {
         assert_eq!(
             parse_mapping(fault(713).as_bytes()),
-            Err(MappingEnd::Finished)
+            Err(MappingEnd::Fault(713))
         );
-        assert_eq!(parse_mapping(fault(501).as_bytes()), Err(MappingEnd::Fault));
+        assert_eq!(
+            parse_mapping(fault(501).as_bytes()),
+            Err(MappingEnd::Fault(501))
+        );
 
         let (port, _) = fake_router(|n| {
             Some(match n {
-                1 => http("200 OK", "", entry(80).as_bytes()),
-                2 => http("200 OK", "", entry(81).as_bytes()),
+                0 => http("200 OK", "", entry(80).as_bytes()),
+                1 => http("200 OK", "", entry(81).as_bytes()),
                 _ => http("500 Internal Server Error", "", fault(713).as_bytes()),
             })
         });
-        let r = read_gateway(LOCAL, &router(port), &limits());
+        let r = rg(LOCAL, &router(port), &limits());
         let UpnpResult::Found {
             mappings,
             read_failed,
@@ -711,40 +783,266 @@ mod tests {
         );
     }
 
+    fn failed_empty() -> UpnpResult {
+        UpnpResult::Found {
+            mappings: vec![],
+            read_failed: true,
+        }
+    }
+
+    /// `(external ports, read_failed)` of a `Found` result.
+    fn ports(r: UpnpResult) -> (Vec<u16>, bool) {
+        let UpnpResult::Found {
+            mappings,
+            read_failed,
+        } = r
+        else {
+            panic!("{r:?}")
+        };
+        (
+            mappings.iter().map(|m| m.external_port).collect(),
+            read_failed,
+        )
+    }
+
+    /// Trailing whitespace keeps a truncated copy valid XML, so only the cap
+    /// (not a parse error) can make these tests fail.
+    fn pad(xml: &str, n: usize) -> String {
+        format!("{xml}{}", " ".repeat(n))
+    }
+
+    fn chunked(body: &[u8]) -> Vec<u8> {
+        let mut v =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for c in body.chunks(500) {
+            v.extend(format!("{:x}\r\n", c.len()).as_bytes());
+            v.extend(c);
+            v.extend(b"\r\n");
+        }
+        v.extend(b"0\r\n\r\n");
+        v
+    }
+
+    fn post_count(seen: &Arc<Mutex<Vec<Req>>>) -> usize {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count()
+    }
+
+    fn fault_500(code: u32) -> Option<Vec<u8>> {
+        Some(http(
+            "500 Internal Server Error",
+            "",
+            fault(code).as_bytes(),
+        ))
+    }
+
+    fn entry_200(port: u32) -> Option<Vec<u8>> {
+        Some(http("200 OK", "", entry(port as u16).as_bytes()))
+    }
+
     #[test]
     fn an_oversized_description_is_cut_off_and_fails_cleanly() {
-        let (port, seen) = serve(|_, _| Some(http("200 OK", "", &vec![b'a'; 200 * 1024])));
+        let padded = pad(&description(SERVICES[1], "/ctl"), 4096);
+        let (port, seen) = serve(move |req, _| {
+            Some(if req.method == "GET" {
+                http("200 OK", "", padded.as_bytes())
+            } else {
+                http("500 Internal Server Error", "", fault(713).as_bytes())
+            })
+        });
         let small = ProbeLimits {
             max_description: 1024,
             ..limits()
         };
-        assert_eq!(
-            read_gateway(LOCAL, &router(port), &small),
-            UpnpResult::Found {
-                mappings: vec![],
-                read_failed: true
+        assert_eq!(rg(LOCAL, &router(port), &small), failed_empty());
+        assert_eq!(post_count(&seen), 0);
+        // The same description is fine when the cap allows it.
+        assert_eq!(ports(rg(LOCAL, &router(port), &limits())), (vec![], false));
+    }
+
+    #[test]
+    fn a_chunked_oversized_description_is_cut_off_too() {
+        let padded = pad(&description(SERVICES[1], "/ctl"), 4096);
+        let (port, seen) = serve(move |req, _| {
+            Some(if req.method == "GET" {
+                chunked(padded.as_bytes())
+            } else {
+                http("500 Internal Server Error", "", fault(713).as_bytes())
+            })
+        });
+        let small = ProbeLimits {
+            max_description: 1024,
+            ..limits()
+        };
+        assert_eq!(rg(LOCAL, &router(port), &small), failed_empty());
+        assert_eq!(post_count(&seen), 0);
+        assert_eq!(ports(rg(LOCAL, &router(port), &limits())), (vec![], false));
+    }
+
+    #[test]
+    fn an_oversized_soap_response_is_cut_off_and_fails_cleanly() {
+        let padded = pad(&entry(80), 4096);
+        let (port, _) = fake_router(move |i| {
+            if i == 0 {
+                Some(http("200 OK", "", padded.as_bytes()))
+            } else {
+                fault_500(713)
             }
+        });
+        let small = ProbeLimits {
+            max_soap: 1024,
+            ..limits()
+        };
+        assert_eq!(rg(LOCAL, &router(port), &small), failed_empty());
+        assert_eq!(
+            ports(rg(LOCAL, &router(port), &limits())),
+            (vec![80], false)
         );
-        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
     fn a_redirect_is_not_followed() {
-        let (port, seen) = serve(|_, n| {
-            let to = "Location: http://127.0.0.1:1/elsewhere\r\n";
-            // If a redirect were followed it would hit this server again or fail;
-            // either way more than one request or a success would show it.
-            let _ = n;
-            Some(http("302 Found", to, b""))
+        let (port, seen) = serve(|req, _| {
+            Some(match req.path.as_str() {
+                "/desc.xml" => http("302 Found", "Location: /real.xml\r\n", b""),
+                "/real.xml" => http("200 OK", "", description(SERVICES[1], "/ctl").as_bytes()),
+                _ => http("200 OK", "", entry(80).as_bytes()),
+            })
         });
+        assert_eq!(rg(LOCAL, &router(port), &limits()), failed_empty());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].path, "/desc.xml");
+    }
+
+    #[test]
+    fn a_fault_other_than_713_at_index_zero_is_a_failed_read() {
+        for code in [606, 714, 402, 501] {
+            let (port, _) = fake_router(move |_| fault_500(code));
+            assert_eq!(
+                rg(LOCAL, &router(port), &limits()),
+                failed_empty(),
+                "{code}"
+            );
+        }
+        let (port, _) = fake_router(|_| fault_500(713));
+        assert_eq!(ports(rg(LOCAL, &router(port), &limits())), (vec![], false));
+    }
+
+    #[test]
+    fn fault_714_or_402_after_entries_is_a_normal_end() {
+        for code in [713, 714, 402] {
+            let (port, _) =
+                fake_router(move |i| if i < 2 { entry_200(i) } else { fault_500(code) });
+            assert_eq!(
+                ports(rg(LOCAL, &router(port), &limits())),
+                (vec![0, 1], false),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_fault_after_entries_is_a_failed_read_that_keeps_them() {
+        for code in [501, 606, 0] {
+            let (port, _) =
+                fake_router(move |i| if i < 2 { entry_200(i) } else { fault_500(code) });
+            assert_eq!(
+                ports(rg(LOCAL, &router(port), &limits())),
+                (vec![0, 1], true),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dropped_connection_after_two_entries_keeps_them() {
+        let (port, _) = fake_router(|i| if i < 2 { entry_200(i) } else { None });
         assert_eq!(
-            read_gateway(LOCAL, &router(port), &limits()),
-            UpnpResult::Found {
-                mappings: vec![],
-                read_failed: true
-            }
+            ports(rg(LOCAL, &router(port), &limits())),
+            (vec![0, 1], true)
         );
-        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ssdp_replies_with_bare_lf_line_endings_are_read() {
+        let reply = b"HTTP/1.1 200 OK\nLOCATION: http://192.168.1.1:5000/d.xml\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\n\n";
+        assert_eq!(
+            parse_ssdp_reply(GW, reply, GW).as_deref(),
+            Some("http://192.168.1.1:5000/d.xml")
+        );
+    }
+
+    #[test]
+    fn ssdp_replies_must_name_an_internet_gateway_device() {
+        let head = "HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.1/d.xml\r\n";
+        let accept =
+            |extra: &str| parse_ssdp_reply(GW, format!("{head}{extra}\r\n").as_bytes(), GW);
+        let igd = "urn:schemas-upnp-org:device:InternetGatewayDevice:2";
+        assert!(accept(&format!("ST: {igd}\r\n")).is_some());
+        assert!(accept(&format!("st: {igd}\r\n")).is_some());
+        assert!(accept(&format!("usn: uuid:abc::{igd}\r\n")).is_some());
+        assert!(accept("ST: upnp:rootdevice\r\nUSN: uuid:abc::upnp:rootdevice\r\n").is_none());
+        assert!(accept("ST: urn:schemas-upnp-org:device:MediaServer:1\r\n").is_none());
+        assert!(accept("").is_none());
+    }
+
+    #[test]
+    fn a_type_and_a_url_are_never_paired_across_services() {
+        let base = "http://192.168.1.1/d.xml";
+        let doc = |a: &str, b: &str| format!("<root><serviceList>{a}{b}</serviceList></root>");
+        let ip = format!(
+            "<service><serviceType>{}</serviceType></service>",
+            SERVICES[1]
+        );
+        let other = "<service><serviceType>urn:x:service:Other:1</serviceType>\
+                     <controlURL>/other</controlURL></service>";
+        assert_eq!(control_url(doc(&ip, other).as_bytes(), base, GW), None);
+        let url_only = "<service><controlURL>/lonely</controlURL></service>";
+        let ip_no_url = format!(
+            "<service><serviceType>{}</serviceType></service>",
+            SERVICES[1]
+        );
+        assert_eq!(
+            control_url(doc(url_only, &ip_no_url).as_bytes(), base, GW),
+            None
+        );
+    }
+
+    #[test]
+    fn host_tricks_are_not_accepted_as_the_gateway() {
+        for url in [
+            "http://3232235777/",
+            "http://0300.0250.1.1/",
+            "http://0xC0.0xA8.1.1/",
+            "http://192.168.1.1./",
+            "http://%31%39%32.168.1.1/",
+        ] {
+            assert_eq!(http_host(url), None, "{url}");
+            assert_eq!(parse_ssdp_reply(GW, &ssdp(url), GW), None, "{url}");
+        }
+        assert_eq!(http_host("HTTP://192.168.1.1/"), Some(GW));
+    }
+
+    #[test]
+    fn the_module_has_no_way_to_send_other_actions() {
+        let src = include_str!("upnp.rs");
+        let prod = src.split("mod tests").next().unwrap();
+        for banned in [
+            "AddPortMapping",
+            "DeletePortMapping",
+            "ForceTermination",
+            "SetConnectionType",
+            "RequestConnection",
+            "GetExternalIPAddress",
+        ] {
+            assert!(!prod.contains(banned), "{banned}");
+        }
+        assert!(prod.contains(".proxy(None)"));
+        assert!(agent(Duration::from_secs(1)).config().proxy().is_none());
     }
 
     #[test]
@@ -754,7 +1052,7 @@ mod tests {
             max_mappings: 5,
             ..limits()
         };
-        let r = read_gateway(LOCAL, &router(port), &capped);
+        let r = rg(LOCAL, &router(port), &capped);
         let UpnpResult::Found {
             mappings,
             read_failed,
@@ -778,13 +1076,13 @@ mod tests {
     fn only_get_generic_port_mapping_entry_is_ever_sent() {
         assert_eq!(ACTIONS, ["GetGenericPortMappingEntry"]);
         let (port, seen) = fake_router(|n| {
-            Some(if n < 3 {
+            Some(if n < 2 {
                 http("200 OK", "", entry(n as u16).as_bytes())
             } else {
                 http("500 Internal Server Error", "", fault(713).as_bytes())
             })
         });
-        read_gateway(LOCAL, &router(port), &limits());
+        rg(LOCAL, &router(port), &limits());
         let seen = seen.lock().unwrap();
         let posts: Vec<_> = seen.iter().filter(|r| r.method == "POST").collect();
         assert_eq!(posts.len(), 3);
@@ -809,7 +1107,7 @@ mod tests {
         // The description works; the control endpoint drops the connection.
         let (port, _) = fake_router(|_| None);
         assert_eq!(
-            read_gateway(LOCAL, &router(port), &limits()),
+            rg(LOCAL, &router(port), &limits()),
             UpnpResult::Found {
                 mappings: vec![],
                 read_failed: true
@@ -817,12 +1115,29 @@ mod tests {
         );
         // A location on another host is refused before any request.
         assert_eq!(
-            read_gateway(GW, &router(port), &limits()),
+            rg(GW, &router(port), &limits()),
             UpnpResult::Found {
                 mappings: vec![],
                 read_failed: true
             }
         );
+    }
+
+    #[test]
+    fn a_slow_router_trips_the_total_deadline() {
+        let (port, seen) = fake_router(|i| {
+            std::thread::sleep(Duration::from_millis(120));
+            entry_200(i)
+        });
+        let tight = ProbeLimits {
+            total: Duration::from_millis(300),
+            max_mappings: 20,
+            ..limits()
+        };
+        let (found, failed) = ports(rg(LOCAL, &router(port), &tight));
+        assert!(failed);
+        assert!(!found.is_empty() && found.len() < 20, "{found:?}");
+        assert!(post_count(&seen) < 20);
     }
 
     #[test]
@@ -832,5 +1147,6 @@ mod tests {
         assert_eq!(l.http_timeout, Duration::from_secs(3));
         assert_eq!(l.max_description, 64 * 1024);
         assert_eq!(l.max_soap, 16 * 1024);
+        assert_eq!(l.total, Duration::from_secs(15));
     }
 }
