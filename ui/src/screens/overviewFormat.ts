@@ -66,6 +66,9 @@ export function when(ms: number, now: number, { long = false } = {}): string {
   return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} ${t}`;
 }
 
+/** "1 outage", "2 outages"; `many` defaults to `one` plus "s". */
+export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
 /** "6 Dec". */
 export function dayMonth(ms: number): string {
   const d = new Date(ms);

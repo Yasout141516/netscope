@@ -1,6 +1,7 @@
 import type { DeviceList } from '../ipc/bindings';
 import { localTzOffsetMin } from '../ipc/client';
 import { KIND_LABEL } from '../screens/devicesFormat';
+import { deviceCount } from '../screens/reportsFormat';
 import { reportClock, reportDate, reportDay } from './format';
 import styles from './Report.module.css';
 
@@ -24,7 +25,7 @@ export function InventoryReport({ list, generatedMs, label, tzOffsetMin = localT
         </div>
         <div className={styles.meta}>
           <p>Generated {reportDate(generatedMs, tzOffsetMin)}</p>
-          <p>{devices.length === 1 ? '1 device' : `${devices.length} devices`}</p>
+          <p>{deviceCount(devices.length)}</p>
         </div>
       </div>
 

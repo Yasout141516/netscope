@@ -1,5 +1,5 @@
 import type { CellState } from '../ipc/bindings';
-import { dayMonth } from './overviewFormat';
+import { dayMonth, plural } from './overviewFormat';
 
 type EventLike = { incident: { end_ms?: number | null; notes?: string | null }; outage: boolean };
 type WeekLike = { recording_since_ms: number | null; events: EventLike[] };
@@ -28,8 +28,6 @@ export const weekdayName = (ms: number): string => new Date(ms).toLocaleString('
 /** "Monday 21:00". */
 export const hourLabel = (weekday: string, hour: number): string => `${weekday} ${String(hour).padStart(2, '0')}:00`;
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
 /** Rust returns at most this many events (`MAX_EVENTS` in history_read.rs). */
 export const EVENTS_CAP = 100;
 
@@ -42,8 +40,8 @@ export function statusLine(week: WeekLike): string {
       : outages + slow === 0
       ? 'No outages or slow periods this week.'
       : `${[
-          outages ? `${plural(outages, 'outage', 'outages')} this week` : null,
-          slow ? `${plural(slow, 'slow period', 'slow periods')}${outages ? '' : ' this week'}` : null,
+          outages ? `${plural(outages, 'outage')} this week` : null,
+          slow ? `${plural(slow, 'slow period')}${outages ? '' : ' this week'}` : null,
         ]
           .filter(Boolean)
           .join(' · ')}.`;

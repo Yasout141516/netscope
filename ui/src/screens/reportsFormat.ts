@@ -1,4 +1,5 @@
 import type { Exclusion } from '../ipc/bindings';
+import { plural } from './overviewFormat';
 
 /** Shown for the `PrintDialog` outcome. */
 export const FALLBACK_TEXT = "Couldn't save the PDF directly \u2014 use Print \u2192 Save as PDF";
@@ -18,8 +19,8 @@ export function leftOutLine(reason: Exclusion, n: number): string {
   const text = n === 1 ? one : many;
   // DnsOnly's wording already carries the noun.
   if (reason === 'DnsOnly') return `${n} ${text}`;
-  return `${n} ${n === 1 ? 'incident' : 'incidents'} ${text}`;
+  return `${plural(n, 'incident')} ${text}`;
 }
 
-export const incidentCount = (n: number) => (n === 1 ? '1 incident' : `${n} incidents`);
-export const deviceCount = (n: number) => (n === 1 ? '1 device' : `${n} devices`);
+export const incidentCount = (n: number) => plural(n, 'incident');
+export const deviceCount = (n: number) => plural(n, 'device');
