@@ -1,4 +1,4 @@
-import type { Band, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, MonitorWeek_Serialize, Overview_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
+﻿import type { Band, IspReport_Serialize, Bss_Serialize, ChannelBar, DeviceList_Serialize, DeviceRow_Serialize, Diagnosis_Serialize, NetworkGroup_Serialize, IncidentRow_Serialize, LayerRow_Serialize, MonitorWeek_Serialize, Overview_Serialize, Settings, WifiView_Serialize } from '../ipc/bindings';
 import type { Status } from '../ipc/client';
 
 /** Fixed clock for fixtures: 2026-12-14 15:00:00 UTC. */
@@ -377,6 +377,53 @@ export function monitorWeekFixture(overrides: Partial<MonitorWeek_Serialize> = {
     })),
     evening_p95_ms: 66,
     daytime_p95_ms: 22,
+    ...overrides,
+  };
+}
+
+/** Two included incidents, 6-13 Dec 2026 at UTC+0, as Rust words them. `left_out` is set so tests can prove it is never printed. */
+export function ispReportFixture(overrides: Partial<IspReport_Serialize> = {}): IspReport_Serialize {
+  const at = (d: number, h: number, m: number) => Date.UTC(2026, 11, d, h, m);
+  return {
+    meta: {
+      network_label: 'HomeNet',
+      provider: 'Acme Broadband',
+      generated_ms: at(13, 9, 0),
+      from_ms: at(6, 0, 0),
+      to_ms: at(13, 0, 0),
+      period: 'Days7',
+      tz_offset_min: 0,
+      recorded_hours: 160,
+      evening_p95_ms: 61,
+      daytime_p95_ms: 24,
+    },
+    outages: { count: 1, minutes: 12 },
+    slow: { count: 1, minutes: 9 },
+    incidents: [
+      {
+        id: 1,
+        start_ms: at(12, 21, 31),
+        end_ms: at(12, 21, 43),
+        outage: true,
+        measured: 'Internet: 12% loss, 142 ms peak. Your router: 4 ms, no loss.',
+        cause: 'Inside your provider\u2019s network',
+        note: null,
+      },
+      {
+        id: 2,
+        start_ms: at(8, 19, 5),
+        end_ms: at(8, 19, 14),
+        outage: false,
+        measured: 'Internet: no loss, 210 ms peak. Your router: 3 ms, no loss.',
+        cause: 'Not determined',
+        note: 'Ended when the PC went to sleep.',
+      },
+    ],
+    left_out: [{ reason: 'YourSide', count: 4 }],
+    summary: 'Between 6 Dec 00:00 and 13 Dec 00:00, the connection had 1 outage (12 minutes) and 1 slow period (9 minutes).',
+    how_to_read: 'Each row is one time the internet past your router was measurably bad while the router answered normally.',
+    little_data: null,
+    plain_text: 'unused',
     ...overrides,
   };
 }

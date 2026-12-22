@@ -1,0 +1,49 @@
+﻿/* Paper tokens come from tokens.css ([data-preview=paper]); the wrapper never inherits the app theme. */
+.paper {
+  box-sizing: border-box;
+  width: 210mm;
+  min-height: 297mm;
+  padding: 16mm;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, 'Segoe UI', system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.eyebrow { font-size: 11px; color: var(--link); }
+.title { margin: 6px 0 0; font-size: 18px; font-weight: 600; line-height: 26px; }
+.meta { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; color: var(--muted); text-align: right; line-height: 18px; }
+.meta p { margin: 0; }
+.summary { margin: 0; line-height: 21px; color: var(--text2); }
+.warn { margin: 0; color: var(--warn); font-weight: 500; }
+
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.stat { border: 1px solid var(--line2); border-radius: 8px; padding: 10px 12px; }
+.statLabel { font-size: 11px; color: var(--muted); }
+.statValue { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 15px; font-weight: 500; margin-top: 4px; }
+
+.table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.table th, .table td { padding: 8px 10px; border-bottom: 1px solid var(--line2); text-align: left; vertical-align: top; }
+.table thead th { font-size: 11px; font-weight: 500; color: var(--muted); }
+.mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+.outage { color: var(--bad); font-weight: 500; }
+.slow { color: var(--warn); font-weight: 500; }
+.note { display: block; margin-top: 2px; color: var(--muted); }
+.ports { white-space: pre-line; }
+
+.h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.small { margin: 0; font-size: 12px; line-height: 18px; color: var(--muted); }
+.footer { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line2); font-size: 12px; color: var(--muted); }
+
+@page { size: A4; margin: 16mm; }
+
+@media print {
+  .paper { width: auto; min-height: 0; padding: 0; }
+}
+
+tr { break-inside: avoid; }
