@@ -1,6 +1,6 @@
 import type { DeviceList } from '../ipc/bindings';
 import { localTzOffsetMin } from '../ipc/client';
-import { KIND_LABEL } from '../screens/devicesFormat';
+import { KIND_LABEL, portText } from '../screens/devicesFormat';
 import { deviceCount } from '../screens/reportsFormat';
 import { reportClock, reportDate, reportDay } from './format';
 import styles from './Report.module.css';
@@ -52,7 +52,7 @@ export function InventoryReport({ list, generatedMs, label, tzOffsetMin = localT
               <td className={styles.mono}>
                 {reportDay(d.last_seen_ms, tzOffsetMin)} {reportClock(d.last_seen_ms, tzOffsetMin)}
               </td>
-              <td>{d.ports.length ? d.ports.map((p) => `${p.port} ${p.label}`).join(', ') : 'None'}</td>
+              <td>{d.ports.length ? d.ports.map(portText).join(', ') : 'None'}</td>
             </tr>
           ))}
         </tbody>

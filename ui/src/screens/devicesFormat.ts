@@ -1,4 +1,4 @@
-import type { DeviceKind } from '../ipc/bindings';
+import type { DeviceKind, PortInfo } from '../ipc/bindings';
 import type { DeviceRow } from '../ipc/devices';
 import { clock, when } from './overviewFormat';
 
@@ -38,10 +38,13 @@ export function matches(d: DeviceRow, q: string): boolean {
 export const firstSeen = (d: DeviceRow, now: number): string =>
   d.kind === 'Router' ? 'known' : d.kind === 'ThisPc' ? 'this device' : when(d.first_seen_ms, now);
 
+/** A port as "23 Telnet". */
+export const portText = (p: PortInfo): string => `${p.port} ${p.label}`;
+
 export function portsText(d: DeviceRow): string {
   if (d.ports_checked_ms === null) return 'Not checked yet';
   if (!d.ports.length) return d.kind === 'Phone' ? 'None open (normal for a phone)' : 'None open';
-  return d.ports.map((p) => `${p.port} ${p.label}`).join('\n');
+  return d.ports.map(portText).join('\n');
 }
 
 export function eventTime(ms: number): string {

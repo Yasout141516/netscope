@@ -88,6 +88,8 @@ export function useFed<T>(key: readonly unknown[]): T | undefined {
 export const useMonitorHealth = () => useFed<MonitorHealth>(KEYS.monitor);
 export const useStoreHealth = () => useFed<StoreHealth>(KEYS.store);
 export const useNetwork = () => useFed<Network>(KEYS.network);
+/** The current network's id; `null` when there is none or none is known yet. */
+export const useNetworkId = (): string | null => useNetwork()?.network_id ?? null;
 export const useLatestTick = () => useFed<TickSummary>(KEYS.tick);
 export const useRecoveredFrom = () => useFed<string | null>(KEYS.recovered);
 

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { commands } from './bindings';
 import type { DeviceList_Serialize, ExportOutcome, IspReport_Serialize, Profile, ReportPeriod, Settings } from './bindings';
-import { KEYS, localTzOffsetMin, noNetworkAs, useNetwork } from './client';
+import { KEYS, localTzOffsetMin, noNetworkAs, useNetwork, useNetworkId } from './client';
 
 export type IspReport = IspReport_Serialize;
 export type Inventory = DeviceList_Serialize;
@@ -27,7 +27,7 @@ export const INVENTORY_NOT_HOME = "Inventory is available on networks you've mar
 
 /** The ISP complaint for `period`; `null` while there is no network yet. */
 export function useIspReport(period: ReportPeriod) {
-  const networkId = useNetwork()?.network_id ?? null;
+  const networkId = useNetworkId();
   return useQuery({
     queryKey: REPORT_KEYS.isp(period, networkId),
     queryFn: () => noNetworkAs<IspReport | null>(null, () => commands.getIspReport({ period, tz_offset_min: localTzOffsetMin() })),

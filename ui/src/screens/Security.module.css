@@ -190,27 +190,6 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.filter {
-  display: flex;
-  border: 1px solid var(--line2);
-  border-radius: 6px;
-  overflow: hidden;
-}
-.seg {
-  min-height: 30px;
-  padding: 0 12px;
-  border: 0;
-  background: transparent;
-  color: var(--text2);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.segOn {
-  background: var(--pri);
-  color: var(--onpri);
-}
 .ignored td,
 .ignored th {
   color: var(--dim);

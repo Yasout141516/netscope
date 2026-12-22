@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { commands } from './bindings';
-import { useNetwork } from './client';
+import { useNetworkId } from './client';
 import type { ExposureRow_Serialize, FindingKind, FindingStatus, FindingView, SecurityView_Serialize } from './bindings';
 
 export type SecurityView = SecurityView_Serialize;
@@ -12,8 +12,6 @@ export type { FindingKind, FindingStatus, FindingView };
 export const SECURITY_KEY = ['security'] as const;
 /** One network's view. Keyed by network so a reply that lands after a network change stays with its own network. */
 export const securityKey = (networkId: string | null) => [...SECURITY_KEY, networkId] as const;
-
-const useNetworkId = () => useNetwork()?.network_id ?? null;
 
 /** The stored view only; never starts a check. The sidebar badge reads this. */
 export function useSecurityView() {

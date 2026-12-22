@@ -3,19 +3,21 @@ import { Link } from 'react-router-dom';
 import { Button } from '../components/Button';
 import { Inspector } from '../components/Inspector';
 import { Kbd } from '../components/Kbd';
+import { Segmented } from '../components/Segmented';
 import { StatusLabel } from '../components/StatusLabel';
 import { useHotkeys } from '../components/useHotkeys';
 import { errorText } from '../ipc/client';
 import { useOpenRouterPage, useSecurity, useSetFindingStatus } from '../ipc/security';
 import type { FindingStatus, FindingView, SecurityView } from '../ipc/security';
 import type { Severity } from '../ipc/bindings';
+import { portText } from './devicesFormat';
+import { ago } from './overviewFormat';
 import {
-  ago,
   checkedLine,
   countBySeverity,
   findingKey,
   ignoredLast,
-  portText,
+  isMarkable,
   SEVERITIES,
   SEVERITY_TONE,
   SEVERITY_WORD,
@@ -41,11 +43,13 @@ export function Security() {
   const counts = countBySeverity(all);
   const shown = ignoredLast(filter === 'all' ? all : all.filter((f) => f.severity === filter));
   const selected = shown.find((f) => findingKey(f) === picked) ?? shown[0];
-  const canMark = !!selected && selected.severity !== 'ok';
+  const canMark = !!selected && isMarkable(selected);
 
   const checking = run.isPending;
+  const canRecheck = !!view && !checking;
+  const canOpen = !!view?.has_router && !openRouter.isPending;
   const recheck = () => {
-    if (view && !checking) run.mutate();
+    if (canRecheck) run.mutate();
   };
   // A mark is undone by marking the same way again.
   const mark = (to: Exclude<FindingStatus, 'open'>) => {
@@ -55,7 +59,7 @@ export function Security() {
     setStatus.mutate({ kind: selected.kind, target: selected.target, status: selected.status === to ? 'open' : to });
   };
   const openRouterPage = () => {
-    if (view?.has_router && !openRouter.isPending) openRouter.mutate();
+    if (canOpen) openRouter.mutate();
   };
   useHotkeys({ r: recheck, m: () => mark('known'), i: () => mark('ignored'), o: openRouterPage });
 
@@ -77,18 +81,19 @@ export function Security() {
         <div className={styles.top}>
           {heading}
           <div className={styles.controls}>
-            <div role="group" aria-label="Filter by severity" className={styles.filter}>
-              <FilterButton on={filter === 'all'} onClick={() => setFilter('all')}>{`All ${all.length}`}</FilterButton>
-              {SEVERITIES.map((s) => (
-                <FilterButton key={s} on={filter === s} onClick={() => setFilter(s)}>
-                  {`${SEVERITY_WORD[s]} ${counts[s]}`}
-                </FilterButton>
-              ))}
-            </div>
-            <Button disabled={!view.has_router || openRouter.isPending} onClick={openRouterPage}>
+            <Segmented
+              label="Filter by severity"
+              options={[
+                { value: 'all', label: `All ${all.length}` },
+                ...SEVERITIES.map((s) => ({ value: s, label: `${SEVERITY_WORD[s]} ${counts[s]}` })),
+              ]}
+              value={filter}
+              onChange={setFilter}
+            />
+            <Button disabled={!canOpen} onClick={openRouterPage}>
               Open router page <Kbd>O</Kbd>
             </Button>
-            <Button variant="primary" disabled={checking} onClick={recheck}>
+            <Button variant="primary" disabled={!canRecheck} onClick={recheck}>
               Re-check <Kbd>R</Kbd>
             </Button>
           </div>
@@ -114,22 +119,14 @@ export function Security() {
       <div className={styles.inspector}>
         <FindingInspector
           finding={selected}
-          view={view}
-          checking={checking}
+          checkedMs={view.checked_ms}
+          canRecheck={canRecheck}
           onRecheck={recheck}
           onMark={mark}
           busy={setStatus.isPending}
         />
       </div>
     </div>
-  );
-}
-
-function FilterButton({ on, onClick, children }: { on: boolean; onClick: () => void; children: string }) {
-  return (
-    <button type="button" aria-pressed={on} className={`${styles.seg} ${on ? styles.segOn : ''}`.trim()} onClick={onClick}>
-      {children}
-    </button>
   );
 }
 
@@ -222,15 +219,15 @@ function Exposure({ rows }: { rows: SecurityView['exposure'] }) {
 
 function FindingInspector({
   finding: f,
-  view,
-  checking,
+  checkedMs,
+  canRecheck,
   busy,
   onRecheck,
   onMark,
 }: {
   finding: FindingView | undefined;
-  view: SecurityView;
-  checking: boolean;
+  checkedMs: number | null;
+  canRecheck: boolean;
   busy: boolean;
   onRecheck: () => void;
   onMark: (to: 'known' | 'ignored') => void;
@@ -242,7 +239,6 @@ function FindingInspector({
       </Inspector>
     );
   }
-  const markable = f.severity !== 'ok';
   return (
     <Inspector title="Inspector">
       <h3 className={styles.name}>{f.title}</h3>
@@ -254,7 +250,7 @@ function FindingInspector({
         <dt>status</dt>
         <dd>{statusWord(f)}</dd>
         <dt>checked</dt>
-        <dd>{view.checked_ms == null ? '–' : ago(view.checked_ms, Date.now())}</dd>
+        <dd>{checkedMs == null ? '–' : ago(checkedMs, Date.now())}</dd>
       </dl>
       <div>
         <h3 className={styles.h3}>What it is</h3>
@@ -269,10 +265,10 @@ function FindingInspector({
         <p className={`${styles.detail} ${styles.todo}`}>{f.todo}</p>
       </div>
       <div className={styles.actions}>
-        <Button variant="primary" disabled={checking} onClick={onRecheck}>
+        <Button variant="primary" disabled={!canRecheck} onClick={onRecheck}>
           Re-check <Kbd>R</Kbd>
         </Button>
-        {markable && (
+        {isMarkable(f) && (
           <>
             <Button aria-pressed={f.status === 'known'} disabled={busy} onClick={() => onMark('known')}>
               {f.status === 'known' ? 'Known' : 'Mark as known'} <Kbd>M</Kbd>

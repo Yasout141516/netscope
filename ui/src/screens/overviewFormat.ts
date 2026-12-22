@@ -69,6 +69,15 @@ export function when(ms: number, now: number, { long = false } = {}): string {
 /** "1 outage", "2 outages"; `many` defaults to `one` plus "s". */
 export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
+/** "just now", "5 min ago", "3 h ago" or "2 d ago". */
+export function ago(ms: number, now: number): string {
+  const min = Math.max(0, Math.floor((now - ms) / 60_000));
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 1440) return `${Math.floor(min / 60)} h ago`;
+  return `${Math.floor(min / 1440)} d ago`;
+}
+
 /** "6 Dec". */
 export function dayMonth(ms: number): string {
   const d = new Date(ms);
