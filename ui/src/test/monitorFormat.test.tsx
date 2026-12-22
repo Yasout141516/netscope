@@ -20,6 +20,12 @@ test('statusLine says so when nothing happened', () => {
   );
 });
 
+test('statusLine says 100+ when the list is at its cap', () => {
+  const events = Array.from({ length: 100 }, (_, n) => ev(n % 2 === 0));
+  expect(statusLine({ recording_since_ms: since, events })).toBe('100+ outages and slow periods this week. Recording since 6 Dec.');
+  expect(statusLine({ recording_since_ms: since, events: events.slice(1) })).not.toContain('100+');
+});
+
 test('eveningTakeaway needs 1.5× and 20 ms more', () => {
   expect(eveningTakeaway(300, 100)).toBe('Evenings (19:00\u201323:00) run about 3.0\u00d7 slower than daytime.');
   expect(eveningTakeaway(40, 25)).toBeNull();

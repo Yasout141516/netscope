@@ -40,7 +40,7 @@ for (const theme of themes) {
         await page.getByRole('button', { name: /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w* \d\d:00, / }).first().waitFor();
       } else if (route === '/reports') {
         await page.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
-        await page.getByRole('heading', { name: /^Internet service complaint: / }).waitFor();
+        await page.getByRole('heading', { name: /^Internet service complaint/ }).waitFor();
       } else if (route === '/diagnose') {
         await page.getByText('It was your provider. Your Wi-Fi and router were fine.').waitFor();
       } else {
@@ -89,7 +89,7 @@ test('/?print=1 renders the Paper report: no console errors, no serious axe viol
   page.on('pageerror', (e) => errors.push(e.message));
   await installMockIpc(page, 'paper', { get_print_job: { Isp: ispReportFixture() }, print_ready: null });
   await page.goto('/?print=1');
-  await page.getByRole('heading', { name: /^Internet service complaint: / }).waitFor();
+  await page.getByRole('heading', { name: /^Internet service complaint/ }).waitFor();
   expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('paper');
   const r = await new AxeBuilder({ page }).analyze();
   expect(r.violations.filter((v) => ['serious', 'critical'].includes(v.impact ?? ''))).toEqual([]);

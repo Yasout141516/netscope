@@ -20,11 +20,16 @@ export function cellWord(state: string): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** Rust returns at most this many events (`MAX_EVENTS` in history_read.rs). */
+export const EVENTS_CAP = 100;
+
 export function statusLine(week: WeekLike): string {
   const outages = week.events.filter((e) => e.outage).length;
   const slow = week.events.length - outages;
   const head =
-    outages + slow === 0
+    week.events.length >= EVENTS_CAP
+      ? `${EVENTS_CAP}+ outages and slow periods this week.`
+      : outages + slow === 0
       ? 'No outages or slow periods this week.'
       : `${[
           outages ? `${plural(outages, 'outage', 'outages')} this week` : null,

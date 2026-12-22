@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { commands } from './bindings';
 import type { DeviceList_Serialize, ExportOutcome, IspReport_Serialize, ReportPeriod, Settings } from './bindings';
-import { noNetworkAs } from './client';
+import { noNetworkAs, useNetwork } from './client';
 
 export type IspReport = IspReport_Serialize;
 export type Inventory = DeviceList_Serialize;
@@ -10,7 +10,8 @@ export type { ExportOutcome, ReportPeriod };
 export const REPORT_KEYS = {
   /** Everything a report is built from; events invalidate this prefix. */
   all: ['report'] as const,
-  isp: (period: ReportPeriod) => ['report', 'isp', period] as const,
+  /** Keyed by network, so a network change never shows the old network's report. */
+  isp: (period: ReportPeriod, networkId: string | null) => ['report', 'isp', period, networkId] as const,
   inventory: ['report', 'inventory'] as const,
   settings: ['settings'] as const,
 };
@@ -22,8 +23,9 @@ const tzOffsetMin = () => -new Date().getTimezoneOffset();
 
 /** The ISP complaint for `period`; `null` while there is no network yet. */
 export function useIspReport(period: ReportPeriod) {
+  const networkId = useNetwork()?.network_id ?? null;
   return useQuery({
-    queryKey: REPORT_KEYS.isp(period),
+    queryKey: REPORT_KEYS.isp(period, networkId),
     queryFn: () => noNetworkAs<IspReport | null>(null, () => commands.getIspReport({ period, tz_offset_min: tzOffsetMin() })),
   });
 }

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { App } from '../App';
 import { inventoryFixture, ispReportFixture, statusFixture } from './fixtures';
-import { invoke, mockInvoke } from './tauriMock';
+import { emitEvent, invoke, listening, mockInvoke } from './tauriMock';
 
 const inspector = () => screen.getByRole('complementary', { name: 'Inspector' });
 const calls = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd);
@@ -12,7 +12,7 @@ const tz = -new Date().getTimezoneOffset();
 async function open() {
   render(<App initialPath="/reports" />);
   await screen.findByRole('heading', { name: 'Reports', level: 1 });
-  await screen.findByRole('heading', { name: /^Internet service complaint: / });
+  await screen.findByRole('heading', { name: /^Internet service complaint/ });
 }
 
 test('Reports shows the ISP preview with the fixture and switches to 30 days', async () => {
@@ -105,4 +105,14 @@ test('inventory on a network that is not home explains why', async () => {
   await userEvent.click(item);
   expect(await screen.findByText("Inventory is available on networks you've marked as home.")).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: /^Network inventory:/ })).toBeNull();
+});
+
+test("a network change drops the old network's report while the new one loads", async () => {
+  await open();
+  const preview = () => within(screen.getByRole('region', { name: 'Report preview' }));
+  expect(preview().getByText('HomeNet')).toBeInTheDocument();
+  mockInvoke('get_isp_report', () => new Promise(() => {}));
+  await listening('network-changed');
+  emitEvent('network-changed', { network_id: 'zzzz', label: 'Cafe', profile: 'Unknown', vpn: false, identity_fallback: false });
+  await vi.waitFor(() => expect(screen.queryByRole('heading', { name: /^Internet service complaint/ })).toBeNull());
 });

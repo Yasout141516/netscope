@@ -86,6 +86,7 @@ export function Monitor() {
   const events = outagesOnly ? week.events.filter((e) => e.outage) : week.events;
   const takeaway = eveningTakeaway(week.evening_p95_ms, week.daytime_p95_ms);
   const log = logLines(week.events, now);
+  const titles = new Map(week.events.flatMap((e) => (e.headline ? [[e.incident.id, e.headline] as const] : [])));
   const selectedHour = selection?.kind === 'hour' ? selection.index : null;
   const selectedEvent = selection?.kind === 'event' ? week.events.find((e) => e.incident.id === selection.id) : undefined;
 
@@ -112,6 +113,8 @@ export function Monitor() {
             cells={week.cells}
             outagesOnly={outagesOnly}
             selected={selectedHour}
+            titles={titles}
+            span={selectedEvent ? { startMs: selectedEvent.incident.start_ms, endMs: selectedEvent.incident.end_ms ?? null } : null}
             onSelect={(index) => setSelection({ kind: 'hour', index })}
           />
         </section>
@@ -168,7 +171,7 @@ export function Monitor() {
 
         <section className={styles.panel} aria-labelledby="hours-h">
           <h2 id="hours-h" className={styles.h2}>
-            Latency by time of day <span className={styles.sub}>· p95, 7-day average</span>
+            Latency by time of day <span className={styles.sub}>· p95 over 7 days</span>
           </h2>
           <HourChart hours={week.hours} thresholdMs={SLOW_INTERNET_MS} />
           {takeaway && <p className={styles.note}>{takeaway}</p>}

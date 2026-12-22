@@ -1,5 +1,5 @@
 import type { IspReport as IspReportData } from '../ipc/bindings';
-import { latencyWords, lengthWords, reportClock, reportDate, reportDay } from './format';
+import { latencyWords, lengthWords, reportDate, reportDay, reportSpan } from './format';
 import styles from './Report.module.css';
 
 const dash = '\u2013';
@@ -17,6 +17,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 export function IspReport({ report }: { report: IspReportData }) {
   const { meta } = report;
   const tz = meta.tz_offset_min;
+  const provider = meta.provider?.trim() || '';
   const tally = (t: { count: number; minutes: number }) => `${t.count} \u00b7 ${t.minutes} min`;
 
   return (
@@ -25,13 +26,13 @@ export function IspReport({ report }: { report: IspReportData }) {
         <div>
           <div className={styles.eyebrow}>NetScope report</div>
           <h1 className={styles.title}>
-            Internet service complaint: {reportDay(meta.from_ms, tz)}
+            Internet service complaint{provider ? ` for ${provider}` : ''}: {reportDay(meta.from_ms, tz)}
             {dash}
             {reportDay(meta.to_ms, tz)}
           </h1>
         </div>
         <div className={styles.meta}>
-          <p>{meta.provider?.trim() || 'your provider'}</p>
+          <p>{provider || 'your provider'}</p>
           <p>{meta.network_label}</p>
           <p>Generated {reportDate(meta.generated_ms, tz)}</p>
           <p>Customer: [YOUR NAME]</p>
@@ -64,9 +65,7 @@ export function IspReport({ report }: { report: IspReportData }) {
             {report.incidents.map((i) => (
               <tr key={i.id}>
                 <td className={styles.mono}>
-                  {reportDay(i.start_ms, tz)} {reportClock(i.start_ms, tz)}
-                  {dash}
-                  {reportClock(i.end_ms, tz)}
+                  {reportSpan(i.start_ms, i.end_ms, tz)}
                 </td>
                 <td className={styles.mono}>{lengthWords(i.start_ms, i.end_ms)}</td>
                 <td className={i.outage ? styles.outage : styles.slow}>{i.outage ? 'Outage' : 'Slow'}</td>

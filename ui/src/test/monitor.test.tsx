@@ -18,7 +18,7 @@ async function open() {
 test('Monitor shows the status line, grid, events and chart from the fixture', async () => {
   await open();
   expect(screen.getByText(/^1 outage this week · 1 slow period\. Recording since \d+ \w+\.$/)).toBeInTheDocument();
-  expect(screen.getAllByRole('button', { name: /, (Normal|Slow|Outage|Not recorded)$/ })).toHaveLength(Math.floor((FIXTURE_NOW_MS - monitorWeekFixture().from_ms) / 3_600_000) + 1);
+  expect(screen.getAllByRole('button', { name: /, (Normal|Slow|Outage|Not recorded)( \u2014 .*)?$/ })).toHaveLength(Math.floor((FIXTURE_NOW_MS - monitorWeekFixture().from_ms) / 3_600_000) + 1);
   expect(within(screen.getByRole('table')).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
     'When',
     'Length',
@@ -34,7 +34,7 @@ test('Monitor shows the status line, grid, events and chart from the fixture', a
   expect(rows()[1]).toHaveTextContent('Slow');
   expect(rows()[1]).toHaveTextContent('\u2014');
   expect(rows()[1]).toHaveTextContent('No verdict is available for this incident.');
-  expect(screen.getByRole('heading', { name: 'Latency by time of day · p95, 7-day average' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Latency by time of day · p95 over 7 days' })).toBeInTheDocument();
   expect(screen.getByText('slow above 150 ms')).toBeInTheDocument();
   expect(screen.getByText('Evenings (19:00\u201323:00) run about 3.0\u00d7 slower than daytime.')).toBeInTheDocument();
   const log = within(screen.getByRole('region', { name: 'Log' }));
@@ -61,7 +61,7 @@ test('clicking an event selects it and offers Open diagnosis for that incident',
 
 test('clicking an hour shows its state and the minutes recorded', async () => {
   await open();
-  await userEvent.click(screen.getAllByRole('button', { name: /, Outage$/ })[0]);
+  await userEvent.click(screen.getAllByRole('button', { name: /, Outage( \u2014 .*)?$/ })[0]);
   expect(inspector()).toHaveTextContent(/^Inspector(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w* \d\d:00/);
   expect(inspector()).toHaveTextContent('Outage');
   expect(inspector()).toHaveTextContent('58 of 60 minutes recorded');
@@ -119,4 +119,31 @@ test('a read error shows as an alert', async () => {
   mockInvoke('get_monitor_week', () => new Error("Couldn't read history."));
   render(<App initialPath="/monitor" />);
   expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't read history.");
+});
+
+test('hovering an hour shows day, hour, state and the incident title', async () => {
+  await open();
+  const cell = screen.getByRole('button', { name: /, Outage \u2014 It was your provider\. Your Wi-Fi and router were fine\.$/ });
+  expect(cell).toHaveAttribute('title', expect.stringMatching(/^\w+ \d\d:00 \u00b7 Outage \u00b7 It was your provider\. Your Wi-Fi and router were fine\.$/));
+  const slow = screen.getByRole('button', { name: /, Slow$/ });
+  expect(slow).toHaveAttribute('title', expect.stringMatching(/^\w+ \d\d:00 \u00b7 Slow$/));
+});
+
+test('selecting an event marks its hours in the grid', async () => {
+  await open();
+  expect(document.querySelector('[aria-current="true"]')).toBeNull();
+  await userEvent.click(within(rows()[0]).getByRole('button'));
+  const marked = screen.getAllByRole('button', { name: /^\w+ \d\d:00, / }).filter((b) => b.getAttribute('aria-current') === 'true');
+  expect(marked.length).toBeGreaterThan(0);
+  expect(marked.some((b) => /, Outage/.test(b.getAttribute('aria-label')!))).toBe(true);
+  // The slow incident's hour is not part of the outage's span.
+  expect(screen.getByRole('button', { name: /, Slow$/ })).not.toHaveAttribute('aria-current');
+});
+
+test('a full event list says 100+ rather than a count', async () => {
+  const w = monitorWeekFixture();
+  w.events = Array.from({ length: 100 }, (_, n) => ({ ...w.events[1], incident: { ...w.events[1].incident, id: 1000 + n } }));
+  mockInvoke('get_monitor_week', () => w);
+  await open();
+  expect(screen.getByText(/^100\+ outages and slow periods this week\./)).toBeInTheDocument();
 });

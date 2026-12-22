@@ -1,6 +1,6 @@
 import type { DeviceList } from '../ipc/bindings';
 import { KIND_LABEL } from '../screens/devicesFormat';
-import { reportDate, reportDay } from './format';
+import { reportClock, reportDate, reportDay } from './format';
 import styles from './Report.module.css';
 
 type Props = {
@@ -27,10 +27,10 @@ export function InventoryReport({ list, generatedMs, label, tzOffsetMin = -new D
         </div>
       </div>
 
-      <table className={styles.table}>
+      <table className={`${styles.table} ${styles.dense}`}>
         <thead>
           <tr>
-            {['Name', 'IP', 'MAC', 'Brand', 'Kind', 'First seen', 'Open ports'].map((h) => (
+            {['Name', 'IP', 'MAC', 'Brand', 'Kind', 'Private MAC', 'First seen', 'Last seen', 'Open ports'].map((h) => (
               <th key={h} scope="col">
                 {h}
               </th>
@@ -43,9 +43,13 @@ export function InventoryReport({ list, generatedMs, label, tzOffsetMin = -new D
               <th scope="row">{d.display_name}</th>
               <td className={styles.mono}>{d.ip}</td>
               <td className={styles.mono}>{d.mac}</td>
-              <td>{d.vendor ?? (d.private_mac ? 'Private MAC' : '\u2013')}</td>
+              <td>{d.vendor ?? '\u2013'}</td>
               <td>{KIND_LABEL[d.kind]}</td>
+              <td>{d.private_mac ? 'Yes' : 'No'}</td>
               <td className={styles.mono}>{reportDay(d.first_seen_ms, tzOffsetMin)}</td>
+              <td className={styles.mono}>
+                {reportDay(d.last_seen_ms, tzOffsetMin)} {reportClock(d.last_seen_ms, tzOffsetMin)}
+              </td>
               <td>{d.ports.length ? d.ports.map((p) => `${p.port} ${p.label}`).join(', ') : 'None'}</td>
             </tr>
           ))}

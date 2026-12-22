@@ -64,6 +64,10 @@
   outline: 2px solid var(--text);
   outline-offset: 1px;
 }
+.linked {
+  outline: 2px dashed var(--text);
+  outline-offset: 1px;
+}
 .legend {
   grid-column: 2 / -1;
   display: flex;
