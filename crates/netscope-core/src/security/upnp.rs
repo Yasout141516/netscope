@@ -16,7 +16,7 @@ use quick_xml::reader::Reader;
 use super::{PortMapping, UpnpOutcome};
 
 /// The only SOAP action this module may ever send.
-const ACTIONS: [&str; 1] = ["GetGenericPortMappingEntry"];
+const ACTION: &str = "GetGenericPortMappingEntry";
 
 /// Service types we are willing to talk to, in preference order.
 const SERVICES: [&str; 3] = [
@@ -306,46 +306,26 @@ fn tokens(doc: &[u8]) -> Option<Vec<Tok>> {
     }
 }
 
-/// The leaf elements of a token stream as `(name, trimmed text)`, in order.
-fn leaves(toks: &[Tok]) -> Vec<(&str, String)> {
+/// A leaf element of a token stream.
+struct Leaf<'a> {
+    /// How many `<service>` elements opened before this leaf; 0 before the
+    /// first. Leaves of one service share it.
+    service: usize,
+    name: &'a str,
+    /// Trimmed.
+    text: String,
+}
+
+/// The leaf elements of a token stream, in order.
+fn leaves(toks: &[Tok]) -> Vec<Leaf<'_>> {
     let mut out = Vec::new();
+    let mut service = 0;
     let mut open: Option<(&str, String)> = None;
     for t in toks {
         match t {
-            Tok::Open(n) => open = Some((n, String::new())),
-            Tok::Text(s) => {
-                if let Some((_, buf)) = open.as_mut() {
-                    buf.push_str(s);
-                }
-            }
-            Tok::Close => {
-                if let Some((n, buf)) = open.take() {
-                    out.push((n, buf.trim().to_string()));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The control endpoint: URL plus the allowlisted service type it speaks.
-struct Control {
-    url: String,
-    service: &'static str,
-}
-
-fn find_control(description: &[u8], base: &str, gateway: Ipv4Addr) -> Option<Control> {
-    let toks = tokens(description)?;
-    let mut best: Option<(usize, Control)> = None;
-    // A type and a URL only pair up inside one `<service>`.
-    let (mut ty, mut ctl): (Option<String>, Option<String>) = (None, None);
-    let mut open: Option<(&str, String)> = None;
-    for t in &toks {
-        match t {
             Tok::Open(n) => {
                 if n == "service" {
-                    ty = None;
-                    ctl = None;
+                    service += 1;
                 }
                 open = Some((n, String::new()));
             }
@@ -355,53 +335,63 @@ fn find_control(description: &[u8], base: &str, gateway: Ipv4Addr) -> Option<Con
                 }
             }
             Tok::Close => {
-                match open.take() {
-                    Some(("serviceType", buf)) => ty = Some(buf.trim().to_string()),
-                    Some(("controlURL", buf)) => ctl = Some(buf.trim().to_string()),
-                    _ => continue,
+                if let Some((name, buf)) = open.take() {
+                    out.push(Leaf {
+                        service,
+                        name,
+                        text: buf.trim().to_string(),
+                    });
                 }
-                let (Some(t), Some(c)) = (&ty, &ctl) else {
-                    continue;
-                };
-                if let Some(rank) = SERVICES.iter().position(|s| s == t) {
-                    let url = resolve_url(base, c).filter(|u| http_host(u) == Some(gateway));
-                    if let Some(url) = url {
-                        if best.as_ref().is_none_or(|(r, _)| rank < *r) {
-                            best = Some((
-                                rank,
-                                Control {
-                                    url,
-                                    service: SERVICES[rank],
-                                },
-                            ));
-                        }
-                    }
-                }
-                ty = None;
-                ctl = None;
             }
         }
     }
-    best.map(|(_, c)| c)
+    out
 }
 
-/// The `controlURL` of the WANIPConnection (v1/v2) or WANPPPConnection
-/// service, joined to `base` and accepted only when its host is the gateway.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn control_url(description: &[u8], base: &str, gateway: Ipv4Addr) -> Option<String> {
-    find_control(description, base, gateway).map(|c| c.url)
+/// The text of the first leaf called `name`.
+fn leaf<'l>(leaves: &'l [Leaf<'_>], name: &str) -> Option<&'l str> {
+    leaves
+        .iter()
+        .find(|l| l.name == name)
+        .map(|l| l.text.as_str())
+}
+
+/// The control endpoint: URL plus the allowlisted service type it speaks.
+struct Control {
+    url: String,
+    service: &'static str,
+}
+
+/// The control endpoint of the best-ranked allowlisted service, its URL
+/// joined to `base` and accepted only when its host is the gateway.
+fn find_control(description: &[u8], base: &str, gateway: Ipv4Addr) -> Option<Control> {
+    let toks = tokens(description)?;
+    let leaves = leaves(&toks);
+    // A type and a URL only pair up inside one `<service>`.
+    leaves
+        .chunk_by(|a, b| a.service == b.service)
+        .filter_map(|service| {
+            let ty = leaf(service, "serviceType")?;
+            let rank = SERVICES.iter().position(|s| *s == ty)?;
+            let url = resolve_url(base, leaf(service, "controlURL")?)?;
+            (http_host(&url) == Some(gateway)).then_some((
+                rank,
+                Control {
+                    url,
+                    service: SERVICES[rank],
+                },
+            ))
+        })
+        // The first of the best rank.
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, c)| c)
 }
 
 /// Read one `GetGenericPortMappingEntry` response.
 pub(crate) fn parse_mapping(soap: &[u8]) -> Result<PortMapping, MappingEnd> {
     let toks = tokens(soap).ok_or(MappingEnd::Malformed)?;
     let fields = leaves(&toks);
-    let get = |name: &str| {
-        fields
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, t)| t.as_str())
-    };
+    let get = |name: &str| leaf(&fields, name);
     if toks
         .iter()
         .any(|t| matches!(t, Tok::Open(n) if n == "Fault"))
@@ -459,14 +449,13 @@ fn get(agent: &ureq::Agent, url: &str, cap: usize) -> Option<Fetched> {
 }
 
 fn soap_envelope(service: &str, index: u32) -> String {
-    let action = ACTIONS[0];
     format!(
         "<?xml version=\"1.0\"?>\r\n\
          <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
          s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">\
-         <s:Body><u:{action} xmlns:u=\"{service}\">\
+         <s:Body><u:{ACTION} xmlns:u=\"{service}\">\
          <NewPortMappingIndex>{index}</NewPortMappingIndex>\
-         </u:{action}></s:Body></s:Envelope>"
+         </u:{ACTION}></s:Body></s:Envelope>"
     )
 }
 
@@ -474,7 +463,7 @@ fn post_action(agent: &ureq::Agent, ctl: &Control, index: u32, cap: usize) -> Op
     let resp = agent
         .post(&ctl.url)
         .header("Content-Type", "text/xml; charset=\"utf-8\"")
-        .header("SOAPAction", format!("\"{}#{}\"", ctl.service, ACTIONS[0]))
+        .header("SOAPAction", format!("\"{}#{ACTION}\"", ctl.service))
         .send(soap_envelope(ctl.service, index))
         .ok()?;
     read_capped(resp, cap)
@@ -538,6 +527,12 @@ mod tests {
 
     const GW: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 1);
     const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
+
+    /// The `controlURL` of the WANIPConnection (v1/v2) or WANPPPConnection
+    /// service, joined to `base` and accepted only when its host is the gateway.
+    fn control_url(description: &[u8], base: &str, gateway: Ipv4Addr) -> Option<String> {
+        find_control(description, base, gateway).map(|c| c.url)
+    }
 
     fn ssdp(location: &str) -> Vec<u8> {
         format!(
@@ -1236,7 +1231,7 @@ mod tests {
 
     #[test]
     fn only_get_generic_port_mapping_entry_is_ever_sent() {
-        assert_eq!(ACTIONS, ["GetGenericPortMappingEntry"]);
+        assert_eq!(ACTION, "GetGenericPortMappingEntry");
         let (port, seen) = fake_router(|n| {
             Some(if n < 2 {
                 http("200 OK", "", entry(n as u16).as_bytes())
