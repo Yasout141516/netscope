@@ -5,7 +5,7 @@ import { InventoryReport } from '../report/InventoryReport';
 import { PrintApp, resetPrintJobForTests } from '../report/PrintApp';
 import { IspReport } from '../report/IspReport';
 import { devicesFixture, ispReportFixture } from './fixtures';
-import { invoke, mockInvoke } from './tauriMock';
+import { calls, invoke, mockInvoke } from './tauriMock';
 
 beforeEach(resetPrintJobForTests);
 
@@ -113,8 +113,6 @@ test('InventoryReport gives Private MAC and Last seen their own columns', () => 
   const cells = within(row).getAllByRole('cell').map((c) => c.textContent);
   expect(cells.slice(1, 7)).toEqual([list.devices[0].mac, '\u2013', 'Router', 'Yes', '1 Dec', '12 Dec 21:31']);
 });
-
-const calls = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd).length;
 
 test('PrintApp renders the job in Paper and then calls print_ready', async () => {
   mockInvoke('get_print_job', () => ({ Inventory: { list: devicesFixture(), generated_ms: Date.UTC(2026, 11, 13, 9, 0), label: 'HomeNet' } }));

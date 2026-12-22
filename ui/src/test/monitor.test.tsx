@@ -2,10 +2,8 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { FIXTURE_NOW_MS, incidentsFixture, monitorWeekFixture } from './fixtures';
-import { emitEvent, invoke, listening, mockInvoke } from './tauriMock';
+import { calls, emitEvent, emitNetworkChange, inspector, invoke, listening, mockInvoke } from './tauriMock';
 
-const calls = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd).length;
-const inspector = () => screen.getByRole('complementary', { name: 'Inspector' });
 const HINT = 'Click an hour in the grid or a row in the table to inspect it.';
 const rows = () => within(screen.getByRole('table')).getAllByRole('row').slice(1);
 
@@ -104,7 +102,7 @@ test('a network change clears the selection', async () => {
   await userEvent.click(within(rows()[0]).getByRole('button'));
   expect(inspector()).toHaveTextContent('Open diagnosis');
   await listening('network-changed');
-  emitEvent('network-changed', { network_id: 'zzzz', label: 'Cafe', profile: 'Unknown', vpn: false, identity_fallback: false });
+  emitNetworkChange('Cafe');
   await vi.waitFor(() => expect(inspector()).toHaveTextContent(HINT));
 });
 

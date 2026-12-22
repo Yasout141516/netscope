@@ -3,10 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { App } from '../App';
 import { inventoryFixture, ispReportFixture, statusFixture } from './fixtures';
-import { emitEvent, invoke, listening, mockInvoke } from './tauriMock';
+import { callArgs, calls, emitEvent, emitNetworkChange, inspector, listening, mockInvoke } from './tauriMock';
 
-const inspector = () => screen.getByRole('complementary', { name: 'Inspector' });
-const calls = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd);
 const tz = -new Date().getTimezoneOffset();
 
 async function open() {
@@ -23,10 +21,10 @@ test('Reports shows the ISP preview with the fixture and switches to 30 days', a
   expect(screen.getByRole('button', { name: /ISP complaint/ })).toHaveTextContent('2 incidents');
   expect(screen.getByRole('button', { name: /Network inventory/ })).toHaveTextContent(`${inventoryFixture().devices.filter((d) => !d.hidden).length} devices`);
   expect(screen.getByText('Rendered on this PC. Nothing is uploaded.')).toBeInTheDocument();
-  expect(calls('get_isp_report')[0][1]).toEqual({ req: { period: 'Days7', tz_offset_min: tz } });
+  expect(callArgs('get_isp_report')[0]).toEqual({ req: { period: 'Days7', tz_offset_min: tz } });
 
   await userEvent.click(screen.getByRole('button', { name: 'Last 30 days' }));
-  await vi.waitFor(() => expect(calls('get_isp_report').at(-1)![1]).toEqual({ req: { period: 'Days30', tz_offset_min: tz } }));
+  await vi.waitFor(() => expect(callArgs('get_isp_report').at(-1)).toEqual({ req: { period: 'Days30', tz_offset_min: tz } }));
   expect(screen.getByRole('button', { name: 'Last 30 days' })).toHaveAttribute('aria-pressed', 'true');
 });
 
@@ -44,7 +42,7 @@ test('E exports the PDF; a PrintDialog outcome shows the fallback sentence', asy
   mockInvoke('export_isp_pdf', 'PrintDialog');
   await userEvent.keyboard('e');
   expect(await screen.findByText("Couldn't save the PDF directly \u2014 use Print \u2192 Save as PDF")).toBeInTheDocument();
-  expect(calls('export_isp_pdf')[0][1]).toEqual({ req: { period: 'Days7', tz_offset_min: tz } });
+  expect(callArgs('export_isp_pdf')[0]).toEqual({ req: { period: 'Days7', tz_offset_min: tz } });
 
   mockInvoke('export_isp_pdf', new Error('An export is already running.'));
   await userEvent.keyboard('e');
@@ -70,7 +68,7 @@ test('the provider field saves on blur and the preview updates', async () => {
   await userEvent.clear(field);
   await userEvent.type(field, '  Zeta Net ');
   await userEvent.tab();
-  await vi.waitFor(() => expect(calls('set_isp_name')[0][1]).toEqual({ name: '  Zeta Net ' }));
+  await vi.waitFor(() => expect(callArgs('set_isp_name')[0]).toEqual({ name: '  Zeta Net ' }));
   expect(await screen.findByText('Zeta Net')).toBeInTheDocument();
   expect(field).toHaveValue('Zeta Net');
 });
@@ -113,24 +111,23 @@ test("a network change drops the old network's report while the new one loads", 
   expect(preview().getByText('HomeNet')).toBeInTheDocument();
   mockInvoke('get_isp_report', () => new Promise(() => {}));
   await listening('network-changed');
-  emitEvent('network-changed', { network_id: 'zzzz', label: 'Cafe', profile: 'Unknown', vpn: false, identity_fallback: false });
+  emitNetworkChange('Cafe');
   await vi.waitFor(() => expect(screen.queryByRole('heading', { name: /^Internet service complaint/ })).toBeNull());
 });
 
 test('a devices event refetches the inventory; an incident event refetches only the ISP report', async () => {
   await open();
   await listening('devices-changed');
-  const count = (cmd: string) => calls(cmd).length;
-  const inventory = count('get_inventory');
-  const isp = count('get_isp_report');
+  const inventory = calls('get_inventory');
+  const isp = calls('get_isp_report');
   emitEvent('devices-changed', {});
-  await vi.waitFor(() => expect(count('get_inventory')).toBeGreaterThan(inventory));
-  expect(count('get_isp_report')).toBe(isp);
+  await vi.waitFor(() => expect(calls('get_inventory')).toBeGreaterThan(inventory));
+  expect(calls('get_isp_report')).toBe(isp);
 
-  const afterDevices = count('get_inventory');
+  const afterDevices = calls('get_inventory');
   emitEvent('incident', { Opened: {} });
-  await vi.waitFor(() => expect(count('get_isp_report')).toBeGreaterThan(isp));
-  expect(count('get_inventory')).toBe(afterDevices);
+  await vi.waitFor(() => expect(calls('get_isp_report')).toBeGreaterThan(isp));
+  expect(calls('get_inventory')).toBe(afterDevices);
 });
 
 test('two E presses in the same tick start one export', async () => {
@@ -140,9 +137,9 @@ test('two E presses in the same tick start one export', async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e' }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e' }));
   });
-  await vi.waitFor(() => expect(calls('export_isp_pdf')).toHaveLength(1));
+  await vi.waitFor(() => expect(calls('export_isp_pdf')).toBe(1));
   await new Promise((r) => setTimeout(r, 100));
-  expect(calls('export_isp_pdf')).toHaveLength(1);
+  expect(calls('export_isp_pdf')).toBe(1);
 });
 
 test('a provider name that failed to save is sent again on the next blur', async () => {
@@ -160,6 +157,6 @@ test('a provider name that failed to save is sent again on the next blur', async
   fail = false;
   await userEvent.click(field);
   await userEvent.tab();
-  await vi.waitFor(() => expect(calls('set_isp_name')).toHaveLength(2));
-  expect(calls('set_isp_name')[1][1]).toEqual({ name: 'Zeta Net' });
+  await vi.waitFor(() => expect(calls('set_isp_name')).toBe(2));
+  expect(callArgs('set_isp_name')[1]).toEqual({ name: 'Zeta Net' });
 });

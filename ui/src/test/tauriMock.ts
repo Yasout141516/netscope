@@ -1,4 +1,4 @@
-import { act } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import { vi } from 'vitest';
 import { devicesFixture, inventoryFixture, ispReportFixture, monitorWeekFixture, overviewFixture, settingsFixture, statusFixture, wifiFixture } from './fixtures';
 
@@ -33,6 +33,20 @@ export function emitEvent(name: string, payload: unknown): void {
   act(() => {
     listeners.get(name)?.forEach((cb) => cb({ event: name, id: 0, payload }));
   });
+}
+
+/** How many times `cmd` was invoked. */
+export const calls = (cmd: string): number => invoke.mock.calls.filter((c) => c[0] === cmd).length;
+
+/** The arguments of each `cmd` invocation, oldest first. */
+export const callArgs = (cmd: string): unknown[] => invoke.mock.calls.filter((c) => c[0] === cmd).map((c) => c[1]);
+
+/** The screen's Inspector panel. */
+export const inspector = (): HTMLElement => screen.getByRole('complementary', { name: 'Inspector' });
+
+/** The monitor moved to another network (an Unknown one, not on a VPN). */
+export function emitNetworkChange(label: string, networkId = 'zzzz'): void {
+  emitEvent('network-changed', { network_id: networkId, label, profile: 'Unknown', vpn: false, identity_fallback: false });
 }
 
 /** Resolves once the app has subscribed to `name`. */
