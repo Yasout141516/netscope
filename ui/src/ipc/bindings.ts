@@ -19,7 +19,11 @@ export const commands = {
 	exportInventoryPdf: (options?: InvokeOptions) => __TAURI_INVOKE<ExportOutcome>("export_inventory_pdf", undefined, options),
 	exportInventoryCsv: (tzOffsetMin: number, options?: InvokeOptions) => __TAURI_INVOKE<ExportOutcome>("export_inventory_csv", { tzOffsetMin }, options),
 	getPrintJob: (options?: InvokeOptions) => __TAURI_INVOKE<PrintJob_Serialize | null>("get_print_job", undefined, options),
-	printReady: (options?: InvokeOptions) => __TAURI_INVOKE<void>("print_ready", undefined, options),
+	/**
+	 * `ok`: `false` when the page had no job to render; the export then ends
+	 * with an error rather than saving an empty page.
+	 */
+	printReady: (ok: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("print_ready", { ok }, options),
 	setNetworkProfile: (networkId: string, profile: Profile, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_network_profile", { networkId, profile }, options),
 	runDiagnosis: (options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("run_diagnosis", undefined, options),
 	getIncidentDiagnosis: (incidentId: number, options?: InvokeOptions) => __TAURI_INVOKE<Diagnosis_Serialize>("get_incident_diagnosis", { incidentId }, options),

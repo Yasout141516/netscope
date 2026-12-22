@@ -32,6 +32,8 @@ pub enum PdfError {
     NotWebView2,
     Failed(String),
     TimedOut,
+    /// The print page had no report to render.
+    NothingToPrint,
 }
 
 impl fmt::Display for PdfError {
@@ -42,6 +44,7 @@ impl fmt::Display for PdfError {
             }
             PdfError::Failed(why) => write!(f, "PDF printing failed: {why}"),
             PdfError::TimedOut => f.write_str("PDF printing timed out"),
+            PdfError::NothingToPrint => f.write_str("the print page had nothing to print"),
         }
     }
 }

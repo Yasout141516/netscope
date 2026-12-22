@@ -36,16 +36,21 @@ function readJob(): Promise<PrintJob | null> {
   return (printJobRead ??= commands.getPrintJob().catch(() => null));
 }
 
-/** Runs only after the report (or "Nothing to print.") has committed; sends print_ready exactly once. */
-async function announce(): Promise<void> {
+/**
+ * Runs only after the report (or "Nothing to print.") has committed; sends print_ready exactly once.
+ * `ok` is false when there is no job: Rust then ends the export with an error instead of saving this page.
+ */
+async function announce(ok: boolean): Promise<void> {
   if (printReadySent) return;
   printReadySent = true;
-  await document.fonts?.ready;
-  await painted();
-  await commands.printReady().catch(() => undefined);
+  if (ok) {
+    await document.fonts?.ready;
+    await painted();
+  }
+  await commands.printReady(ok).catch(() => undefined);
 }
 
-/** The hidden print window's page: Paper, one report, then tells Rust it is ready. */
+/** The hidden print window's page: Paper, one report, then tells Rust it is ready (or that it had nothing to print). */
 export function PrintApp() {
   const [state, setState] = useState<{ done: boolean; job: PrintJob | null }>({ done: false, job: null });
 
@@ -60,15 +65,21 @@ export function PrintApp() {
     };
   }, []);
 
+  const page = state.done ? report(state.job) : null;
+  const printable = page != null;
   useEffect(() => {
-    if (state.done) void announce();
-  }, [state.done]);
+    if (state.done) void announce(printable);
+  }, [state.done, printable]);
 
   if (!state.done) return null;
-  const j = state.job;
+  return page ?? <p>Nothing to print.</p>;
+}
+
+/** The job's report, or null when there is none to print. */
+function report(j: PrintJob | null) {
   if (j && 'Isp' in j && j.Isp) return <IspReport report={j.Isp} />;
   if (j && 'Inventory' in j && j.Inventory) {
     return <InventoryReport list={j.Inventory.list} generatedMs={j.Inventory.generated_ms} label={j.Inventory.label} />;
   }
-  return <p>Nothing to print.</p>;
+  return null;
 }

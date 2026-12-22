@@ -31,6 +31,7 @@ use crate::state::{lock, AppState};
 
 pub const EXPORT_RUNNING: &str = "An export is already running.";
 pub const COULDNT_OPEN_PRINT_DIALOG: &str = "Couldn't open the print dialog.";
+pub const COULDNT_PREPARE_REPORT: &str = "Couldn't prepare the report for printing.";
 const COULDNT_SAVE_PDF: &str = "Couldn't save the PDF:";
 const COULDNT_SAVE_CSV: &str = "Couldn't save the CSV:";
 const ISP_REPORT_NAME: &str = "NetScope ISP report";
@@ -90,8 +91,9 @@ pub struct ReportsState {
     busy: tokio::sync::Mutex<()>,
     /// What the print window renders; it takes it once.
     job: Mutex<Option<PrintJob>>,
-    /// Fired by the print window once it has rendered.
-    ready: Mutex<Option<oneshot::Sender<()>>>,
+    /// Fired by the print window once it has rendered: `true`, or `false`
+    /// when it had no job to render.
+    ready: Mutex<Option<oneshot::Sender<bool>>>,
 }
 
 impl ReportsState {
@@ -109,17 +111,18 @@ impl ReportsState {
     }
 
     /// Arms the ready signal; a signal armed earlier is dropped.
-    pub fn expect_ready(&self) -> oneshot::Receiver<()> {
+    pub fn expect_ready(&self) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
         *lock(&self.ready) = Some(tx);
         rx
     }
 
-    /// The print window has rendered. A late or repeated call does nothing.
-    pub fn ready(&self) {
+    /// The print window has rendered (`ok`), or found nothing to render. A
+    /// late or repeated call does nothing.
+    pub fn ready(&self, ok: bool) {
         if let Some(tx) = lock(&self.ready).take() {
             // The waiter may have timed out and gone.
-            let _ = tx.send(());
+            let _ = tx.send(ok);
         }
     }
 }
@@ -156,7 +159,6 @@ pub async fn export_pdf_impl(
         tracing::info!(elapsed = ?started.elapsed(), "pdf export saved");
         return Ok(ExportOutcome::Saved);
     };
-    tracing::warn!(error = %e, elapsed = ?started.elapsed(), "pdf export failed; trying the print dialog");
     if created {
         let _ = blocking(move || {
             remove_if_empty(&path);
@@ -164,6 +166,12 @@ pub async fn export_pdf_impl(
         })
         .await;
     }
+    // A page with no report would print just as empty in the dialog.
+    if matches!(e, PdfError::NothingToPrint) {
+        tracing::warn!(error = %e, elapsed = ?started.elapsed(), "pdf export failed");
+        return Err(COULDNT_PREPARE_REPORT.to_string());
+    }
+    tracing::warn!(error = %e, elapsed = ?started.elapsed(), "pdf export failed; trying the print dialog");
     match printer.fallback(job).await {
         Ok(()) => Ok(ExportOutcome::PrintDialog),
         Err(why) => {
@@ -202,9 +210,9 @@ pub fn get_print_job_impl(state: &AppState) -> Option<PrintJob> {
     state.reports.take_job()
 }
 
-/// The print window has rendered its job.
-pub fn print_ready_impl(state: &AppState) {
-    state.reports.ready();
+/// The print window has rendered its job (`ok`), or had none to render.
+pub fn print_ready_impl(state: &AppState, ok: bool) {
+    state.reports.ready(ok);
 }
 
 /// The inventory (Home gate) with the network's label, as the Overview names it.
@@ -319,9 +327,11 @@ pub fn get_print_job(state: tauri::State<'_, AppState>) -> Option<PrintJob> {
     get_print_job_impl(&state)
 }
 
+/// `ok`: `false` when the page had no job to render; the export then ends
+/// with an error rather than saving an empty page.
 #[tauri::command]
-pub fn print_ready(state: tauri::State<'_, AppState>) {
-    print_ready_impl(&state);
+pub fn print_ready(state: tauri::State<'_, AppState>, ok: bool) {
+    print_ready_impl(&state, ok);
 }
 
 #[cfg(test)]
@@ -747,14 +757,43 @@ mod tests {
     async fn print_ready_signals_once_and_a_late_call_does_nothing() {
         let (_dir, state) = home_state();
         // Nothing is waiting yet.
-        print_ready_impl(&state);
+        print_ready_impl(&state, true);
         let ready = state.reports.expect_ready();
-        print_ready_impl(&state);
-        tokio::time::timeout(Duration::from_secs(1), ready)
+        print_ready_impl(&state, true);
+        let ok = tokio::time::timeout(Duration::from_secs(1), ready)
             .await
             .expect("ready was signalled in time")
             .expect("ready was signalled");
+        assert!(ok);
         // A late duplicate.
-        print_ready_impl(&state);
+        print_ready_impl(&state, false);
+    }
+
+    #[tokio::test]
+    async fn a_page_with_nothing_to_print_says_so() {
+        let (_dir, state) = home_state();
+        let ready = state.reports.expect_ready();
+        print_ready_impl(&state, false);
+        let ok = tokio::time::timeout(Duration::from_secs(1), ready)
+            .await
+            .expect("signalled in time")
+            .expect("signalled");
+        assert!(!ok);
+    }
+
+    #[tokio::test]
+    async fn nothing_to_print_is_an_error_and_skips_the_fallback() {
+        let (dir, state) = home_state();
+        let path = dir.path().join("report.pdf");
+        let printer = FakePrinter::failing(|| PdfError::NothingToPrint);
+        let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
+        assert_eq!(r, Err(COULDNT_PREPARE_REPORT.to_string()));
+        assert_eq!(
+            COULDNT_PREPARE_REPORT,
+            "Couldn't prepare the report for printing."
+        );
+        assert_eq!(printer.fallbacks(), 0);
+        assert!(!path.exists(), "nothing is left at the picked path");
+        assert_lock_released(&state);
     }
 }

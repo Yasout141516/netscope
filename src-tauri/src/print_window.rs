@@ -60,7 +60,7 @@ pub struct WindowPrinter {
     built: Mutex<Option<WebviewWindow>>,
     /// The ready signal `print` stopped waiting for; the fallback waits on it
     /// again, so a page that hasn't rendered is never printed.
-    unready: Mutex<Option<oneshot::Receiver<()>>>,
+    unready: Mutex<Option<oneshot::Receiver<bool>>>,
 }
 
 impl WindowPrinter {
@@ -100,7 +100,7 @@ impl WindowPrinter {
     async fn open(
         &self,
         job: PrintJob,
-    ) -> Result<(WebviewWindow, oneshot::Receiver<()>), PdfError> {
+    ) -> Result<(WebviewWindow, oneshot::Receiver<bool>), PdfError> {
         self.close_old_window().await?;
         let reports = self.reports();
         reports.set_job(job);
@@ -131,9 +131,14 @@ impl WindowPrinter {
     }
 }
 
-/// Waits for the print window to say it has rendered.
-async fn wait_ready(ready: &mut oneshot::Receiver<()>) -> bool {
-    matches!(tokio::time::timeout(READY_WAIT, ready).await, Ok(Ok(())))
+/// Waits for the print window to say it has rendered. `NothingToPrint` when
+/// it says it had no job; `TimedOut` when it says nothing in time.
+async fn wait_ready(ready: &mut oneshot::Receiver<bool>) -> Result<(), PdfError> {
+    match tokio::time::timeout(READY_WAIT, ready).await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err(PdfError::NothingToPrint),
+        _ => Err(PdfError::TimedOut),
+    }
 }
 
 /// Shows the print window and opens the system print dialog in it.
@@ -154,10 +159,18 @@ impl PdfPrinter for WindowPrinter {
     ) -> Pin<Box<dyn Future<Output = Result<(), PdfError>> + Send + '_>> {
         Box::pin(async move {
             let (window, mut ready) = self.open(job).await?;
-            if !wait_ready(&mut ready).await {
-                // Kept: the fallback waits on it once more.
-                *lock(&self.unready) = Some(ready);
-                return Err(PdfError::TimedOut);
+            match wait_ready(&mut ready).await {
+                Ok(()) => {}
+                Err(PdfError::TimedOut) => {
+                    // Kept: the fallback waits on it once more.
+                    *lock(&self.unready) = Some(ready);
+                    return Err(PdfError::TimedOut);
+                }
+                // No fallback follows: nothing to show the user.
+                Err(e) => {
+                    self.close_built();
+                    return Err(e);
+                }
             }
             print_to_pdf(&window, &path, A4).await?;
             self.close_built();
@@ -186,9 +199,9 @@ impl PdfPrinter for WindowPrinter {
             // The page hasn't said it rendered: wait again rather than print
             // a blank or half-drawn page.
             if let Some(mut ready) = pending {
-                if !wait_ready(&mut ready).await {
+                if let Err(e) = wait_ready(&mut ready).await {
                     self.close_built();
-                    return Err("the print window never rendered".to_string());
+                    return Err(format!("the print window never rendered: {e}"));
                 }
             }
             let shown = show_print_dialog(&window);
@@ -198,5 +211,27 @@ impl PdfPrinter for WindowPrinter {
             // From here the window is the user's: closing it ends the job.
             shown
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_page_saying_it_rendered_is_ready() {
+        let (tx, mut rx) = oneshot::channel();
+        tx.send(true).unwrap();
+        assert!(wait_ready(&mut rx).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_page_with_nothing_to_print_is_not_printed() {
+        let (tx, mut rx) = oneshot::channel();
+        tx.send(false).unwrap();
+        assert!(matches!(
+            wait_ready(&mut rx).await,
+            Err(PdfError::NothingToPrint)
+        ));
     }
 }

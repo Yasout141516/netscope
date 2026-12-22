@@ -5,7 +5,7 @@ import { InventoryReport } from '../report/InventoryReport';
 import { PrintApp, resetPrintJobForTests } from '../report/PrintApp';
 import { IspReport } from '../report/IspReport';
 import { devicesFixture, ispReportFixture } from './fixtures';
-import { calls, invoke, mockInvoke } from './tauriMock';
+import { callArgs, calls, invoke, mockInvoke } from './tauriMock';
 
 beforeEach(resetPrintJobForTests);
 
@@ -121,6 +121,7 @@ test('PrintApp renders the job in Paper and then calls print_ready', async () =>
   expect(await screen.findByRole('heading', { name: 'Network inventory: HomeNet' })).toBeInTheDocument();
   expect(document.documentElement.dataset.theme).toBe('paper');
   await waitFor(() => expect(calls('print_ready')).toBe(1));
+  expect(callArgs('print_ready')[0]).toEqual({ ok: true });
   const order = invoke.mock.calls.map((c) => c[0]);
   expect(order.indexOf('get_print_job')).toBeLessThan(order.indexOf('print_ready'));
 });
@@ -133,12 +134,22 @@ test('PrintApp renders an ISP job', async () => {
   await waitFor(() => expect(calls('print_ready')).toBe(1));
 });
 
-test('PrintApp with no job still calls print_ready', async () => {
+test('PrintApp with no job tells Rust it has nothing to print, never that it is ready', async () => {
   mockInvoke('get_print_job', null);
   mockInvoke('print_ready', null);
   render(<PrintApp />);
   expect(await screen.findByText('Nothing to print.')).toBeInTheDocument();
   await waitFor(() => expect(calls('print_ready')).toBe(1));
+  expect(callArgs('print_ready')).toEqual([{ ok: false }]);
+});
+
+test('PrintApp whose job cannot be read tells Rust it has nothing to print', async () => {
+  mockInvoke('get_print_job', new Error('ipc down'));
+  mockInvoke('print_ready', null);
+  render(<PrintApp />);
+  expect(await screen.findByText('Nothing to print.')).toBeInTheDocument();
+  await waitFor(() => expect(calls('print_ready')).toBe(1));
+  expect(callArgs('print_ready')).toEqual([{ ok: false }]);
 });
 
 test('PrintApp reads the job once across StrictMode and a second mount', async () => {
