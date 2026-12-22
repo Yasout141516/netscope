@@ -4,6 +4,8 @@
 mod device_read;
 mod device_write;
 mod diag_read;
+mod findings_read;
+mod findings_write;
 mod history_read;
 mod migrations;
 mod read;
@@ -26,6 +28,8 @@ use crate::model::Profile;
 pub use device_read::{DeviceEventRow, DeviceList, DeviceRow, KnownDevice, PortInfo};
 pub use device_write::{DeviceEvent, DeviceJob, DeviceUpsert, Rotation, ScanRecord, SweepPlan};
 pub use diag_read::{chart_from_samples, Chart, Diagnosis};
+pub use findings_read::{SecurityRecord, StoredFinding};
+pub use findings_write::SecurityJob;
 pub use history_read::{MonitorWeek, WeekCell, WeekEvent};
 pub use read::{IncidentRow, LayerRow, Overview, ReadPool, Unit};
 pub use rollup::{prune, rollup_minute, HOUR_MS, WEEK_MS};

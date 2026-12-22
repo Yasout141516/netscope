@@ -104,8 +104,33 @@ CREATE TABLE wifi_scans(network_id TEXT NOT NULL, ts_ms INTEGER NOT NULL, bssid 
     PRIMARY KEY(network_id, ts_ms, bssid)) WITHOUT ROWID;
 ";
 
+const V6: &str = "
+CREATE TABLE findings(
+    network_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    PRIMARY KEY (network_id, kind, target)
+) WITHOUT ROWID;
+CREATE TABLE security_checks(
+    network_id TEXT PRIMARY KEY,
+    checked_ms INTEGER NOT NULL
+);
+";
+
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(V1), M::up(V2), M::up(V3), M::up(V4), M::up(V5)])
+    Migrations::new(vec![
+        M::up(V1),
+        M::up(V2),
+        M::up(V3),
+        M::up(V4),
+        M::up(V5),
+        M::up(V6),
+    ])
 }
 
 #[cfg(test)]
@@ -145,7 +170,7 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let row: (i64, Option<i64>, String, i64, Option<String>) = c
             .query_row(
                 "SELECT start_ms, end_ms, culprit, vpn, verdict_json FROM incidents",
@@ -184,7 +209,7 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         for table in ["devices", "device_ports", "device_scans", "device_events"] {
             let n: i64 = c
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -223,7 +248,7 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         for table in ["wifi_scan_runs", "wifi_scans"] {
             let n: i64 = c
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -232,6 +257,46 @@ mod tests {
         }
         let kept: i64 = c
             .query_row("SELECT COUNT(*) FROM device_scans", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
+    }
+
+    #[test]
+    fn migration_v6_adds_findings_and_security_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v5.db");
+        {
+            let mut c = Connection::open(&path).unwrap();
+            Migrations::new(vec![
+                M::up(super::V1),
+                M::up(super::V2),
+                M::up(super::V3),
+                M::up(super::V4),
+                M::up(super::V5),
+            ])
+            .to_latest(&mut c)
+            .unwrap();
+            c.execute(
+                "INSERT INTO wifi_scan_runs VALUES ('n', 7, 1, NULL, NULL)",
+                [],
+            )
+            .unwrap();
+        }
+        let (w, _) = crate::store::open_store(&path, 0).unwrap();
+        w.flush();
+        let c = Connection::open(&path).unwrap();
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 6);
+        for table in ["findings", "security_checks"] {
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+        let kept: i64 = c
+            .query_row("SELECT COUNT(*) FROM wifi_scan_runs", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, 1);
     }

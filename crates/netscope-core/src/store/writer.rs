@@ -16,8 +16,10 @@ use crate::model::{LayerState, NetworkId, Profile, Sample, SampleKind};
 use crate::monitor::detector::CloseReason;
 use crate::monitor::record;
 use crate::net::isp::RouteTrace;
+use crate::security::{Finding, FindingKind, FindingStatus};
 
 use super::device_write::{self, DeviceJob};
+use super::findings_write::{self, SecurityJob};
 use super::rollup::{floor_minute, prune, rollup_range, MINUTE_MS};
 use super::wifi_write::{self, WifiJob};
 use super::{profile_str, NOTE_STOPPED};
@@ -162,6 +164,8 @@ pub(crate) enum WriterJob {
     Device(DeviceJob),
     /// Wi-Fi scan tables; one transaction per job.
     Wifi(WifiJob),
+    /// Findings tables; one transaction per job.
+    Security(SecurityJob),
 }
 
 /// Shown in logs: the kind and ids only. Setting values, device and Wi-Fi
@@ -201,6 +205,7 @@ impl fmt::Debug for WriterJob {
                 .finish(),
             WriterJob::Device(_) => f.write_str("Device(<redacted>)"),
             WriterJob::Wifi(_) => f.write_str("Wifi(<redacted>)"),
+            WriterJob::Security(_) => f.write_str("Security(<redacted>)"),
         }
     }
 }
@@ -348,6 +353,38 @@ impl StoreWriter {
     /// variant name only.
     pub fn wifi_job(&self, job: WifiJob) {
         self.try_send(Msg::Job(WriterJob::Wifi(job)), "wifi_job");
+    }
+
+    /// Stores one check's findings and its time, in one transaction. Status
+    /// and first-seen of known findings are kept. Non-blocking.
+    pub fn record_findings(&self, network_id: &str, checked_ms: i64, findings: Vec<Finding>) {
+        self.try_send(
+            Msg::Job(WriterJob::Security(SecurityJob::RecordFindings {
+                network_id: network_id.to_string(),
+                checked_ms,
+                findings,
+            })),
+            "record_findings",
+        );
+    }
+
+    /// Marks one finding Open, Known or Ignored. Non-blocking.
+    pub fn set_finding_status(
+        &self,
+        network_id: &str,
+        kind: FindingKind,
+        target: &str,
+        status: FindingStatus,
+    ) {
+        self.try_send(
+            Msg::Job(WriterJob::Security(SecurityJob::SetStatus {
+                network_id: network_id.to_string(),
+                kind,
+                target: target.to_string(),
+                status,
+            })),
+            "set_finding_status",
+        );
     }
 
     /// Blocks until every batch sent before this call has been processed.
@@ -506,6 +543,7 @@ impl Worker {
             }
             WriterJob::Device(j) => device_write::apply(&mut self.conn, j),
             WriterJob::Wifi(j) => wifi_write::apply(&mut self.conn, j),
+            WriterJob::Security(j) => findings_write::apply(&mut self.conn, j),
         };
         if let Err(e) = result {
             tracing::warn!(error = %e, ?job, "writer job failed");
