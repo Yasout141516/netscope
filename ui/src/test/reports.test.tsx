@@ -160,3 +160,55 @@ test('a provider name that failed to save is sent again on the next blur', async
   await vi.waitFor(() => expect(calls('set_isp_name')).toBe(2));
   expect(callArgs('set_isp_name')[1]).toEqual({ name: 'Zeta Net' });
 });
+
+/** A provider save that takes a moment; `order` records when it finished. */
+function slowProviderSave(order: string[]) {
+  let name = 'Acme Broadband';
+  mockInvoke('get_settings', () => ({ theme: 'Graphite', density: 'Comfortable', isp_name: name }));
+  mockInvoke(
+    'set_isp_name',
+    (a: { name: string } | undefined) =>
+      new Promise((r) =>
+        setTimeout(() => {
+          name = (a?.name ?? '').trim();
+          order.push('saved');
+          r(name);
+        }, 50),
+      ),
+  );
+  mockInvoke('get_isp_report', () => ispReportFixture({ plain_text: `NetScope summary for ${name}.` }));
+}
+
+test('Export PDF straight after typing a provider waits for the name to be saved', async () => {
+  const order: string[] = [];
+  slowProviderSave(order);
+  mockInvoke('export_isp_pdf', () => {
+    order.push('export');
+    return 'Saved';
+  });
+  await open();
+  const field = await screen.findByRole('textbox', { name: 'Your provider' });
+  await vi.waitFor(() => expect(field).toHaveValue('Acme Broadband'));
+  await userEvent.clear(field);
+  await userEvent.type(field, 'Zeta Net');
+  await userEvent.click(screen.getByRole('button', { name: /Export PDF/ }));
+  await vi.waitFor(() => expect(order).toContain('export'));
+  expect(order).toEqual(['saved', 'export']);
+  expect(callArgs('set_isp_name')).toEqual([{ name: 'Zeta Net' }]);
+});
+
+test('Copy summary straight after typing a provider copies the new name', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  slowProviderSave([]);
+  await open();
+  const field = await screen.findByRole('textbox', { name: 'Your provider' });
+  await vi.waitFor(() => expect(field).toHaveValue('Acme Broadband'));
+  await userEvent.clear(field);
+  await userEvent.type(field, 'Zeta Net');
+  await userEvent.click(screen.getByRole('button', { name: /Copy summary/ }));
+  await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenCalledWith('NetScope summary for Zeta Net.');
+  expect(await within(inspector()).findByText('Copied')).toBeInTheDocument();
+});

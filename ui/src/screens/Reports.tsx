@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import type { FormEvent, Ref } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
 import { Inspector } from '../components/Inspector';
@@ -9,6 +10,7 @@ import { useHotkeys } from '../components/useHotkeys';
 import { errorText, localTzOffsetMin, NO_NETWORK_TEXT, useNetwork } from '../ipc/client';
 import {
   INVENTORY_NOT_HOME,
+  REPORT_KEYS,
   useExportInventoryCsv,
   useExportInventoryPdf,
   useExportIspPdf,
@@ -17,7 +19,7 @@ import {
   useSetIspName,
   useSettings,
 } from '../ipc/reports';
-import type { ExportOutcome, ReportPeriod } from '../ipc/reports';
+import type { ExportOutcome, IspReport as IspReportData, ReportPeriod } from '../ipc/reports';
 import { InventoryReport } from '../report/InventoryReport';
 import { IspReport } from '../report/IspReport';
 import { reportDate, reportDay } from '../report/format';
@@ -26,6 +28,8 @@ import styles from './Reports.module.css';
 
 type Kind = 'isp' | 'inventory';
 type Notice = { tone: 'info' | 'bad'; text: string } | null;
+/** Lets an export or copy wait for a provider name that is still being saved. */
+type ProviderHandle = { settle: () => Promise<void> };
 
 const PERIODS: { value: ReportPeriod; label: string }[] = [
   { value: 'Days7', label: 'Last 7 days' },
@@ -41,6 +45,11 @@ export function Reports() {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  const qc = useQueryClient();
+  const provider = useRef<ProviderHandle>(null);
+  /** Saves a provider name not yet saved and waits for any save in flight, and for the reports it rebuilds. */
+  const settleProvider = () => provider.current?.settle() ?? Promise.resolve();
 
   const isp = useIspReport(period);
   const inventory = useInventory();
@@ -74,19 +83,25 @@ export function Reports() {
     return true;
   };
 
-  const exportPdf = () => {
+  const exportPdf = async () => {
     if (!ready || !start()) return;
-    if (kind === 'isp') exportIsp.mutate(period, handlers);
-    else exportInvPdf.mutate(undefined, handlers);
+    if (kind === 'isp') {
+      // Rust reads the provider's name from the settings: a name just typed must be saved first.
+      await settleProvider();
+      exportIsp.mutate(period, handlers);
+    } else exportInvPdf.mutate(undefined, handlers);
   };
   const exportCsv = () => {
     if (!list || !start()) return;
     exportInvCsv.mutate(undefined, handlers);
   };
-  const copySummary = () => {
+  const copySummary = async () => {
     if (kind !== 'isp' || !report) return;
+    await settleProvider();
+    // The report rebuilt with a name just saved; the one rendered may predate it.
+    const latest = qc.getQueryData<IspReportData | null>(REPORT_KEYS.isp(period, network?.network_id ?? null)) ?? report;
     navigator.clipboard
-      .writeText(report.plain_text)
+      .writeText(latest.plain_text)
       .then(() => {
         setNotice(null);
         setCopied(true);
@@ -95,7 +110,7 @@ export function Reports() {
       })
       .catch(() => setNotice({ tone: 'bad', text: "Couldn't copy the summary." }));
   };
-  useHotkeys({ e: exportPdf, c: copySummary });
+  useHotkeys({ e: () => void exportPdf(), c: () => void copySummary() });
 
   const pick = (k: Kind) => {
     setKind(k);
@@ -175,15 +190,15 @@ export function Reports() {
             </dd>
           </dl>
 
-          {kind === 'isp' && <ProviderField />}
+          {kind === 'isp' && <ProviderField handle={provider} />}
 
           <div className={styles.actions}>
-            <Button variant="primary" disabled={busy || !ready} onClick={exportPdf}>
+            <Button variant="primary" disabled={busy || !ready} onClick={() => void exportPdf()}>
               {busy ? 'Exporting\u2026' : 'Export PDF'} <Kbd>E</Kbd>
             </Button>
             {kind === 'isp' ? (
               <div className={styles.copyRow}>
-                <Button disabled={!report} onClick={copySummary}>
+                <Button disabled={!report} onClick={() => void copySummary()}>
                   Copy summary <Kbd>C</Kbd>
                 </Button>
                 <span aria-live="polite" className={styles.copied}>
@@ -245,35 +260,46 @@ function PreviewBody({ kind, report, list, label, generatedMs, error, loading }:
   return <p className={styles.note}>{NO_NETWORK_TEXT}</p>;
 }
 
-/** The provider's name for the complaint; saved on blur and Enter. */
-function ProviderField() {
+/**
+ * The provider's name for the complaint; saved on blur and Enter. `handle.settle` saves a name not
+ * yet sent and resolves once the save in flight has finished (saved or not) and the reports are rebuilt.
+ */
+function ProviderField({ handle }: { handle: Ref<ProviderHandle> }) {
   const settings = useSettings();
   const save = useSetIspName();
   const saved = settings.data?.isp_name ?? '';
   const [draft, setDraft] = useState(saved);
   const sent = useRef(saved);
+  const pending = useRef<Promise<void> | null>(null);
   useEffect(() => {
     setDraft(saved);
     sent.current = saved;
   }, [saved]);
 
-  const commit = () => {
-    if (draft === sent.current) return;
+  const commit = (): Promise<void> => {
+    if (draft === sent.current) return pending.current ?? Promise.resolve();
     sent.current = draft;
-    save.mutate(draft, {
-      onSuccess: (clean) => {
+    // mutateAsync resolves after the hook's onSuccess, which waits for the reports to refetch.
+    const p = save.mutateAsync(draft).then(
+      (clean) => {
         sent.current = clean;
         setDraft(clean);
       },
-      // Not saved: blurring again retries.
-      onError: () => {
+      // Not saved: blurring again retries. The error shows under the field.
+      () => {
         sent.current = saved;
       },
+    );
+    pending.current = p;
+    void p.finally(() => {
+      if (pending.current === p) pending.current = null;
     });
+    return p;
   };
+  useImperativeHandle(handle, () => ({ settle: commit }));
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    commit();
+    void commit();
   };
 
   return (
@@ -287,7 +313,7 @@ function ProviderField() {
         placeholder="e.g. Acme Broadband"
         autoComplete="off"
         onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
+        onBlur={() => void commit()}
       />
       {save.isError && <p role="alert" className={styles.error}>{errorText(save.error)}</p>}
     </form>
