@@ -2,14 +2,14 @@
 
 use serde::Serialize;
 
+use crate::store::HOUR_MS;
+
 /// A minute with more than this fraction of samples lost counts as an outage.
 pub const DOWN_LOSS: f64 = 0.20;
 /// Evening band, local hours: start inclusive, end exclusive.
 pub const EVENING: (u8, u8) = (19, 23);
 /// Daytime band, local hours: start inclusive, end exclusive.
 pub const DAYTIME: (u8, u8) = (9, 17);
-
-const HOUR_MS: i64 = 3_600_000;
 
 /// `v` in ascending order (total order, so NaN sorts last).
 pub(crate) fn sorted(mut v: Vec<f64>) -> Vec<f64> {

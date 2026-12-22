@@ -9,7 +9,7 @@ use netscope_core::model::{MonitorHealth, Profile, Range};
 use netscope_core::monitor::system_clock;
 use netscope_core::store::{
     chart_from_samples, Diagnosis, IncidentRow, MonitorWeek, Overview, ReadPool, StoreError,
-    StoreHealth, StoreWriter,
+    StoreHealth, StoreWriter, HOUR_MS, WEEK_MS,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -153,8 +153,7 @@ pub async fn get_overview_impl(state: &AppState, range: Range) -> Result<Overvie
 }
 
 /// How far back the Monitor week may start before the window is reset.
-const MAX_WEEK_AGE_MS: i64 = 8 * 24 * 3_600_000;
-const WEEK_MS: i64 = 168 * 3_600_000;
+const MAX_WEEK_AGE_MS: i64 = 8 * 24 * HOUR_MS;
 /// Largest UTC offset in use is +14:00; the lowest is -12:00.
 pub(crate) const MAX_TZ_OFFSET_MIN: i32 = 840;
 
@@ -1151,7 +1150,7 @@ mod tests {
     #[test]
     fn monitor_window_clamps_the_offset_and_bounds_the_start() {
         let now = 10_000_000_000_000;
-        let day = 24 * 3_600_000;
+        let day = 24 * HOUR_MS;
         assert_eq!(
             monitor_window(now - 6 * day, 99_999, now),
             (now - 6 * day, 840)
@@ -1162,9 +1161,9 @@ mod tests {
         assert_eq!(monitor_window(now - 8 * day, 0, now).0, now - 8 * day);
         assert_eq!(
             monitor_window(now - 8 * day - 1, 0, now).0,
-            now - 168 * 3_600_000
+            now - WEEK_MS
         );
-        assert_eq!(monitor_window(now + 1, 0, now).0, now - 168 * 3_600_000);
+        assert_eq!(monitor_window(now + 1, 0, now).0, now - WEEK_MS);
         assert_eq!(monitor_window(now, 0, now).0, now);
     }
 
@@ -1193,7 +1192,7 @@ mod tests {
         let now_ms = system_clock()();
         seed_two_minutes(&fx.state, now_ms);
         fx.state.set_current_network(Some("a".into()));
-        let day = 24 * 3_600_000;
+        let day = 24 * HOUR_MS;
         // Within 8 days: used as sent.
         let from = now_ms - 6 * day;
         let ok = get_monitor_week_impl(&fx.state, from, 60).await.unwrap();
@@ -1202,7 +1201,7 @@ mod tests {
         // Older than 8 days, or in the future: the last 168 hours.
         for bad in [now_ms - 30 * day, now_ms + day] {
             let w = get_monitor_week_impl(&fx.state, bad, 99_999).await.unwrap();
-            assert!((now_ms - 168 * 3_600_000 - w.from_ms).abs() < 60_000);
+            assert!((now_ms - WEEK_MS - w.from_ms).abs() < 60_000);
             assert_eq!(w.cells.len(), 168);
         }
     }

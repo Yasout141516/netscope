@@ -12,9 +12,8 @@ use crate::report::{
 use super::diag_read::incident_verdict_sync;
 use super::history_read::{incident_minute_span, INTERNET_P95_SQL};
 use super::read::{incident_row, IncidentRow, ReadPool, INCIDENT_COLS};
+use super::rollup::DAY_MS;
 use super::StoreError;
-
-const DAY_MS: i64 = 86_400_000;
 
 /// Hours (local clock hours at the request's offset) with at least one router,
 /// internet or DNS minute that measured something. The ISP hop alone does not
@@ -196,9 +195,7 @@ mod tests {
     use super::*;
     use crate::report::{Exclusion, ReportPeriod};
     use crate::store::open_store;
-
-    const HOUR: i64 = 3_600_000;
-    const MIN: i64 = 60_000;
+    use crate::store::rollup::{HOUR_MS as HOUR, MINUTE_MS as MIN};
     const NOW: i64 = 1_700_000_000_000 - 1_700_000_000_000 % HOUR + 40 * 24 * HOUR;
 
     struct Fixture {

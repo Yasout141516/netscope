@@ -5,6 +5,9 @@ use crate::history::{nearest_rank, sorted};
 use rusqlite::{params, Connection};
 
 pub(crate) const DAY_MS: i64 = 86_400_000;
+pub const HOUR_MS: i64 = 3_600_000;
+/// The Monitor's week: 168 hours.
+pub const WEEK_MS: i64 = 168 * HOUR_MS;
 pub(crate) const MINUTE_MS: i64 = 60_000;
 pub(crate) const SAMPLE_RETENTION_MS: i64 = 7 * DAY_MS;
 const ROLLUP_RETENTION_MS: i64 = 90 * DAY_MS;

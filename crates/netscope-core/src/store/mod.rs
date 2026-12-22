@@ -28,7 +28,7 @@ pub use device_write::{DeviceEvent, DeviceJob, DeviceUpsert, Rotation, ScanRecor
 pub use diag_read::{chart_from_samples, Chart, Diagnosis};
 pub use history_read::{MonitorWeek, WeekCell, WeekEvent};
 pub use read::{IncidentRow, LayerRow, Overview, ReadPool, Unit};
-pub use rollup::{prune, rollup_minute};
+pub use rollup::{prune, rollup_minute, HOUR_MS, WEEK_MS};
 pub use wifi_read::{StoredScan, WifiEvent};
 pub use wifi_write::{ScanRun, WifiJob};
 pub use writer::{IncidentOp, RetryBuffer, StoreHealth, StoreWriter, WriteBatch};

@@ -11,9 +11,9 @@ use crate::history::{
 
 use super::diag_read::incident_verdict_sync;
 use super::read::{incident_row, IncidentRow, ReadPool, INCIDENT_COLS};
+use super::rollup::{HOUR_MS, WEEK_MS};
 use super::StoreError;
 
-const HOUR_MS: i64 = 3_600_000;
 const WEEK_HOURS: usize = 168;
 const MAX_EVENTS: usize = 100;
 
@@ -115,7 +115,7 @@ fn monitor_week_sync(
         )
         .optional()?
         .ok_or(StoreError::NotFound)?;
-    let to_ms = from_ms + WEEK_HOURS as i64 * HOUR_MS;
+    let to_ms = from_ms + WEEK_MS;
 
     let mut minutes = vec![0u32; WEEK_HOURS];
     {
