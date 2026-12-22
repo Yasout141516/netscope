@@ -12,13 +12,15 @@ IP addresses or MAC addresses here; say "yes" or "no" or describe the setting.
 
 Start steps (run from `D:\netscope-m6`, the M6 worktree):
 
-1. Open Git Bash in the repo folder and run `pnpm -C ui tauri dev`.
+1. Open Git Bash in the repo folder and run `pnpm -C ui tauri dev`. This is the
+   same dev command as in `m1-acceptance.md`.
 2. Note: `E:\pnpm\bin\pnpm.cmd` is currently missing, so from PowerShell
    `& E:/pnpm/bin/pnpm.cmd -C ui tauri dev` fails. Use Git Bash as in step 1, or
    reinstall pnpm.
 3. Running this build upgrades NetScope's database to the M6 version (v6). That is
-   expected. Copy `%APPDATA%\NetScope\netscope.db` first if you want to go back to an
-   earlier build.
+   expected. To go back to an earlier build, first close NetScope fully, including
+   from the tray icon if it is there. Then copy `%APPDATA%\NetScope\netscope.db`
+   together with any `netscope.db-wal` and `netscope.db-shm` files beside it.
 
 For an installed copy, build as in `m4-acceptance.md` (`pnpm -C ui tauri build`).
 
@@ -107,9 +109,10 @@ goes back to "Mark as known" or "Ignore".
 Steps: on a network that is not marked Home (for example, mobile hotspot or a
 public Wi-Fi, or set this network back to not Home in Devices), open Security.
 
-- [ ] PENDING - USER: The text "Security checks run on networks you've marked as
-  home." shows in the alert. The findings and exposure tables are gone. No
-  "Checking…" appears and the header still shows the old check time. Result: PENDING
+- [ ] PENDING - USER: On the non-Home network, the screen shows only the Security
+  heading and the refusal message "Security checks run on networks you've marked as
+  home." There is no check time line, no findings table, no exposure table and no
+  "Checking…". Result: PENDING
 - [ ] PENDING - USER: On the non-Home network, there is no number badge next to
   Security in the sidebar. Result: PENDING
 
