@@ -82,8 +82,11 @@ impl WindowPrinter {
         let Some(old) = self.app.get_webview_window(PRINT_LABEL) else {
             return Ok(());
         };
-        // Destroy, not close: no close-requested round trip.
-        old.destroy().map_err(|e| PdfError::Failed(e.to_string()))?;
+        // Destroy, not close: no close-requested round trip. One already
+        // being destroyed may refuse; waiting for the label still tells.
+        if let Err(e) = old.destroy() {
+            tracing::warn!(error = %e, "earlier print window not destroyed");
+        }
         let waited = Instant::now();
         while self.app.get_webview_window(PRINT_LABEL).is_some() {
             if waited.elapsed() > CLOSE_WAIT {
@@ -132,13 +135,20 @@ impl WindowPrinter {
 }
 
 /// Waits for the print window to say it has rendered. `NothingToPrint` when
-/// it says it had no job; `TimedOut` when it says nothing in time.
+/// it says it had no job; `NotReady` when it says nothing in time.
 async fn wait_ready(ready: &mut oneshot::Receiver<bool>) -> Result<(), PdfError> {
     match tokio::time::timeout(READY_WAIT, ready).await {
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(PdfError::NothingToPrint),
-        _ => Err(PdfError::TimedOut),
+        _ => Err(PdfError::NotReady),
     }
+}
+
+/// Whether a `PrintToPdf` failure leaves the window unfit for the fallback:
+/// after a timeout the print may still be running in it (it can't be
+/// cancelled), so the dialog must come from a fresh window.
+fn retires_window(e: &PdfError) -> bool {
+    matches!(e, PdfError::TimedOut)
 }
 
 /// Shows the print window and opens the system print dialog in it.
@@ -161,10 +171,10 @@ impl PdfPrinter for WindowPrinter {
             let (window, mut ready) = self.open(job).await?;
             match wait_ready(&mut ready).await {
                 Ok(()) => {}
-                Err(PdfError::TimedOut) => {
+                Err(PdfError::NotReady) => {
                     // Kept: the fallback waits on it once more.
                     *lock(&self.unready) = Some(ready);
-                    return Err(PdfError::TimedOut);
+                    return Err(PdfError::NotReady);
                 }
                 // No fallback follows: nothing to show the user.
                 Err(e) => {
@@ -172,7 +182,13 @@ impl PdfPrinter for WindowPrinter {
                     return Err(e);
                 }
             }
-            print_to_pdf(&window, &path, A4).await?;
+            if let Err(e) = print_to_pdf(&window, &path, A4).await {
+                if retires_window(&e) {
+                    // The fallback then builds a fresh window, job set anew.
+                    self.close_built();
+                }
+                return Err(e);
+            }
             self.close_built();
             Ok(())
         })
@@ -183,8 +199,9 @@ impl PdfPrinter for WindowPrinter {
         job: PrintJob,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async move {
-            // Only the window this export built. Without one, build it; that
-            // fails cleanly while an earlier window still holds the label.
+            // Only the window this export built. Without one (never built, or
+            // closed after a PrintToPdf timeout), build it; that fails
+            // cleanly while an earlier window still holds the label.
             let built = lock(&self.built).clone();
             let (window, pending) = match built {
                 Some(window) => {
@@ -223,6 +240,20 @@ mod tests {
         let (tx, mut rx) = oneshot::channel();
         tx.send(true).unwrap();
         assert!(wait_ready(&mut rx).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_page_that_never_answers_is_not_ready() {
+        let (tx, mut rx) = oneshot::channel::<bool>();
+        drop(tx);
+        assert!(matches!(wait_ready(&mut rx).await, Err(PdfError::NotReady)));
+    }
+
+    #[test]
+    fn only_a_print_to_pdf_timeout_retires_the_window() {
+        assert!(retires_window(&PdfError::TimedOut));
+        assert!(!retires_window(&PdfError::Failed("E_FAIL".into())));
+        assert!(!retires_window(&PdfError::NotWebView2));
     }
 
     #[tokio::test]

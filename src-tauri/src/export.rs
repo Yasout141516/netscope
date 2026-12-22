@@ -159,7 +159,8 @@ pub async fn export_pdf_impl(
         tracing::info!(elapsed = ?started.elapsed(), "pdf export saved");
         return Ok(ExportOutcome::Saved);
     };
-    if created {
+    // After a timeout WebView2 may still be writing the file: leave it.
+    if created && !matches!(e, PdfError::TimedOut) {
         let _ = blocking(move || {
             remove_if_empty(&path);
             Ok(())
@@ -623,10 +624,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_print_to_pdf_timeout_leaves_the_file_alone_and_falls_back() {
+        let (dir, state) = home_state();
+        let path = dir.path().join("report.pdf");
+        let printer = FakePrinter::failing(|| PdfError::TimedOut);
+        let r = export_inventory(&state, FakeDialog::answering(Some(path.clone())), &printer).await;
+        assert_eq!(r, Ok(ExportOutcome::PrintDialog));
+        assert_eq!(printer.fallbacks(), 1);
+        assert!(path.exists(), "WebView2 may still be writing it");
+        assert_lock_released(&state);
+    }
+
+    #[tokio::test]
     async fn print_ready_timeout_falls_back_and_releases_the_lock() {
         let (dir, state) = home_state();
         let path = dir.path().join("report.pdf");
-        let timed_out = FakePrinter::failing(|| PdfError::TimedOut);
+        let timed_out = FakePrinter::failing(|| PdfError::NotReady);
         let r = export_inventory(
             &state,
             FakeDialog::answering(Some(path.clone())),

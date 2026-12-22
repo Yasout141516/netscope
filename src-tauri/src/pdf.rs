@@ -31,7 +31,12 @@ pub enum PdfError {
     /// The webview isn't a WebView2 that offers `PrintToPdf`.
     NotWebView2,
     Failed(String),
+    /// `PrintToPdf` gave no answer in time. It cannot be cancelled, so it may
+    /// still be running in that webview and writing the file.
     TimedOut,
+    /// The print page did not say it had rendered in time; nothing was
+    /// printed.
+    NotReady,
     /// The print page had no report to render.
     NothingToPrint,
 }
@@ -44,6 +49,7 @@ impl fmt::Display for PdfError {
             }
             PdfError::Failed(why) => write!(f, "PDF printing failed: {why}"),
             PdfError::TimedOut => f.write_str("PDF printing timed out"),
+            PdfError::NotReady => f.write_str("the print page did not render in time"),
             PdfError::NothingToPrint => f.write_str("the print page had nothing to print"),
         }
     }
@@ -199,6 +205,10 @@ mod tests {
     #[test]
     fn pdf_error_messages_name_the_step() {
         assert_eq!(PdfError::TimedOut.to_string(), "PDF printing timed out");
+        assert_eq!(
+            PdfError::NotReady.to_string(),
+            "the print page did not render in time"
+        );
         assert_eq!(
             PdfError::NotWebView2.to_string(),
             "PDF printing needs a WebView2 that can print to PDF"
