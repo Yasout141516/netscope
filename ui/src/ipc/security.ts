@@ -8,24 +8,41 @@ export type SecurityView = SecurityView_Serialize;
 export type ExposureRow = ExposureRow_Serialize;
 export type { FindingKind, FindingStatus, FindingView };
 
+/** Every network's view; invalidate this to re-read whichever is shown. */
 export const SECURITY_KEY = ['security'] as const;
+/** One network's view. Keyed by network so a reply that lands after a network change stays with its own network. */
+export const securityKey = (networkId: string | null) => [...SECURITY_KEY, networkId] as const;
+
+const useNetworkId = () => useNetwork()?.network_id ?? null;
 
 /** The stored view only; never starts a check. The sidebar badge reads this. */
-export const useSecurityView = () => useQuery({ queryKey: SECURITY_KEY, queryFn: () => commands.getSecurity() });
+export function useSecurityView() {
+  const networkId = useNetworkId();
+  return useQuery({ queryKey: securityKey(networkId), queryFn: () => commands.getSecurity() });
+}
+
+/** Mutation options that put the reply into the view of the network the request was sent on. */
+function useReplyToItsNetwork() {
+  const qc = useQueryClient();
+  const networkId = useNetworkId();
+  return {
+    // Read when the request starts, not when the reply lands.
+    onMutate: () => securityKey(networkId),
+    onSuccess: (view: SecurityView, _: unknown, key: ReturnType<typeof securityKey> | undefined) => {
+      if (key) qc.setQueryData(key, view);
+    },
+  };
+}
 
 export function useRunSecurityCheck() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: () => commands.runSecurityCheck(),
-    onSuccess: (view) => qc.setQueryData(SECURITY_KEY, view),
-  });
+  return useMutation({ mutationFn: () => commands.runSecurityCheck(), ...useReplyToItsNetwork() });
 }
 
 /** The Security screen's view. Runs a check once per network, on mount, when the stored one is missing or stale. */
 export function useSecurity() {
   const query = useSecurityView();
   const run = useRunSecurityCheck();
-  const networkId = useNetwork()?.network_id ?? null;
+  const networkId = useNetworkId();
   // The network a check was last started for; `undefined` before any.
   const startedFor = useRef<string | null | undefined>(undefined);
   const stale = query.data?.stale;
@@ -39,11 +56,10 @@ export function useSecurity() {
 }
 
 export function useSetFindingStatus() {
-  const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ kind, target, status }: { kind: FindingKind; target: string; status: FindingStatus }) =>
       commands.setFindingStatus(kind, target, status),
-    onSuccess: (view) => qc.setQueryData(SECURITY_KEY, view),
+    ...useReplyToItsNetwork(),
   });
 }
 

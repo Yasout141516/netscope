@@ -299,6 +299,24 @@ test('with no stored check the header says so instead of a time', async () => {
   expect(screen.queryByText(/not yet\./)).toBeNull();
 });
 
+test.each([
+  ['a check', 'run_security_check', 'r'],
+  ['a mark', 'set_finding_status', 'm'],
+])('%s that answers after a network change does not show under the new network', async (_, cmd, key) => {
+  await open();
+  await listening('network-changed');
+  // The reply for the old network comes back late.
+  mockInvoke(cmd, () => new Promise((r) => setTimeout(() => r(securityViewFixture({ devices_checked: 7 })), 300)));
+  await userEvent.keyboard(key);
+  await vi.waitFor(() => expect(calls(cmd)).toBe(1));
+  mockInvoke('get_security', () => securityViewFixture({ devices_checked: 3 }));
+  emitEvent('network-changed', net('b'));
+  expect(await screen.findByText(/^Checked 3 devices/)).toBeInTheDocument();
+  await new Promise((r) => setTimeout(r, 400));
+  expect(screen.getByText(/^Checked 3 devices/)).toBeInTheDocument();
+  expect(screen.queryByText(/^Checked 7 devices/)).toBeNull();
+});
+
 test('the badge has a name with context', async () => {
   await open(securityViewFixture({ open_review: 3 }));
   expect(screen.getByRole('link', { name: 'Security 3 to review' })).toBeInTheDocument();
