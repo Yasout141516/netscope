@@ -15,6 +15,7 @@ type Props = {
 };
 
 const HOUR_LABELS = [0, 6, 12, 18, 23];
+const LEGEND = ['Normal', 'Slow', 'Outage', 'NotRecorded'] as const;
 
 export function WeekGrid({ fromMs, cells, outagesOnly, selected, titles, span, onSelect }: Props) {
   const days = Math.ceil(cells.length / 24);
@@ -57,10 +58,10 @@ export function WeekGrid({ fromMs, cells, outagesOnly, selected, titles, span, o
         ];
       })}
       <div className={styles.legend}>
-        {['Normal', 'Slow', 'Outage', 'Not recorded'].map((w) => (
-          <span key={w} className={styles.key}>
-            <span className={`${styles.swatch} ${styles[w === 'Not recorded' ? 'NotRecorded' : w]}`} aria-hidden="true" />
-            {w}
+        {LEGEND.map((s) => (
+          <span key={s} className={styles.key}>
+            <span className={`${styles.swatch} ${styles[s]}`} aria-hidden="true" />
+            {cellWord(s)}
           </span>
         ))}
       </div>

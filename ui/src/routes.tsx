@@ -21,6 +21,9 @@ export const NAV: NavItem[] = [
   { path: '/settings', label: 'Settings', milestone: 8 },
 ];
 
+/** Screens with their own route; the rest of NAV shows the placeholder. */
+const BUILT = new Set(['/', '/devices', '/diagnose', '/wifi', '/monitor', '/reports']);
+
 export function AppRoutes() {
   return (
     <Routes>
@@ -30,7 +33,7 @@ export function AppRoutes() {
       <Route path="/wifi" element={<Wifi />} />
       <Route path="/monitor" element={<Monitor />} />
       <Route path="/reports" element={<Reports />} />
-      {NAV.filter((n) => n.milestone !== null && n.path !== '/diagnose' && n.path !== '/devices' && n.path !== '/wifi' && n.path !== '/monitor' && n.path !== '/reports').map((n) => (
+      {NAV.filter((n) => !BUILT.has(n.path)).map((n) => (
         <Route key={n.path} path={n.path} element={<Placeholder item={n} />} />
       ))}
     </Routes>

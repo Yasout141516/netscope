@@ -1,22 +1,18 @@
+import type { CellState } from '../ipc/bindings';
 import { dayMonth } from './overviewFormat';
 
 type EventLike = { incident: { end_ms?: number | null; notes?: string | null }; outage: boolean };
 type WeekLike = { recording_since_ms: number | null; events: EventLike[] };
 
-export function cellWord(state: string): string {
-  switch (state) {
-    case 'Outage':
-      return 'Outage';
-    case 'Slow':
-      return 'Slow';
-    case 'Normal':
-      return 'Normal';
-    case 'NotRecorded':
-      return 'Not recorded';
-    default:
-      return 'Future';
-  }
-}
+const CELL_WORD: Record<CellState, string> = {
+  Outage: 'Outage',
+  Slow: 'Slow',
+  Normal: 'Normal',
+  NotRecorded: 'Not recorded',
+  Future: 'Future',
+};
+
+export const cellWord = (state: string): string => CELL_WORD[state as CellState] ?? 'Future';
 
 /** The start of hour cell `index` in a week that begins at local midnight `fromMs`, by local date and hour. */
 export function hourStart(fromMs: number, index: number): number {
@@ -66,15 +62,11 @@ export function eventStatus(e: EventLike): 'Ongoing' | 'Outage' | 'Slow' {
   return e.outage ? 'Outage' : 'Slow';
 }
 
-export function cutShortText(notes: string | null | undefined): string | null {
-  switch (notes) {
-    case 'asleep':
-      return 'Ended when the PC went to sleep.';
-    case 'network changed':
-      return 'Ended when the PC changed networks.';
-    case 'monitor stopped':
-      return 'Ended when NetScope stopped.';
-    default:
-      return null;
-  }
-}
+/** By close note; a Map, so a note never matches an inherited key. */
+const CUT_SHORT = new Map([
+  ['asleep', 'Ended when the PC went to sleep.'],
+  ['network changed', 'Ended when the PC changed networks.'],
+  ['monitor stopped', 'Ended when NetScope stopped.'],
+]);
+
+export const cutShortText = (notes: string | null | undefined): string | null => CUT_SHORT.get(notes ?? '') ?? null;
