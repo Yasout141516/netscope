@@ -51,23 +51,36 @@ export function Reports() {
 
   const report = isp.data ?? null;
   const list = inventory.data ?? null;
+  const active = kind === 'isp' ? isp : inventory;
   const notHome = inventory.isError && errorText(inventory.error) === INVENTORY_NOT_HOME;
   const devices = list ? list.devices.filter((d) => !d.hidden).length : 0;
-  const ready = kind === 'isp' ? report !== null : list !== null;
+  const ready = active.data != null;
+  // `busy` only updates on the next render: this stops a second E in the same tick.
+  const inFlight = useRef(false);
 
   const outcome = (o: ExportOutcome) => setNotice(o === 'PrintDialog' ? { tone: 'info', text: FALLBACK_TEXT } : null);
   const failed = (e: unknown) => setNotice({ tone: 'bad', text: errorText(e) });
-  const handlers = { onSuccess: outcome, onError: failed };
+  const handlers = {
+    onSuccess: outcome,
+    onError: failed,
+    onSettled: () => {
+      inFlight.current = false;
+    },
+  };
+  const start = () => {
+    if (busy || inFlight.current) return false;
+    inFlight.current = true;
+    setNotice(null);
+    return true;
+  };
 
   const exportPdf = () => {
-    if (busy || !ready) return;
-    setNotice(null);
+    if (!ready || !start()) return;
     if (kind === 'isp') exportIsp.mutate(period, handlers);
     else exportInvPdf.mutate(undefined, handlers);
   };
   const exportCsv = () => {
-    if (busy || kind !== 'inventory' || !list) return;
-    setNotice(null);
+    if (!list || !start()) return;
     exportInvCsv.mutate(undefined, handlers);
   };
   const copySummary = () => {
@@ -131,8 +144,8 @@ export function Reports() {
               list={list}
               label={network?.label ?? 'this network'}
               generatedMs={inventory.dataUpdatedAt}
-              error={kind === 'isp' ? (isp.isError ? errorText(isp.error) : null) : inventory.isError ? errorText(inventory.error) : null}
-              loading={kind === 'isp' ? isp.isPending : inventory.isPending}
+              error={active.isError ? errorText(active.error) : null}
+              loading={active.isPending}
             />
           </section>
         </div>
@@ -247,7 +260,16 @@ function ProviderField() {
   const commit = () => {
     if (draft === sent.current) return;
     sent.current = draft;
-    save.mutate(draft, { onSuccess: (clean) => { sent.current = clean; setDraft(clean); } });
+    save.mutate(draft, {
+      onSuccess: (clean) => {
+        sent.current = clean;
+        setDraft(clean);
+      },
+      // Not saved: blurring again retries.
+      onError: () => {
+        sent.current = saved;
+      },
+    });
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();

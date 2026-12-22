@@ -1,4 +1,4 @@
-﻿import { render, screen, within } from '@testing-library/react';
+﻿import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { App } from '../App';
@@ -131,4 +131,35 @@ test('a devices event refetches the inventory; an incident event refetches only 
   emitEvent('incident', { Opened: {} });
   await vi.waitFor(() => expect(count('get_isp_report')).toBeGreaterThan(isp));
   expect(count('get_inventory')).toBe(afterDevices);
+});
+
+test('two E presses in the same tick start one export', async () => {
+  await open();
+  mockInvoke('export_isp_pdf', () => new Promise((r) => setTimeout(() => r('Saved'), 50)));
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e' }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e' }));
+  });
+  await vi.waitFor(() => expect(calls('export_isp_pdf')).toHaveLength(1));
+  await new Promise((r) => setTimeout(r, 100));
+  expect(calls('export_isp_pdf')).toHaveLength(1);
+});
+
+test('a provider name that failed to save is sent again on the next blur', async () => {
+  let fail = true;
+  mockInvoke('set_isp_name', (a: { name: string } | undefined) => {
+    if (fail) return new Error("Couldn't save.");
+    return (a?.name ?? '').trim();
+  });
+  await open();
+  const field = await screen.findByRole('textbox', { name: 'Your provider' });
+  await userEvent.clear(field);
+  await userEvent.type(field, 'Zeta Net');
+  await userEvent.tab();
+  expect(await screen.findByText("Couldn't save.")).toBeInTheDocument();
+  fail = false;
+  await userEvent.click(field);
+  await userEvent.tab();
+  await vi.waitFor(() => expect(calls('set_isp_name')).toHaveLength(2));
+  expect(calls('set_isp_name')[1][1]).toEqual({ name: 'Zeta Net' });
 });
