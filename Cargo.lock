@@ -2286,6 +2286,7 @@ dependencies = [
  "chrono",
  "log",
  "netscope-core",
+ "rusqlite",
  "serde",
  "serde_json",
  "specta",

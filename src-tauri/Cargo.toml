@@ -44,4 +44,6 @@ windows62 = { package = "windows", version = "0.62" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Tests break a table with a trigger to stand in for a failed writer job.
+rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

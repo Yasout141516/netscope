@@ -31,6 +31,7 @@ const NO_ROUTER: &str = "Couldn't find your router in the scan.";
 const CANT_MARK: &str = "This finding can't be marked.";
 const COULDNT_READ: &str = "Couldn't read security results.";
 const COULDNT_OPEN: &str = "Couldn't open your router's page.";
+const COULDNT_SAVE: &str = "Couldn't save that. Try again.";
 /// A check older than this is stale: the screen runs a new one on open.
 const STALE_AFTER_MS: i64 = HOUR_MS;
 
@@ -294,37 +295,81 @@ pub async fn set_finding_status_impl(
     status: FindingStatus,
 ) -> Result<SecurityView, String> {
     let id = home_network(state)?;
-    let mut record = state
+    let record = state
         .reads
         .security_record(&id)
         .await
         .map_err(read_failed)?;
-    let finding = record
-        .as_mut()
-        .and_then(|r| {
-            r.findings
-                .iter_mut()
-                .find(|f| f.finding.kind == kind && f.finding.target == target)
-        })
-        .filter(|f| f.finding.severity != Severity::Ok)
-        .ok_or_else(|| CANT_MARK.to_string())?;
+    let was = stored_status(record.as_ref(), kind, &target, |f| {
+        f.finding.severity != Severity::Ok
+    })
+    .ok_or_else(|| CANT_MARK.to_string())?;
     // A new device is approved exactly when its finding is Known. Leaving
     // Known, to Open or Ignored, takes the approval back, or the next check
     // would skip the device for good and the row would vanish with no undo.
-    if kind == FindingKind::UnknownDevice {
-        let known = status == FindingStatus::Known;
-        if known || finding.status == FindingStatus::Known {
-            set_device_known_impl(state, &finding.finding.target, known).await?;
-        }
+    let approval = (kind == FindingKind::UnknownDevice)
+        .then_some(status == FindingStatus::Known)
+        .filter(|&known| known || was == FindingStatus::Known);
+
+    // The writer may drop a job (a full queue) or fail it, and only logs
+    // that, so the reply is built from what the store holds afterwards.
+    mark(state, &id, kind, &target, status).await;
+    let record = state
+        .reads
+        .security_record(&id)
+        .await
+        .map_err(read_failed)?;
+    if stored_status(record.as_ref(), kind, &target, |_| true) != Some(status) {
+        tracing::warn!(?kind, "a finding mark didn't save");
+        return Err(COULDNT_SAVE.to_string());
     }
+    // The device after the finding: when the approval doesn't save, the
+    // finding goes back to what it was, so the two never disagree silently.
+    let approved = match approval {
+        Some(known) => set_device_known_impl(state, &target, known)
+            .await
+            .map(|()| Some(known)),
+        None => Ok(None),
+    };
+    let list = read_devices(state, &id).await;
+    let agrees = match (&approved, &list) {
+        (Ok(None), _) => true,
+        (Ok(Some(known)), Ok(list)) => list
+            .devices
+            .iter()
+            .any(|d| d.mac == target && d.known == *known),
+        _ => false,
+    };
+    if !agrees {
+        tracing::warn!("a device approval didn't save; putting its finding back");
+        mark(state, &id, kind, &target, was).await;
+        let e = approved.err().or_else(|| list.err());
+        return Err(e.unwrap_or_else(|| COULDNT_SAVE.to_string()));
+    }
+    Ok(view_from(&list?, record))
+}
+
+/// Queues a finding's status and waits for the writer to take it.
+async fn mark(state: &AppState, id: &str, kind: FindingKind, target: &str, status: FindingStatus) {
     write_through(state, |s| {
-        s.writer.set_finding_status(&id, kind, &target, status)
+        s.writer.set_finding_status(id, kind, target, status)
     })
     .await;
-    // The record just read, with the one status the write changed.
-    finding.status = status;
-    let list = read_devices(state, &id).await?;
-    Ok(view_from(&list, record))
+}
+
+/// The stored status of finding `(kind, target)`, when it passes `keep`.
+fn stored_status(
+    record: Option<&SecurityRecord>,
+    kind: FindingKind,
+    target: &str,
+    keep: impl Fn(&StoredFinding) -> bool,
+) -> Option<FindingStatus> {
+    record?
+        .findings
+        .iter()
+        .find(|f| f.finding.kind == kind && f.finding.target == target)
+        .filter(|f| keep(f))
+        .map(|f| f.status)
 }
 
 pub async fn open_router_page_impl(state: &AppState, opener: &dyn UrlOpener) -> Result<(), String> {
@@ -464,7 +509,7 @@ mod tests {
     }
 
     struct Fx {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         state: AppState,
         lan: Arc<FakeLan>,
     }
@@ -480,11 +525,7 @@ mod tests {
         });
         state.set_current_network(Some(NET.into()));
         state.set_network_status(home_status(NET, Profile::Home));
-        Fx {
-            _dir: dir,
-            state,
-            lan,
-        }
+        Fx { dir, state, lan }
     }
 
     /// What the next device scan finds.
@@ -869,6 +910,78 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status_of(&v), Some(FindingStatus::Ignored));
+    }
+
+    /// Every later write to `column` of `table` fails, as a failed writer
+    /// job does; a job dropped from a full queue leaves the store the same.
+    fn break_writes(fx: &Fx, table: &str, column: &str) {
+        let c = rusqlite::Connection::open(fx.dir.path().join("netscope.db")).unwrap();
+        c.execute_batch(&format!(
+            "CREATE TRIGGER broken_{table} BEFORE UPDATE OF {column} ON {table} \
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;"
+        ))
+        .unwrap();
+    }
+
+    const COULDNT_SAVE_MARK: &str = "Couldn't save that. Try again.";
+
+    #[tokio::test]
+    async fn a_mark_that_did_not_save_is_an_error_not_the_new_status() {
+        let fx = home_fx();
+        run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        let dev = format_mac(mac(20));
+        break_writes(&fx, "findings", "status");
+        for (kind, status) in [
+            (FindingKind::PortTelnet, FindingStatus::Ignored),
+            (FindingKind::UnknownDevice, FindingStatus::Known),
+        ] {
+            assert_eq!(
+                set_finding_status_impl(&fx.state, kind, dev.clone(), status).await,
+                Err(COULDNT_SAVE_MARK.to_string()),
+                "{kind:?}"
+            );
+        }
+        let v = view_of(&fx).await;
+        assert!(v
+            .findings
+            .iter()
+            .filter(|f| f.target == dev)
+            .all(|f| f.status == FindingStatus::Open));
+        // The finding didn't save, so the device wasn't approved either.
+        let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
+        assert!(!list.devices.iter().find(|d| d.mac == dev).unwrap().known);
+    }
+
+    #[tokio::test]
+    async fn a_device_approval_that_did_not_save_leaves_the_finding_as_it_was() {
+        let fx = home_fx();
+        run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        let dev = format_mac(mac(20));
+        break_writes(&fx, "devices", "known");
+        assert_eq!(
+            set_finding_status_impl(
+                &fx.state,
+                FindingKind::UnknownDevice,
+                dev.clone(),
+                FindingStatus::Known
+            )
+            .await,
+            Err(COULDNT_SAVE_MARK.to_string())
+        );
+        // Not Known on a device that isn't approved: the two still agree.
+        let v = view_of(&fx).await;
+        let f = v
+            .findings
+            .iter()
+            .find(|f| f.kind == FindingKind::UnknownDevice && f.target == dev)
+            .unwrap();
+        assert_eq!(f.status, FindingStatus::Open);
+        let list = fx.state.reads.devices(NET, system_clock()()).await.unwrap();
+        assert!(!list.devices.iter().find(|d| d.mac == dev).unwrap().known);
     }
 
     #[tokio::test]
