@@ -111,7 +111,11 @@ pub fn evaluate(facts: &SecurityFacts) -> Vec<Finding> {
                         ..FindingDetail::default()
                     },
                 ));
-                for m in mappings.iter().filter(|m| mapping_is_risky(m, &gw.ip)) {
+                // A disabled rule forwards nothing, so it is not blamed.
+                for m in mappings
+                    .iter()
+                    .filter(|m| m.enabled && mapping_is_risky(m, &gw.ip))
+                {
                     let target = format!("{}:{}", m.protocol.to_lowercase(), m.external_port);
                     out.push(finding(
                         FindingKind::UpnpMapping,
@@ -739,6 +743,18 @@ mod tests {
         let f = evaluate(&fx);
         assert!(of_kind(&f, FindingKind::PortTelnet).is_empty());
         assert_eq!(one(&f, FindingKind::PortsOk).severity, Severity::Ok);
+    }
+
+    #[test]
+    fn a_disabled_mapping_is_not_blamed() {
+        let mut off = mapping_on(2323, "192.168.1.9", 23);
+        off.enabled = false;
+        let on = mapping_on(3389, "192.168.1.9", 3389);
+        let f = evaluate(&with_gateway(Some(UpnpResult::Found {
+            mappings: vec![off, on],
+            read_failed: false,
+        })));
+        assert_eq!(one(&f, FindingKind::UpnpMapping).target, "tcp:3389");
     }
 
     #[test]
