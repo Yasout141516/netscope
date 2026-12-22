@@ -38,6 +38,7 @@ export const commands = {
 	scanWifi: (options?: InvokeOptions) => __TAURI_INVOKE<WifiView_Serialize>("scan_wifi", undefined, options),
 	openLocationSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_location_settings", undefined, options),
 	getSecurity: (options?: InvokeOptions) => __TAURI_INVOKE<SecurityView_Serialize>("get_security", undefined, options),
+	getSecurityBadge: (options?: InvokeOptions) => __TAURI_INVOKE<number>("get_security_badge", undefined, options),
 	runSecurityCheck: (options?: InvokeOptions) => __TAURI_INVOKE<SecurityView_Serialize>("run_security_check", undefined, options),
 	setFindingStatus: (kind: FindingKind, target: string, status: FindingStatus, options?: InvokeOptions) => __TAURI_INVOKE<SecurityView_Serialize>("set_finding_status", { kind, target, status }, options),
 	openRouterPage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_router_page", undefined, options),

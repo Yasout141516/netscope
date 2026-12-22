@@ -16,7 +16,9 @@ use netscope_core::security::words::copy;
 use netscope_core::security::{
     gateway, present, FindingKind, FindingStatus, SecurityFacts, Severity, UpnpOutcome, WifiFacts,
 };
-use netscope_core::store::{DeviceRow, PortInfo, StoreError, StoredFinding, HOUR_MS};
+use netscope_core::store::{
+    DeviceList, DeviceRow, PortInfo, SecurityRecord, StoreError, StoredFinding, HOUR_MS,
+};
 use serde::Serialize;
 use specta::Type;
 
@@ -160,10 +162,16 @@ fn exposure_row(d: &DeviceRow, findings: &[StoredFinding]) -> Option<ExposureRow
     })
 }
 
+/// Reads the network's devices and last check, and builds the view.
 async fn build_view(state: &AppState, id: &str) -> Result<SecurityView, String> {
-    let now = system_clock()();
     let list = read_devices(state, id).await?;
     let record = state.reads.security_record(id).await.map_err(read_failed)?;
+    Ok(view_from(&list, record))
+}
+
+/// The view of the last check, `record`, over the network's devices.
+fn view_from(list: &DeviceList, record: Option<SecurityRecord>) -> SecurityView {
+    let now = system_clock()();
     let (checked_ms, stored) = match record {
         Some(r) => (Some(r.checked_ms), r.findings),
         None => (None, Vec::new()),
@@ -171,7 +179,7 @@ async fn build_view(state: &AppState, id: &str) -> Result<SecurityView, String> 
     // The devices the rules judged on their ports, and the router among them.
     let shown = || present(&list.devices);
     let has_kind = |k: FindingKind| stored.iter().any(|f| f.finding.kind == k);
-    Ok(SecurityView {
+    SecurityView {
         checked_ms,
         stale: checked_ms.is_none_or(|c| now - c > STALE_AFTER_MS),
         devices_checked: shown().count() as u32,
@@ -185,7 +193,7 @@ async fn build_view(state: &AppState, id: &str) -> Result<SecurityView, String> 
             .count() as u32,
         findings: stored.iter().map(finding_view).collect(),
         exposure: shown().filter_map(|d| exposure_row(d, &stored)).collect(),
-    })
+    }
 }
 
 /// The BSSes of the network this PC is on, when there is a current SSID and a
@@ -211,6 +219,19 @@ pub async fn get_security_impl(state: &AppState) -> Result<SecurityView, String>
     build_view(state, &id).await
 }
 
+/// The sidebar badge: how many of the last check's Review findings are open.
+/// 0 with no network or off a Home network, where there is nothing to badge.
+pub async fn get_security_badge_impl(state: &AppState) -> Result<u32, String> {
+    let Ok(id) = home_network(state) else {
+        return Ok(0);
+    };
+    state
+        .reads
+        .open_review_count(&id)
+        .await
+        .map_err(read_failed)
+}
+
 pub async fn run_security_check_impl(
     state: &AppState,
     upnp: &dyn UpnpProbe,
@@ -223,17 +244,21 @@ pub async fn run_security_check_impl(
     scan_devices_impl(state, SweepScope::Capped).await?;
     regate(state, &id)?;
 
-    let list = read_devices(state, &id).await?;
+    let mut list = read_devices(state, &id).await?;
     let mut facts = SecurityFacts {
-        devices: list.devices,
+        devices: std::mem::take(&mut list.devices),
         wifi: None,
         upnp: UpnpOutcome::Skipped,
     };
     // The router only when this check's scan saw it.
-    if let Some(ip) = facts.gateway().and_then(|g| g.ip.parse::<Ipv4Addr>().ok()) {
-        facts.upnp = upnp.probe(ip).await;
-    }
-    facts.wifi = wifi_facts(state, &id).await;
+    let gateway_ip = facts.gateway().and_then(|g| g.ip.parse::<Ipv4Addr>().ok());
+    let probe = async {
+        match gateway_ip {
+            Some(ip) => upnp.probe(ip).await,
+            None => UpnpOutcome::Skipped,
+        }
+    };
+    (facts.upnp, facts.wifi) = tokio::join!(probe, wifi_facts(state, &id));
     // The probe and the Wi-Fi read take time: still the same Home network?
     regate(state, &id)?;
 
@@ -251,7 +276,15 @@ pub async fn run_security_check_impl(
     );
     let now = system_clock()();
     write_through(state, |s| s.writer.record_findings(&id, now, findings)).await;
-    build_view(state, &id).await
+    // The statuses and first-seen times come from the store; the devices are
+    // the ones just checked.
+    list.devices = facts.devices;
+    let record = state
+        .reads
+        .security_record(&id)
+        .await
+        .map_err(read_failed)?;
+    Ok(view_from(&list, record))
 }
 
 pub async fn set_finding_status_impl(
@@ -261,15 +294,16 @@ pub async fn set_finding_status_impl(
     status: FindingStatus,
 ) -> Result<SecurityView, String> {
     let id = home_network(state)?;
-    let record = state
+    let mut record = state
         .reads
         .security_record(&id)
         .await
         .map_err(read_failed)?;
     let finding = record
+        .as_mut()
         .and_then(|r| {
             r.findings
-                .into_iter()
+                .iter_mut()
                 .find(|f| f.finding.kind == kind && f.finding.target == target)
         })
         .filter(|f| f.finding.severity != Severity::Ok)
@@ -291,7 +325,10 @@ pub async fn set_finding_status_impl(
         s.writer.set_finding_status(&id, kind, &target, status)
     })
     .await;
-    build_view(state, &id).await
+    // The record just read, with the one status the write changed.
+    finding.status = status;
+    let list = read_devices(state, &id).await?;
+    Ok(view_from(&list, record))
 }
 
 pub async fn open_router_page_impl(state: &AppState, opener: &dyn UrlOpener) -> Result<(), String> {
@@ -314,6 +351,11 @@ pub async fn open_router_page_impl(state: &AppState, opener: &dyn UrlOpener) -> 
 #[tauri::command]
 pub async fn get_security(state: tauri::State<'_, AppState>) -> Result<SecurityView, String> {
     get_security_impl(&state).await
+}
+
+#[tauri::command]
+pub async fn get_security_badge(state: tauri::State<'_, AppState>) -> Result<u32, String> {
+    get_security_badge_impl(&state).await
 }
 
 #[tauri::command]
@@ -509,6 +551,27 @@ mod tests {
         // Stored, and the same view comes back on a read.
         assert!(fx.state.reads.security_record(NET).await.unwrap().is_some());
         assert_eq!(view_of(&fx).await, v);
+    }
+
+    #[tokio::test]
+    async fn the_badge_is_the_open_review_count_and_zero_off_home() {
+        let fx = home_fx();
+        assert_eq!(
+            get_security_badge_impl(&fx.state).await,
+            Ok(0),
+            "no check yet"
+        );
+        let v = run_security_check_impl(&fx.state, &FakeUpnp::default())
+            .await
+            .unwrap();
+        assert!(v.open_review >= 2, "router admin and Telnet");
+        assert_eq!(get_security_badge_impl(&fx.state).await, Ok(v.open_review));
+        for profile in [Profile::Unknown, Profile::NotMine] {
+            fx.state.set_network_status(status(profile));
+            assert_eq!(get_security_badge_impl(&fx.state).await, Ok(0));
+        }
+        fx.state.set_current_network(None);
+        assert_eq!(get_security_badge_impl(&fx.state).await, Ok(0));
     }
 
     #[tokio::test]
@@ -920,6 +983,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(v.open_review as usize, reviews.len() - 1);
+        // The reply is what a fresh read gives.
+        assert_eq!(view_of(&fx).await, v);
     }
 
     #[test]

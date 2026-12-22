@@ -31,6 +31,27 @@ impl ReadPool {
         let id = network_id.to_string();
         self.run(move |c| record_sync(c, &id)).await
     }
+
+    /// How many of the latest check's Review findings are still open; 0
+    /// before any check. Reads one number, for the sidebar badge.
+    pub async fn open_review_count(&self, network_id: &str) -> Result<u32, StoreError> {
+        let id = network_id.to_string();
+        self.run(move |c| {
+            let n = c
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM findings f \
+                     JOIN security_checks s \
+                       ON s.network_id = f.network_id AND f.last_seen = s.checked_ms \
+                     WHERE f.network_id = ?1 AND f.severity = ?2 AND f.status = ?3",
+                )?
+                .query_row(
+                    rusqlite::params![id, Severity::Review.as_str(), FindingStatus::Open.as_str()],
+                    |r| r.get(0),
+                )?;
+            Ok(n)
+        })
+        .await
+    }
 }
 
 fn record_sync(c: &Connection, network_id: &str) -> Result<Option<SecurityRecord>, StoreError> {
@@ -294,6 +315,46 @@ mod tests {
                 FindingKind::UpnpOff,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_badge_counts_the_latest_checks_open_review_findings() {
+        let f = fx();
+        let pool = ReadPool::open(&f.path).unwrap();
+        assert_eq!(
+            pool.open_review_count(NET).await.unwrap(),
+            0,
+            "no check yet"
+        );
+        // An older check's Review row and another network's don't count.
+        record(
+            &f,
+            NET,
+            100,
+            vec![finding(FindingKind::WpsOn, "router", Severity::Review)],
+        );
+        record(
+            &f,
+            "other",
+            200,
+            vec![finding(FindingKind::AdminHttp, "router", Severity::Review)],
+        );
+        record(
+            &f,
+            NET,
+            200,
+            vec![
+                finding(FindingKind::AdminHttp, "router", Severity::Review),
+                finding(FindingKind::PortTelnet, MAC, Severity::Review),
+                finding(FindingKind::PortSmb, MAC, Severity::Review),
+                finding(FindingKind::UnknownDevice, MAC, Severity::Info),
+                finding(FindingKind::UpnpOff, "router", Severity::Ok),
+            ],
+        );
+        set(&f, FindingKind::PortSmb, MAC, FindingStatus::Ignored);
+        set(&f, FindingKind::PortTelnet, MAC, FindingStatus::Known);
+        assert_eq!(pool.open_review_count(NET).await.unwrap(), 1);
+        assert_eq!(pool.open_review_count("never").await.unwrap(), 0);
     }
 
     #[tokio::test]

@@ -1,9 +1,10 @@
 //! Findings writes: every job is one transaction on the writer's connection.
 //! Nothing here logs a MAC, an IP, a name or a mapping description.
 
+use std::collections::HashMap;
 use std::fmt;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 
 use crate::security::{Finding, FindingDetail, FindingKind, FindingStatus};
 
@@ -62,9 +63,18 @@ fn record(
     checked_ms: i64,
     findings: &[Finding],
 ) -> rusqlite::Result<()> {
-    let mut existing = conn.prepare_cached(
-        "SELECT status, detail FROM findings WHERE network_id = ?1 AND kind = ?2 AND target = ?3",
-    )?;
+    // Every stored row's status, in one read. Only the grouped private row
+    // needs its detail, to tell whether a MAC is new.
+    let existing: HashMap<(String, String), (String, Option<String>)> = conn
+        .prepare_cached(
+            "SELECT kind, target, status, CASE WHEN kind = ?2 THEN detail END \
+             FROM findings WHERE network_id = ?1",
+        )?
+        .query_map(
+            params![network_id, FindingKind::PrivateDevices.as_str()],
+            |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?))),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
     let mut upsert = conn.prepare_cached(
         "INSERT INTO findings(network_id, kind, target, severity, status, detail, first_seen, last_seen) \
          VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?6) \
@@ -75,21 +85,17 @@ fn record(
     for f in findings {
         let detail = serde_json::to_string(&f.detail)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-        let old: Option<(String, String)> = existing
-            .query_row(params![network_id, f.kind.as_str(), f.target], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
-        let status = match old {
-            None => "open".to_string(),
+        let open = FindingStatus::Open.as_str();
+        let status = match existing.get(&(f.kind.as_str().to_string(), f.target.clone())) {
+            None => open,
             Some((status, old_detail)) => {
                 if f.kind == FindingKind::PrivateDevices
-                    && status != "open"
-                    && has_new_mac(&old_detail, &f.detail)
+                    && status.as_str() != open
+                    && has_new_mac(old_detail.as_deref().unwrap_or_default(), &f.detail)
                 {
-                    "open".to_string()
+                    open
                 } else {
-                    status
+                    status.as_str()
                 }
             }
         };

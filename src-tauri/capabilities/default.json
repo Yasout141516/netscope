@@ -40,6 +40,7 @@
     "allow-scan-wifi",
     "allow-open-location-settings",
     "allow-get-security",
+    "allow-get-security-badge",
     "allow-run-security-check",
     "allow-set-finding-status",
     "allow-open-router-page",

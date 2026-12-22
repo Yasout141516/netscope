@@ -83,6 +83,7 @@ export function resetTauriMock(): void {
   mockInvoke('export_inventory_pdf', 'Saved');
   mockInvoke('export_inventory_csv', 'Saved');
   mockInvoke('get_security', () => securityViewFixture());
+  mockInvoke('get_security_badge', 0);
   mockInvoke('run_security_check', () => securityViewFixture());
   mockInvoke('set_finding_status', () => securityViewFixture());
   mockInvoke('open_router_page', null);

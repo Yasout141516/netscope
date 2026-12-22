@@ -5,7 +5,7 @@ import type { Network } from './client';
 import { DEVICE_KEYS } from './devices';
 import { HISTORY_KEYS } from './history';
 import { REPORT_KEYS } from './reports';
-import { SECURITY_KEY } from './security';
+import { SECURITY_BADGE_KEY, SECURITY_KEY, SECURITY_MUTATION_KEY } from './security';
 import { WIFI_KEYS } from './wifi';
 
 /** Keeps the TanStack cache current from backend events. Returns the unsubscribe. */
@@ -44,11 +44,17 @@ export function startIpcSync(qc: QueryClient): () => void {
         void qc.invalidateQueries({ queryKey: ['incidents'] });
         qc.removeQueries({ queryKey: ['diagnosis'] });
         qc.setQueryData(KEYS.diagnoseProgress, null);
+        // Other networks' security views and badges aren't kept in memory.
+        const elsewhere = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[1] !== next };
+        qc.removeQueries({ queryKey: SECURITY_KEY, ...elsewhere });
+        qc.removeQueries({ queryKey: SECURITY_BADGE_KEY, ...elsewhere });
       }
       qc.setQueryData<Network>(KEYS.network, { ...e.payload, network_id: next });
       void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
       void qc.invalidateQueries({ queryKey: WIFI_KEYS.view });
+      // The profile may have changed: Home or not decides both.
       void qc.invalidateQueries({ queryKey: SECURITY_KEY });
+      void qc.invalidateQueries({ queryKey: SECURITY_BADGE_KEY });
       // The week and the reports are keyed by network: the new network's are read fresh.
       refreshOverview();
     }),
@@ -62,8 +68,11 @@ export function startIpcSync(qc: QueryClient): () => void {
     events.devicesChanged.listen(() => {
       void qc.invalidateQueries({ queryKey: DEVICE_KEYS.list });
       void qc.invalidateQueries({ queryKey: REPORT_KEYS.inventoryAll });
-      // A scan's end (and a rename) changes what the security view lists.
-      void qc.invalidateQueries({ queryKey: SECURITY_KEY });
+      // A scan's end (and a rename) changes what the security view lists. A
+      // check runs a scan of its own, and its reply brings the new view.
+      if (qc.isMutating({ mutationKey: SECURITY_MUTATION_KEY }) === 0) {
+        void qc.invalidateQueries({ queryKey: SECURITY_KEY });
+      }
     }),
     events.deviceScan.listen((e) => qc.setQueryData(DEVICE_KEYS.scanProgress, e.payload)),
   ];

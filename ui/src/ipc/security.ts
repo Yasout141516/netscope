@@ -12,22 +12,45 @@ export type { FindingKind, FindingStatus, FindingView };
 export const SECURITY_KEY = ['security'] as const;
 /** One network's view. Keyed by network so a reply that lands after a network change stays with its own network. */
 export const securityKey = (networkId: string | null) => [...SECURITY_KEY, networkId] as const;
+/** Every network's badge count. */
+export const SECURITY_BADGE_KEY = ['security-badge'] as const;
+const badgeKey = (networkId: string | null) => [...SECURITY_BADGE_KEY, networkId] as const;
+/** Tags the check and the marks, so the device scan a check runs doesn't re-read the view under it. */
+export const SECURITY_MUTATION_KEY = ['security'] as const;
 
-/** The stored view only; never starts a check. The sidebar badge reads this. */
+/** The stored view only; never starts a check. Not read until there is a network. */
 export function useSecurityView() {
   const networkId = useNetworkId();
-  return useQuery({ queryKey: securityKey(networkId), queryFn: () => commands.getSecurity() });
+  return useQuery({ queryKey: securityKey(networkId), queryFn: () => commands.getSecurity(), enabled: networkId !== null });
 }
 
-/** Mutation options that put the reply into the view of the network the request was sent on. */
+/**
+ * The sidebar badge: the open Review count, a read with no device list or copy. 0 off a Home network.
+ * Checks, marks and network changes update it, so focus and device scans don't re-read it.
+ */
+export function useSecurityBadge() {
+  const networkId = useNetworkId();
+  return useQuery({
+    queryKey: badgeKey(networkId),
+    queryFn: () => commands.getSecurityBadge(),
+    enabled: networkId !== null,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** Mutation options that put the reply, and its badge count, with the network the request was sent on. */
 function useReplyToItsNetwork() {
   const qc = useQueryClient();
   const networkId = useNetworkId();
   return {
+    mutationKey: SECURITY_MUTATION_KEY,
     // Read when the request starts, not when the reply lands.
-    onMutate: () => securityKey(networkId),
-    onSuccess: (view: SecurityView, _: unknown, key: ReturnType<typeof securityKey> | undefined) => {
-      if (key) qc.setQueryData(key, view);
+    onMutate: () => ({ networkId }),
+    onSuccess: (view: SecurityView, _: unknown, sent: { networkId: string | null } | undefined) => {
+      if (!sent) return;
+      qc.setQueryData(securityKey(sent.networkId), view);
+      qc.setQueryData(badgeKey(sent.networkId), view.open_review);
     },
   };
 }

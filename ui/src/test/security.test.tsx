@@ -2,7 +2,8 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { App } from '../App';
-import { FIXTURE_NOW_MS, securityViewFixture } from './fixtures';
+import { NO_NETWORK_TEXT } from '../ipc/client';
+import { FIXTURE_NOW_MS, securityViewFixture, statusFixture } from './fixtures';
 import { callArgs, calls, emitEvent, inspector, invoke, listening, mockInvoke } from './tauriMock';
 
 const rowButton = (title: string) => screen.getByRole('button', { name: title });
@@ -20,6 +21,7 @@ afterEach(() => vi.useRealTimers());
 async function open(view = securityViewFixture()) {
   freshClock();
   mockInvoke('get_security', () => view);
+  mockInvoke('get_security_badge', view.open_review);
   render(<App initialPath="/security" />);
   await screen.findByRole('heading', { name: 'Security' });
   await screen.findByRole('button', { name: TELNET });
@@ -199,6 +201,30 @@ test('a network change or a device scan re-reads the view', async () => {
   await vi.waitFor(() => expect(calls('get_security')).toBeGreaterThan(before));
 });
 
+test('a device scan does not re-read the badge, or the view while a check runs', async () => {
+  await open();
+  await listening('devices-changed');
+  const badge = calls('get_security_badge');
+  expect(badge).toBe(1);
+  // The check's own scan reports its devices before the check answers.
+  mockInvoke('run_security_check', () => new Promise((r) => setTimeout(() => r(securityViewFixture({ devices_checked: 7 })), 300)));
+  await userEvent.keyboard('r');
+  await vi.waitFor(() => expect(calls('run_security_check')).toBe(1));
+  const views = calls('get_security');
+  emitEvent('devices-changed', {});
+  expect(await screen.findByText(/^Checked 7 devices/)).toBeInTheDocument();
+  expect(calls('get_security')).toBe(views);
+  expect(calls('get_security_badge')).toBe(badge);
+});
+
+test('with no network yet nothing is read and the screen says so', async () => {
+  mockInvoke('get_status', statusFixture({ network: null }));
+  render(<App initialPath="/security" />);
+  expect(await screen.findByText(NO_NETWORK_TEXT)).toBeInTheDocument();
+  expect(calls('get_security')).toBe(0);
+  expect(calls('get_security_badge')).toBe(0);
+});
+
 const net = (id: string | null) => ({ network_id: id, label: 'HomeNet', profile: 'Home', vpn: false, identity_fallback: false });
 const REFUSAL = 'Security checks run on networks you\u2019ve marked as home.';
 
@@ -207,18 +233,21 @@ test('a refusal after data was cached replaces the tables and the badge', async 
   expect(screen.getByRole('link', { name: /^Security/ })).toHaveTextContent('3');
   await listening('network-changed');
   mockInvoke('get_security', new Error(REFUSAL));
+  mockInvoke('get_security_badge', 0);
   emitEvent('network-changed', net('other'));
   expect(await screen.findByRole('alert')).toHaveTextContent(REFUSAL);
   expect(screen.queryByRole('table')).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Security' })).not.toHaveTextContent('3');
 });
 
-test('network-changed re-reads the security view', async () => {
+test('network-changed re-reads the security view and the badge', async () => {
   await open();
   await listening('network-changed');
   const before = calls('get_security');
+  const badge = calls('get_security_badge');
   emitEvent('network-changed', net('b'));
   await vi.waitFor(() => expect(calls('get_security')).toBeGreaterThan(before));
+  await vi.waitFor(() => expect(calls('get_security_badge')).toBeGreaterThan(badge));
 });
 
 test('after a network change a stale view runs exactly one new check', async () => {

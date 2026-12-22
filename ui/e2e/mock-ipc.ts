@@ -46,6 +46,7 @@ export async function installMockIpc(page: Page, theme = 'graphite', overrides: 
     scan_wifi: wifiFixture(),
     open_location_settings: null,
     get_security: securityViewFixture(),
+    get_security_badge: securityViewFixture().open_review,
     run_security_check: securityViewFixture(),
     set_finding_status: securityViewFixture(),
     open_router_page: null,

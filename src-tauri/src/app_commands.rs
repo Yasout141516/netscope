@@ -33,6 +33,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "scan_wifi",
     "open_location_settings",
     "get_security",
+    "get_security_badge",
     "run_security_check",
     "set_finding_status",
     "open_router_page",

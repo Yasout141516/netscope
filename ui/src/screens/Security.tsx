@@ -6,7 +6,7 @@ import { Kbd } from '../components/Kbd';
 import { Segmented } from '../components/Segmented';
 import { StatusLabel } from '../components/StatusLabel';
 import { useHotkeys } from '../components/useHotkeys';
-import { errorText } from '../ipc/client';
+import { errorText, NO_NETWORK_TEXT, useNetworkId } from '../ipc/client';
 import { useOpenRouterPage, useSecurity, useSetFindingStatus } from '../ipc/security';
 import type { FindingStatus, FindingView, SecurityView } from '../ipc/security';
 import type { Severity } from '../ipc/bindings';
@@ -36,6 +36,7 @@ export function Security() {
   const setStatus = useSetFindingStatus();
   const openRouter = useOpenRouterPage();
   const view = query.data;
+  const networkId = useNetworkId();
   const [filter, setFilter] = useState<Filter>('all');
   const [picked, setPicked] = useState<string | null>(null);
 
@@ -70,6 +71,7 @@ export function Security() {
       <div className={styles.content}>
         {heading}
         {query.isError && <p role="alert" className={styles.error}>{errorText(query.error)}</p>}
+        {networkId === null && <p className={styles.note}>{NO_NETWORK_TEXT}</p>}
       </div>
     );
   }
