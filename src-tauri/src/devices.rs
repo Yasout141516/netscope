@@ -428,6 +428,22 @@ fn parse_device(mac: &str) -> Result<[u8; 6], String> {
     parse_mac(mac).ok_or_else(|| DEVICE_GONE.to_string())
 }
 
+/// ARP probe threads for the background light sweep. Nobody is waiting on it,
+/// so it sweeps a /24 in a few waves rather than one, without the 256-thread
+/// spike every 10 minutes. Scans someone waits for keep the full pool.
+const LIGHT_ARP_THREADS: usize = 48;
+
+/// The scan settings for `kind`.
+fn scan_config(kind: ScanKind) -> ScanConfig {
+    match kind {
+        ScanKind::Light => ScanConfig {
+            arp_threads: LIGHT_ARP_THREADS,
+            ..ScanConfig::default()
+        },
+        ScanKind::Join | ScanKind::Manual => ScanConfig::default(),
+    }
+}
+
 async fn scan_job(job: Job, kind: ScanKind, scope: SweepScope) -> Result<ScanReport, String> {
     let known = job
         .reads
@@ -442,7 +458,7 @@ async fn scan_job(job: Job, kind: ScanKind, scope: SweepScope) -> Result<ScanRep
                 scope,
                 now_ms: sink.now_ms,
             };
-            run_scan(deps, &ScanConfig::default(), &req, &known, sink)
+            run_scan(deps, &scan_config(kind), &req, &known, sink)
         })
         .await?;
     match result {
@@ -817,6 +833,30 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn the_background_sweep_probes_on_fewer_threads_than_a_manual_scan() {
+        // Every probe takes a while, so a sweep keeps all its workers busy.
+        let slow = || lan_with(&[20]).delay(Duration::from_millis(50));
+        let light = fx(slow());
+        light
+            .state
+            .devices
+            .auto_scan(&light.state, ScanKind::Light)
+            .await
+            .expect("the light sweep ran")
+            .unwrap();
+        let manual = fx(slow());
+        scan_devices_impl(&manual.state, SweepScope::Capped)
+            .await
+            .unwrap();
+        let (light, manual) = (light.lan.max_in_flight(), manual.lan.max_in_flight());
+        assert!(light <= LIGHT_ARP_THREADS, "light sweep: {light} in flight");
+        assert!(
+            manual > LIGHT_ARP_THREADS,
+            "manual scan: {manual} in flight"
+        );
     }
 
     #[tokio::test]
