@@ -23,3 +23,11 @@ oui-data = "0.2.4"
 mdns-sd = "0.22.1"
 ureq = { version = "3.6", default-features = false }
 quick-xml = "0.43"
+
+# Symbols stripped from the shipped binary. No LTO and no single codegen
+# unit: both raise build memory and time a lot for a 1-3 MB smaller image.
+# Panics must unwind: the store writer, the monitor supervisor and the
+# single-flight gates catch them.
+[profile.release]
+strip = true
+panic = "unwind"
