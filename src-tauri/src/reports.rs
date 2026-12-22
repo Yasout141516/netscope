@@ -9,29 +9,22 @@ use netscope_core::report::{IspReport, ReportRequest};
 use netscope_core::store::{DeviceList, StoreError};
 
 use crate::commands::{
-    require_network, COULDNT_READ, KEY_ISP_NAME, MAX_TZ_OFFSET_MIN, NO_NETWORK_YET,
+    clamp_tz, get_settings_impl, require_network, COULDNT_READ, NO_NETWORK_YET,
 };
 use crate::state::AppState;
 
 const COULDNT_READ_DEVICES: &str = "Couldn't read devices.";
 pub const INVENTORY_NOT_HOME: &str = "Inventory is available on networks you've marked as home.";
 
-/// The ISP report for the current network. `tz_offset_min` is clamped to
-/// ±840. The provider's name is included only when one is set.
+/// The ISP report for the current network. The provider's name is included
+/// only when one is set.
 pub async fn get_isp_report_impl(
     state: &AppState,
     mut req: ReportRequest,
 ) -> Result<IspReport, String> {
     let id = require_network(state)?;
-    req.tz_offset_min = req
-        .tz_offset_min
-        .clamp(-MAX_TZ_OFFSET_MIN, MAX_TZ_OFFSET_MIN);
-    let provider = state
-        .reads
-        .settings()
-        .await
-        .remove(KEY_ISP_NAME)
-        .filter(|n| !n.is_empty());
+    req.tz_offset_min = clamp_tz(req.tz_offset_min);
+    let provider = Some(get_settings_impl(state).await.isp_name).filter(|n| !n.is_empty());
     match state
         .reads
         .isp_report(&id, req, provider, system_clock()())

@@ -23,7 +23,7 @@ use netscope_core::net::iface::network_label;
 use netscope_core::report::{inventory_csv, IspReport, ReportRequest};
 use netscope_core::store::DeviceList;
 
-use crate::commands::MAX_TZ_OFFSET_MIN;
+use crate::commands::clamp_tz;
 use crate::pdf::PdfError;
 use crate::print_window::{NativeDialog, WindowPrinter};
 use crate::reports::{get_inventory_impl, get_isp_report_impl};
@@ -169,14 +169,13 @@ pub async fn export_pdf_impl(
 }
 
 /// Saves the inventory as CSV where the user picks. One export at a time.
-/// `tz_offset_min` is clamped to ±840.
 pub async fn export_csv_impl(
     state: &AppState,
     dialog: Arc<dyn SaveDialog>,
     tz_offset_min: i32,
 ) -> Result<ExportOutcome, String> {
     let _busy = state.reports.try_begin()?;
-    let tz_offset_min = tz_offset_min.clamp(-MAX_TZ_OFFSET_MIN, MAX_TZ_OFFSET_MIN);
+    let tz_offset_min = clamp_tz(tz_offset_min);
     // The Home gate, before asking where to save.
     let list = get_inventory_impl(state).await?;
     let Some(path) = pick(dialog, &default_name(INVENTORY_NAME, "csv"), "csv").await else {
@@ -323,6 +322,7 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
+    use crate::commands::MAX_TZ_OFFSET_MIN;
     use crate::events::NetworkChanged;
     use crate::reports::INVENTORY_NOT_HOME;
     use crate::test_support::HomeIface;

@@ -158,6 +158,11 @@ const WEEK_MS: i64 = 168 * 3_600_000;
 /// Largest UTC offset in use is +14:00; the lowest is -12:00.
 pub(crate) const MAX_TZ_OFFSET_MIN: i32 = 840;
 
+/// A UI-sent offset in minutes east of UTC, clamped to ±840.
+pub(crate) fn clamp_tz(min: i32) -> i32 {
+    min.clamp(-MAX_TZ_OFFSET_MIN, MAX_TZ_OFFSET_MIN)
+}
+
 /// The window actually read: `from_ms` as sent when within the last 8 days,
 /// else the last 168 hours; the offset clamped to ±840.
 fn monitor_window(from_ms: i64, tz_offset_min: i32, now_ms: i64) -> (i64, i32) {
@@ -166,10 +171,7 @@ fn monitor_window(from_ms: i64, tz_offset_min: i32, now_ms: i64) -> (i64, i32) {
     } else {
         now_ms - WEEK_MS
     };
-    (
-        from,
-        tz_offset_min.clamp(-MAX_TZ_OFFSET_MIN, MAX_TZ_OFFSET_MIN),
-    )
+    (from, clamp_tz(tz_offset_min))
 }
 
 /// The Monitor week. `tz_offset_min` is clamped to ±840; a `from_ms` outside the
