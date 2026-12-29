@@ -7,6 +7,7 @@ pub mod devices;
 pub mod events;
 pub mod export;
 pub mod logging;
+pub mod main_window;
 pub mod monitor;
 pub mod pdf;
 pub mod print_window;
@@ -23,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 
 use netscope_core::monitor::system_clock;
 use netscope_core::store::{open_store, ReadPool};
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_specta::{collect_commands, collect_events, Builder};
 use tokio::sync::mpsc;
 
@@ -187,6 +188,7 @@ mod runtime_tests {
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    main_window::manage(app.handle());
     let data_dir = monitor::app_data_dir();
     let db_path = data_dir.join("netscope.db");
     let (writer, report) = open_store(&db_path, system_clock()())?;
@@ -251,7 +253,7 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main(app);
+            main_window::show(app);
         }))
         .plugin(tauri_plugin_notification::init())
         // The Save dialog is opened from Rust only; no window may open it.
@@ -269,21 +271,26 @@ pub fn run() {
             setup(app).inspect_err(|e| tracing::error!(error = %e, "startup failed"))
         })
         .on_window_event(|window, event| {
-            // Closing the main window hides it; Tray > Quit is the way out.
+            // Closing the main window hides it (and frees it later); Tray >
+            // Quit is the way out.
             // Other windows (the print window) close as usual.
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() != "main" {
+                if window.label() != main_window::MAIN_WINDOW {
                     return;
                 }
                 api.prevent_close();
-                if let Err(e) = window.hide() {
-                    tracing::warn!(error = %e, "cannot hide window");
-                }
+                main_window::hide(window.app_handle());
             }
         })
         .build(tauri::generate_context!());
     match app {
-        Ok(app) => app.run(|_, _| {}),
+        Ok(app) => app.run(|_, event| {
+            if let RunEvent::ExitRequested { code, api, .. } = event {
+                if main_window::stays_in_tray(code) {
+                    api.prevent_exit();
+                }
+            }
+        }),
         Err(e) => {
             tracing::error!(error = %e, "tauri failed to build");
             std::process::exit(1);

@@ -6,9 +6,8 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
+use crate::main_window;
 use crate::state::AppState;
-
-const MAIN_WINDOW: &str = "main";
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open NetScope", true, None::<&str>)?;
@@ -19,7 +18,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_main(app),
+            "open" => main_window::show(app),
             "quit" => quit_app(app),
             _ => {}
         })
@@ -30,7 +29,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show_main(tray.app_handle());
+                main_window::show(tray.app_handle());
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -38,18 +37,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     }
     tray.build(app)?;
     Ok(())
-}
-
-/// Shows, un-minimizes and focuses the main window.
-pub fn show_main(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
-        return;
-    };
-    if let Err(e) = window.show() {
-        tracing::warn!(error = %e, "cannot show main window");
-    }
-    let _ = window.unminimize();
-    let _ = window.set_focus();
 }
 
 /// Longest Quit waits for the monitor to stop before exiting anyway.

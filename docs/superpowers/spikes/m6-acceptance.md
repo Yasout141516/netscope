@@ -176,3 +176,32 @@ once more.
 
 - [ ] PENDING - USER: Memory before opening Security: PENDING. After the first check:
   PENDING. After "Re-check": PENDING. Result: PENDING
+
+### In the tray
+
+Closing the window hides it at once. After 10 minutes in the tray, NetScope closes
+the hidden window for good to free its memory, and builds a new one when you open it.
+In Task Manager's Details tab, NetScope's window runs as `msedgewebview2.exe`
+processes. Other apps use the same name, so add the "Command line" column and count
+only the rows that mention `dev.netscope.app`.
+
+- [ ] PENDING - USER: Close NetScope to the tray. Within about a minute its WebView2
+  processes use less memory. Before: PENDING. After: PENDING. Result: PENDING
+- [ ] PENDING - USER: In a debug build, open devtools and run
+  `setInterval(() => console.log(document.visibilityState), 2000)`. Close to the tray
+  for 10 s, then reopen. The log shows `hidden` for that time. Result: PENDING
+- [ ] PENDING - USER: Open another screen (for example Devices), close to the tray and
+  reopen within 10 minutes. The same screen is there, and live data moves again within
+  about 5 s. Result: PENDING
+- [ ] PENDING - USER: Close to the tray and wait 11 minutes. NetScope's WebView2
+  processes are gone, `NetScope.exe` still runs and its tray icon is still there.
+  Result: PENDING
+- [ ] PENDING - USER: Now click the tray icon. The window opens in about a second, on
+  Overview, with live data. Close and minimise still work. Result: PENDING
+- [ ] PENDING - USER: Repeat the 11-minute wait, then start NetScope from the Start
+  menu instead of the tray. One window opens, and there is still one tray icon.
+  Result: PENDING
+- [ ] PENDING - USER: After the window was freed, Tray > Quit ends NetScope.
+  Result: PENDING
+- [ ] PENDING - USER: On Overview, pick 24 h. The "Now" column still changes every few
+  seconds. Result: PENDING

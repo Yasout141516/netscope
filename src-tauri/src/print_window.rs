@@ -13,6 +13,7 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 
 use crate::export::{PdfPrinter, PrintJob, ReportsState, SaveDialog};
+use crate::main_window::MAIN_WINDOW;
 use crate::pdf::{print_to_pdf, PdfError, A4};
 use crate::state::{lock, AppState};
 
@@ -44,7 +45,7 @@ impl SaveDialog for NativeDialog {
             Ok(dir) => dialog = dialog.set_directory(dir),
             Err(e) => tracing::warn!(error = %e, "no Documents folder"),
         }
-        if let Some(main) = self.0.get_webview_window("main") {
+        if let Some(main) = self.0.get_webview_window(MAIN_WINDOW) {
             dialog = dialog.set_parent(&main);
         }
         dialog.blocking_save_file()?.into_path().ok()
