@@ -28,8 +28,9 @@ pub trait Shell: Send + Sync + 'static {
     /// Undoes `conceal`, then un-minimizes and focuses the window.
     fn reveal(&self);
     fn destroy(&self);
-    /// Builds the window anew, visible. Never call it on the UI thread:
-    /// building a webview there from an event handler deadlocks on Windows.
+    /// Builds the window anew, still hidden, so it can't be closed before
+    /// close-to-tray is listening. Never call it on the UI thread: building
+    /// a webview there from an event handler deadlocks on Windows.
     fn build(&self);
 }
 
@@ -71,11 +72,10 @@ impl<S: Shell> MainWindow<S> {
         let this = Arc::clone(self);
         async move {
             let _busy = this.busy.lock().await;
-            if this.shell.exists() {
-                this.shell.reveal();
-            } else {
+            if !this.shell.exists() {
                 this.shell.build();
             }
+            this.shell.reveal();
         }
     }
 
@@ -173,12 +173,10 @@ impl Shell for TauriShell {
             tracing::error!("no main window in the config");
             return;
         };
-        let built = WebviewWindowBuilder::from_config(&self.0, config).and_then(|b| b.build());
-        match built {
-            Ok(window) => {
-                let _ = window.set_focus();
-            }
-            Err(e) => tracing::error!(error = %e, "could not rebuild the main window"),
+        let built = WebviewWindowBuilder::from_config(&self.0, config)
+            .and_then(|b| b.visible(false).build());
+        if let Err(e) = built {
+            tracing::error!(error = %e, "could not rebuild the main window");
         }
     }
 }
@@ -286,7 +284,7 @@ mod tests {
             self.set("destroy", false, false);
         }
         fn build(&self) {
-            self.set("build", true, true);
+            self.set("build", true, false);
         }
     }
 
@@ -313,7 +311,8 @@ mod tests {
         tokio::time::sleep(2 * MINUTE).await;
         assert_eq!(log(&main), ["conceal", "destroy"]);
         main.show().await;
-        assert_eq!(log(&main), ["conceal", "destroy", "build"]);
+        assert_eq!(log(&main), ["conceal", "destroy", "build", "reveal"]);
+        assert!(main.shell.visible(), "built hidden, then shown");
     }
 
     #[tokio::test(start_paused = true)]
@@ -355,7 +354,10 @@ mod tests {
         main.hide().await;
         let (first, second) = (main.show(), main.show());
         tokio::join!(first, second);
-        assert_eq!(log(&main), ["conceal", "destroy", "build", "reveal"]);
+        assert_eq!(
+            log(&main),
+            ["conceal", "destroy", "build", "reveal", "reveal"]
+        );
     }
 
     #[test]

@@ -176,17 +176,6 @@ fn use_small_runtime() {
     }
 }
 
-#[cfg(test)]
-mod runtime_tests {
-    #[test]
-    fn the_app_runtime_has_two_workers_and_a_blocking_pool() {
-        let rt = super::build_runtime().expect("runtime");
-        assert_eq!(rt.metrics().num_workers(), 2);
-        let answer = rt.block_on(async { tokio::task::spawn_blocking(|| 42).await });
-        assert_eq!(answer.unwrap(), 42);
-    }
-}
-
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     main_window::manage(app.handle());
     let data_dir = monitor::app_data_dir();
@@ -295,5 +284,16 @@ pub fn run() {
             tracing::error!(error = %e, "tauri failed to build");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    #[test]
+    fn the_app_runtime_has_two_workers_and_a_blocking_pool() {
+        let rt = super::build_runtime().expect("runtime");
+        assert_eq!(rt.metrics().num_workers(), 2);
+        let answer = rt.block_on(async { tokio::task::spawn_blocking(|| 42).await });
+        assert_eq!(answer.unwrap(), 42);
     }
 }
