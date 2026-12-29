@@ -1,6 +1,6 @@
 import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import { events } from './bindings';
-import { getStatus, KEYS } from './client';
+import { getStatus, KEYS, undismissedRecovery } from './client';
 import type { Network, Range } from './client';
 import { DEVICE_KEYS } from './devices';
 import { HISTORY_KEYS } from './history';
@@ -16,8 +16,11 @@ const LONG_REFRESH_MS = 60_000;
 /** Whether a tick should refetch this overview query. The live hour always is. */
 const dueOnTick = (q: Query): boolean => {
   const range = q.queryKey[1] as Range;
-  // No data yet (no network, or a failed read): keep trying on every tick.
-  return range === 'H1' || q.state.data == null || Date.now() - q.state.dataUpdatedAt >= LONG_REFRESH_MS;
+  // No data yet, or a failed read (what is kept may be another network's):
+  // keep trying on every tick.
+  if (range === 'H1' || q.state.data == null || q.state.status === 'error') return true;
+  // `abs`: a clock set back must not freeze the history.
+  return Math.abs(Date.now() - q.state.dataUpdatedAt) >= LONG_REFRESH_MS;
 };
 
 /** Keeps the TanStack cache current from backend events. Returns the unsubscribe. */
@@ -100,7 +103,7 @@ export function startIpcSync(qc: QueryClient): () => void {
       seed(KEYS.monitor, s.monitor);
       seed(KEYS.store, s.store);
       if (s.network) seed(KEYS.network, s.network);
-      seed(KEYS.recovered, s.recovered_from ?? null);
+      seed(KEYS.recovered, undismissedRecovery(s.recovered_from ?? null));
     })
     .catch((e) => console.warn('could not read status', e));
 

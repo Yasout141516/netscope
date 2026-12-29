@@ -120,6 +120,27 @@ export const useNetworkId = (): string | null => useNetwork()?.network_id ?? nul
 export const useLatestTick = () => useFed<TickSummary>(KEYS.tick);
 export const useRecoveredFrom = () => useFed<string | null>(KEYS.recovered);
 
+const RECOVERY_DISMISSED_KEY = 'netscope.recovery-dismissed';
+
+/** `path` unless its notice was dismissed. The backend reports it to every window it builds. */
+export function undismissedRecovery(path: string | null): string | null {
+  try {
+    return path !== null && localStorage.getItem(RECOVERY_DISMISSED_KEY) === path ? null : path;
+  } catch {
+    return path;
+  }
+}
+
+/** Hides the recovery notice, also for windows built later. */
+export function dismissRecovery(qc: QueryClient, path: string): void {
+  qc.setQueryData(KEYS.recovered, null);
+  try {
+    localStorage.setItem(RECOVERY_DISMISSED_KEY, path);
+  } catch {
+    /* storage unavailable: hidden for this window only */
+  }
+}
+
 export function useSetProfile() {
   const qc = useQueryClient();
   return useMutation({

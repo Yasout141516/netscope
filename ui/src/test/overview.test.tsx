@@ -318,3 +318,32 @@ test.each([
     visibility.mockRestore();
   }
 });
+
+test('a dismissed recovery notice stays dismissed when the window is rebuilt', async () => {
+  const recovered = (path: string) => mockInvoke('get_status', statusFixture({ recovered_from: path }));
+  recovered('C:\\n.db.corrupt-1');
+  const first = render(<App initialPath="/" />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Dismiss' }));
+  first.unmount();
+  const second = render(<App initialPath="/" />);
+  await screen.findAllByText('Healthy');
+  expect(screen.queryByText(/history file damaged/)).not.toBeInTheDocument();
+  second.unmount();
+  recovered('C:\\n.db.corrupt-2'); // damaged again later: a new notice
+  render(<App initialPath="/" />);
+  expect(await screen.findByText(/history file damaged/)).toBeInTheDocument();
+});
+
+test('a long range whose last read failed is tried again on the next tick', async () => {
+  render(<App initialPath="/" />);
+  await listening('incident');
+  await userEvent.click(await screen.findByRole('button', { name: '24 h' }));
+  await vi.waitFor(() => expect(rangeCalls('H24')).toBe(1));
+  mockInvoke('get_overview', new Error('busy'));
+  emitEvent('incident', {});
+  await vi.waitFor(() => expect(rangeCalls('H24')).toBeGreaterThan(1));
+  await new Promise((r) => setTimeout(r, 50));
+  const before = rangeCalls('H24');
+  emitEvent('monitor-tick', HOUR_TICK);
+  await vi.waitFor(() => expect(rangeCalls('H24')).toBeGreaterThan(before));
+});

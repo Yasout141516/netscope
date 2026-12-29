@@ -7,7 +7,7 @@ import { Inspector } from '../components/Inspector';
 import { Segmented } from '../components/Segmented';
 import { Sparkline } from '../components/Sparkline';
 import { StatusLabel } from '../components/StatusLabel';
-import { KEYS, useNetwork, useOverview, useRecoveredFrom, useSetProfile, useStoreHealth } from '../ipc/client';
+import { dismissRecovery, useNetwork, useOverview, useRecoveredFrom, useSetProfile, useStoreHealth } from '../ipc/client';
 import type { IncidentRow, LayerRow, Overview as OverviewData, Range } from '../ipc/client';
 import {
   clock,
@@ -62,7 +62,7 @@ export function Overview() {
         </div>
 
         {recoveredFrom && (
-          <Banner onDismiss={() => qc.setQueryData(KEYS.recovered, null)}>
+          <Banner onDismiss={() => dismissRecovery(qc, recoveredFrom)}>
             NetScope found its history file damaged, so it started a new one. Readings from now on are saved as usual.
             The old file was kept at <span className="mono">{recoveredFrom}</span>.
           </Banner>
