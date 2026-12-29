@@ -19,7 +19,7 @@ mod test_support;
 pub mod tray;
 pub mod wifi;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use netscope_core::monitor::system_clock;
 use netscope_core::store::{open_store, ReadPool};
@@ -149,6 +149,43 @@ mod bindings {
     }
 }
 
+/// Tokio workers for the app's async work. It is a 5 s tick and the odd
+/// command; blocking work (probes, scans, SQLite reads) goes to
+/// `spawn_blocking`, which keeps its own pool. Tauri's default is one worker
+/// per logical core.
+const RUNTIME_WORKERS: usize = 2;
+
+/// Lives as long as the process: Tauri only holds a handle to it.
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(RUNTIME_WORKERS)
+        .enable_all()
+        .build()
+}
+
+/// Gives Tauri the small runtime. Must run before anything touches
+/// `tauri::async_runtime`; if the runtime can't be built, Tauri's default
+/// is used.
+fn use_small_runtime() {
+    match build_runtime() {
+        Ok(rt) => tauri::async_runtime::set(RUNTIME.get_or_init(|| rt).handle().clone()),
+        Err(e) => tracing::warn!(error = %e, "could not build the app runtime; using the default"),
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    #[test]
+    fn the_app_runtime_has_two_workers_and_a_blocking_pool() {
+        let rt = super::build_runtime().expect("runtime");
+        assert_eq!(rt.metrics().num_workers(), 2);
+        let answer = rt.block_on(async { tokio::task::spawn_blocking(|| 42).await });
+        assert_eq!(answer.unwrap(), 42);
+    }
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = monitor::app_data_dir();
     let db_path = data_dir.join("netscope.db");
@@ -207,6 +244,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 pub fn run() {
     let _log_guard = logging::init();
+    use_small_runtime();
     let builder = specta_builder();
     #[cfg(debug_assertions)]
     export_bindings(&builder);
