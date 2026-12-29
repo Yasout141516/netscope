@@ -44,7 +44,8 @@ export function Overview() {
   // The open incident, else the newest one; a click picks another.
   const fallback = data?.open_incident ?? data?.recent[0] ?? null;
   const shown = incidents.find((i) => i.id === selectedId) ?? fallback;
-  const now = overview.dataUpdatedAt || Date.now();
+  const now = overview.liveAt || Date.now();
+  const historyEnd = overview.historyAt || now;
   const fallbackIdentity = !!network?.identity_fallback && network.network_id === data?.network_id;
 
   return (
@@ -119,7 +120,7 @@ export function Overview() {
             </thead>
             <tbody>
               {data
-                ? data.layers.map((l) => <LayerRowView key={l.layer} row={l} now={now} rangeMs={rangeInfo.ms} />)
+                ? data.layers.map((l) => <LayerRowView key={l.layer} row={l} now={historyEnd} rangeMs={rangeInfo.ms} />)
                 : WAITING.map((layer) => (
                     <tr key={layer}>
                       <th scope="row">{LAYER_NAMES[layer]}</th>

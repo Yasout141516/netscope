@@ -1,37 +1,49 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import { events } from './bindings';
 import { getStatus, KEYS } from './client';
-import type { Network } from './client';
+import type { Network, Range } from './client';
 import { DEVICE_KEYS } from './devices';
 import { HISTORY_KEYS } from './history';
 import { REPORT_KEYS } from './reports';
 import { SECURITY_BADGE_KEY, SECURITY_KEY, SECURITY_MUTATION_KEY } from './security';
 import { WIFI_KEYS } from './wifi';
 
+const OVERVIEW = ['overview'] as const;
+
+/** How often ticks refresh the 24 h and 7 d histories; a tick barely moves them. */
+const LONG_REFRESH_MS = 60_000;
+
+/** Whether a tick should refetch this overview query. The live hour always is. */
+const dueOnTick = (q: Query): boolean => {
+  const range = q.queryKey[1] as Range;
+  // No data yet (no network, or a failed read): keep trying on every tick.
+  return range === 'H1' || q.state.data == null || Date.now() - q.state.dataUpdatedAt >= LONG_REFRESH_MS;
+};
+
 /** Keeps the TanStack cache current from backend events. Returns the unsubscribe. */
 export function startIpcSync(qc: QueryClient): () => void {
-  // While the window is hidden (in the tray) the overview is not refetched on
-  // every tick; it is refetched once when the window shows again.
-  let missed = false;
-  const refreshOverview = () => {
+  // While the window is hidden (in the tray) ticks and incidents refetch
+  // nothing; what they missed is refetched once when the window shows again.
+  const missed = new Map<string, QueryKey>();
+  const refresh = (queryKey: QueryKey, predicate?: (q: Query) => boolean) => {
     if (document.visibilityState === 'hidden') {
-      missed = true;
+      missed.set(JSON.stringify(queryKey), queryKey);
       return;
     }
-    void qc.invalidateQueries({ queryKey: ['overview'] });
+    void qc.invalidateQueries({ queryKey, predicate });
   };
   const onVisibility = () => {
-    if (document.visibilityState !== 'hidden' && missed) {
-      missed = false;
-      void qc.invalidateQueries({ queryKey: ['overview'] }, { cancelRefetch: false });
-    }
+    if (document.visibilityState === 'hidden') return;
+    const keys = [...missed.values()];
+    missed.clear();
+    for (const queryKey of keys) void qc.invalidateQueries({ queryKey }, { cancelRefetch: false });
   };
   document.addEventListener('visibilitychange', onVisibility);
 
   const subs = [
     events.monitorTick.listen((e) => {
       qc.setQueryData(KEYS.tick, e.payload);
-      refreshOverview();
+      refresh(OVERVIEW, dueOnTick);
     }),
     events.monitorHealth.listen((e) => qc.setQueryData(KEYS.monitor, e.payload)),
     events.storeHealth.listen((e) => qc.setQueryData(KEYS.store, e.payload)),
@@ -56,13 +68,13 @@ export function startIpcSync(qc: QueryClient): () => void {
       void qc.invalidateQueries({ queryKey: SECURITY_KEY });
       void qc.invalidateQueries({ queryKey: SECURITY_BADGE_KEY });
       // The week and the reports are keyed by network: the new network's are read fresh.
-      refreshOverview();
+      refresh(OVERVIEW);
     }),
     events.incident.listen(() => {
-      refreshOverview();
-      void qc.invalidateQueries({ queryKey: ['incidents'] });
-      void qc.invalidateQueries({ queryKey: HISTORY_KEYS.week });
-      void qc.invalidateQueries({ queryKey: REPORT_KEYS.ispAll });
+      refresh(OVERVIEW);
+      refresh(['incidents']);
+      refresh(HISTORY_KEYS.week);
+      refresh(REPORT_KEYS.ispAll);
     }),
     events.diagnoseProgress.listen((e) => qc.setQueryData(KEYS.diagnoseProgress, e.payload)),
     events.devicesChanged.listen(() => {

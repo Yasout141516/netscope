@@ -71,13 +71,40 @@ export async function noNetworkAs<T>(fallback: T, fn: () => Promise<T>): Promise
   }
 }
 
-export function useOverview(range: Range) {
+function useOverviewQuery(range: Range) {
   return useQuery({
     queryKey: KEYS.overview(range),
     // `null` means the monitor has not reported a network yet.
     queryFn: () => noNetworkAs<Overview | null>(null, () => commands.getOverview(range)),
     placeholderData: keepPreviousData,
   });
+}
+
+/**
+ * The overview for `range`. Long histories are refetched once a minute, so on
+ * those the live parts (state, current reading, incidents) come from the hour
+ * view, which every tick refetches.
+ */
+export function useOverview(range: Range) {
+  const history = useOverviewQuery(range);
+  const live = useOverviewQuery('H1');
+  return {
+    data: withLive(history.data, live.data),
+    isError: history.isError,
+    /** When the live parts were read. */
+    liveAt: live.dataUpdatedAt,
+    /** When the history was read. */
+    historyAt: history.dataUpdatedAt,
+  };
+}
+
+function withLive(history: Overview | null | undefined, live: Overview | null | undefined) {
+  if (!history || !live || history === live || history.network_id !== live.network_id) return history;
+  const layers = history.layers.map((h) => {
+    const l = live.layers.find((x) => x.layer === h.layer);
+    return l ? { ...h, state: l.state, now: l.now } : h;
+  });
+  return { ...live, layers };
 }
 
 /** Values fed by events and seeded from `get_status`; they never fetch themselves. */

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { Sparkline } from '../components/Sparkline';
 import { overviewFixture, statusFixture } from './fixtures';
-import { emitEvent, invoke, listening, mockInvoke } from './tauriMock';
+import { callArgs, calls, emitEvent, invoke, listening, mockInvoke } from './tauriMock';
 
 test('renders six layers with text status', async () => {
   mockInvoke('get_overview', overviewFixture());
@@ -250,4 +250,71 @@ test('status bar values clear when the network goes away or the monitor pauses',
   expect(await screen.findByText('rtr 4ms')).toBeInTheDocument();
   emitEvent('monitor-health', { Paused: { reason: 'restarting' } });
   expect(await screen.findByText('rtr –')).toBeInTheDocument();
+});
+
+const HOUR_TICK = { network_id: 'a1b2', ts_ms: 1, states: {}, values: { Router: 4 } };
+const rangeCalls = (range: string) => callArgs('get_overview').filter((a) => (a as { range: string }).range === range).length;
+
+test('on a long range ticks refetch the live hour each time, the long history once a minute', async () => {
+  render(<App initialPath="/" />);
+  await listening('monitor-tick');
+  await userEvent.click(await screen.findByRole('button', { name: '24 h' }));
+  await vi.waitFor(() => expect(rangeCalls('H24')).toBe(1));
+  const live = rangeCalls('H1');
+  emitEvent('monitor-tick', HOUR_TICK);
+  await vi.waitFor(() => expect(rangeCalls('H1')).toBe(live + 1));
+  expect(rangeCalls('H24')).toBe(1);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+  try {
+    emitEvent('monitor-tick', HOUR_TICK);
+    await vi.waitFor(() => expect(rangeCalls('H24')).toBe(2));
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('an incident refetches a long range at once', async () => {
+  render(<App initialPath="/" />);
+  await listening('incident');
+  await userEvent.click(await screen.findByRole('button', { name: '7 d' }));
+  await vi.waitFor(() => expect(rangeCalls('D7')).toBe(1));
+  emitEvent('incident', {});
+  await vi.waitFor(() => expect(rangeCalls('D7')).toBe(2));
+});
+
+test('a long range shows the live state and reading beside its own history', async () => {
+  const router = (now: number, p95: number) =>
+    overviewFixture({ layers: overviewFixture().layers.map((l) => (l.layer === 'Router' ? { ...l, now, p95 } : l)) });
+  mockInvoke('get_overview', (a: Record<string, unknown> | undefined) => (a?.range === 'H1' ? router(77, 11) : router(5, 99)));
+  render(<App initialPath="/" />);
+  await userEvent.click(await screen.findByRole('button', { name: '24 h' }));
+  const row = (await screen.findByRole('rowheader', { name: 'Router' })).closest('tr')!;
+  await vi.waitFor(() => expect(row).toHaveTextContent(/99/));
+  expect(row).toHaveTextContent(/77/);
+});
+
+test.each([
+  ['/monitor', 'get_monitor_week'],
+  ['/reports', 'get_isp_report'],
+])('incidents while the window is hidden do not refetch %s; showing it refetches once', async (path, cmd) => {
+  render(<App initialPath={path} />);
+  await listening('incident');
+  await vi.waitFor(() => expect(calls(cmd)).toBeGreaterThan(0));
+  await new Promise((r) => setTimeout(r, 20));
+  const before = calls(cmd);
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  try {
+    for (let i = 0; i < 3; i++) emitEvent('incident', {});
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls(cmd)).toBe(before);
+    visibility.mockReturnValue('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await vi.waitFor(() => expect(calls(cmd)).toBe(before + 1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls(cmd)).toBe(before + 1);
+  } finally {
+    visibility.mockRestore();
+  }
 });
